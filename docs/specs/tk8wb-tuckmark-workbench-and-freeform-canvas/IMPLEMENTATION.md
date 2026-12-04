@@ -637,3 +637,9 @@
     - output preview generation using the same content semantics as the stage
   - broader package test suites still retain unrelated environment-sensitive
     coverage outside this convergence patch
+
+## Pending
+
+- In-product assistant template candidate authoring is specified in `SPEC.md`
+  but not implemented; the deterministic validation and approval path remains
+  the contract.

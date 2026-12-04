@@ -1,0 +1,51 @@
+# Tuckmark Glossary
+
+Terms used across Tuckmark product and engineering documents. This file is glossary only; product truth lives in `PRODUCT.md`, design truth in `DESIGN.md`, and release truth in `docs/quality-release-contract.md`.
+
+## Product and runtime
+
+- `Tuckmark`: the product and repository-owned contract.
+- `detonger`: the lower transport and printer-control layer; an implementation dependency, not the product brand.
+- `DEVD`: the local Tuckmark service process that owns business data and exposes `/api` in the `server-http` runtime.
+- `artifact`: a rendered preview or printable output tracked by Tuckmark.
+- `browser-direct print path`: the Web path where the browser renders, encodes, and sends print data to hardware over Web Bluetooth.
+- `service-api print path`: the Web path where the app asks the service runtime API to control hardware on its behalf.
+- `Web app static runtime`: the owner-facing static deployment that runs fully in the browser.
+- `server runtime`: the `/api`-backed Web deployment surface.
+- `browser runtime`: the pure browser-local Web runtime surface.
+- `demo mode`: the formal Web route tree backed by the Mock API layer with explicit hardware simulation.
+- `host-tools archive`: a platform-native archive containing the public Tuckmark executables, private detonger helpers, and released Agent Skills.
+- `release intent`: an immutable authority to publish one merged pull request at one exact merge commit with one legal release type and channel.
+- `release-intent snapshot`: the durable record of a label-gated or manually promoted release intent.
+- `release-intent promotion`: an audited post-merge action that derives a new releasable intent from an immutable skipped snapshot without altering it.
+
+## Workspaces and UI
+
+- `template workspace`: the route-owned structured print-entry workspace for system and user templates.
+- `canvas workspace`: the route-owned freeform template editor for scratch drafts, system-template copies, and user templates.
+- `inventory workspace`: the route-owned inventory browser and editor for materials, stock adjustments, template bindings, and inventory label printing.
+- `device drawer`: the shared right-side drawer for device selection, print-path status, and device actions.
+- `recent activity registry`: the browser-local metadata registry that records recent templates and recent prints.
+- `focus-paired dual-pane`: the narrow desktop responsive contract that keeps the center workspace visible and swaps the active side pair based on user focus.
+
+## Templates
+
+- `system template`: a read-only built-in template definition owned by the product.
+- `user template`: an owner-authored template that can be edited in the canvas workspace and printed from the template or inventory workspace.
+- `working copy`: the editable state of one user template, distinct from its saved versions.
+- `saved version`: an immutable snapshot of a user template that can be restored by creating a new version.
+- `template candidate package`: an AI-produced user-template package before validation and save; it is not a canvas draft, working copy, or saved version.
+
+## Inventory
+
+- `material`: a tracked inventory item with a stable identity, stock quantity, and optional template binding.
+- `inventory adjustment`: a recorded stock change for one material.
+
+## Assistant
+
+- `assistant`: the in-product AI surface that turns natural language into candidate templates, batch rows, and evidence-backed answers inside the workbench.
+- `assistant conversation`: one chat thread with the assistant, owned by the local Tuckmark service; never called a session.
+- `assistant turn`: one user submission and the generation it triggers; the user-visible unit of assistant work.
+- `generation task`: the durable work that executes one assistant turn; it survives panel close and service restart.
+- `assistant approval`: the single-use in-conversation confirmation for one write tool; distinct from the agent-import confirmation page.
+- `assistant context summary`: the route-scoped facts attached to an assistant turn (route, template identity, element count, printer and readiness state, inventory scope), shown in the context chip.

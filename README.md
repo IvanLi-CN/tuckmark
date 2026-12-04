@@ -65,7 +65,7 @@ they do not contain a physical print path.
 
 ## Agent-Assisted Inventory Import
 
-Tuckmark does not parse private order exports, host an LLM, or automate a browser.
+Tuckmark's agent-assisted import does not parse private order exports, invoke an LLM, or automate a browser.
 An external Agent can interpret an order, optionally inspect an already-authorized
 product page, then submit a `tuckmark.agent-import.v1` proposal to a DEVD
 `server-http` instance that owns the shared local directory.

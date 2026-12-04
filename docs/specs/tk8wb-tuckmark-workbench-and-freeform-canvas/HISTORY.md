@@ -396,3 +396,10 @@ while the workbench was being productized:
     selected base grid size for every existing pointer-snap path
   - both preferences persist with drafts and normalize missing or invalid
     legacy values to `1mm` and `1 格`
+- In-product assistant template authoring was later admitted as a candidate
+  source without changing the deterministic template contract:
+  - the assistant may produce `tuckmark.user-template-package.v1` candidates
+    through an external OpenAI-compatible provider
+  - candidates remain untrusted input and must pass schema validation,
+    compilation, preview, and explicit approval before saving
+  - no candidate is auto-saved, and `browser-static` does not run the assistant
