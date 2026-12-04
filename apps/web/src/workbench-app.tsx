@@ -69,6 +69,10 @@ import {
 
 import type { ApiClient } from "./api-client.js"
 import { AppLaunchSplash } from "./app-launch-splash.js"
+import type { AssistantBatchApplyPayload, AssistantBatchTemplate } from "./assistant-batch.js"
+import { requestAssistantBatchApply } from "./assistant-batch.js"
+import type { AssistantRouteContext } from "./assistant-context-chip.js"
+import { WorkbenchAssistant } from "./assistant-panel.js"
 import { formatPrintPathStateLabel, getPrintPathStateTone } from "./browser-direct-path.js"
 import type { BrowserPrintSource } from "./browser-print-payload.js"
 import {
@@ -1854,6 +1858,7 @@ function WorkbenchLayout({
   shellHidden?: boolean
 }) {
   const pathname = useWorkbenchPathname()
+  const searchParams = useWorkbenchSearchParams()
   const navigate = useWorkbenchNavigate()
   const [drawerOpen, setDrawerOpen] = React.useState(false)
   const runtimePwaUpdate = usePwaUpdate(controller.context)
@@ -1873,6 +1878,55 @@ function WorkbenchLayout({
     controller.context.surface === "server-http" ? "Server HTTP" : "Browser static"
   const modeLabel = controller.context.mode === "demo" ? "Demo mode" : "Runtime mode"
   const normalizedPathname = normalizeWorkbenchRoutePath(pathname)
+  const assistantRouteContext = React.useMemo<AssistantRouteContext>(() => {
+    const templateId = searchParams.get("templateId")
+    const template = templateId
+      ? [...controller.templates, ...controller.userTemplates].find(
+          (entry) => entry.id === templateId
+        )
+      : undefined
+    const inventoryScope =
+      normalizedPathname === "/inventory" ? (pathname.split("/")[2] ?? null) : null
+    return {
+      route: normalizedPathname,
+      templateId,
+      templateName: template?.name ?? null,
+      elementCount: null,
+      inventoryScope: inventoryScope && inventoryScope.length > 0 ? inventoryScope : null,
+    }
+  }, [controller.templates, controller.userTemplates, normalizedPathname, pathname, searchParams])
+  const assistantBatchTemplates = React.useMemo<AssistantBatchTemplate[]>(
+    () => [
+      ...controller.templates.map((template) => ({
+        id: template.id,
+        name: template.name,
+        fields: template.fields.map((field) => ({
+          key: field.key,
+          label: field.label,
+          required: field.required,
+          multiline: field.multiline,
+        })),
+      })),
+      ...controller.userTemplates.map((template) => ({
+        id: template.id,
+        name: template.name,
+        fields: template.fields.map((field) => ({
+          key: field.key,
+          label: field.label,
+          required: false,
+          multiline: field.multiline,
+        })),
+      })),
+    ],
+    [controller.templates, controller.userTemplates]
+  )
+  const applyAssistantBatchRows = React.useCallback(
+    (payload: AssistantBatchApplyPayload) => {
+      requestAssistantBatchApply(payload)
+      void navigate(`/templates?templateId=${encodeURIComponent(payload.templateId)}`)
+    },
+    [navigate]
+  )
   const navigationProgress =
     navigationState.phase === "holding"
       ? 0.18
@@ -1940,6 +1994,15 @@ function WorkbenchLayout({
               {modeLabel}
             </Badge>
           </div>
+          <WorkbenchAssistant
+            context={controller.context}
+            routeContext={assistantRouteContext}
+            batchTemplates={assistantBatchTemplates}
+            onApplyBatchRows={applyAssistantBatchRows}
+            onOpenSystem={() => {
+              void navigate("/system")
+            }}
+          />
           <Button
             type="button"
             variant="secondary"

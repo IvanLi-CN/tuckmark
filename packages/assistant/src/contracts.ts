@@ -1,0 +1,363 @@
+/**
+ * Wire and projection contracts of the in-product assistant.
+ *
+ * This module is intentionally free of Node-only imports: the same types are
+ * consumed by the local server, the web panel and tests.
+ */
+
+/** Plain JSON value used by assistant payloads and tool arguments. */
+export type AssistantJson =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly AssistantJson[]
+  | { readonly [key: string]: AssistantJson }
+
+/** Plain JSON object used by assistant payloads and tool arguments. */
+export type AssistantJsonObject = { readonly [key: string]: AssistantJson }
+
+export type AssistantConversationId = string
+export type AssistantTurnId = string
+export type AssistantMessageId = string
+export type AssistantApprovalId = string
+export type AssistantSubmissionId = string
+
+/**
+ * Error codes of the assistant contract.
+ *
+ * The first ten are the locked wire set of `SPEC.md` §7. The remaining three
+ * are package-local request and storage failures; the HTTP layer maps them to
+ * `400`, `404` and `500` responses instead of inventing provider semantics.
+ */
+export const ASSISTANT_ERROR_CODES = [
+  "provider-unconfigured",
+  "provider-auth",
+  "provider-rate-limit",
+  "provider-timeout",
+  "provider-invalid-response",
+  "tool-error",
+  "approval-expired",
+  "revision-conflict",
+  "budget-exceeded",
+  "interrupted",
+  "invalid-request",
+  "conversation-not-found",
+  "storage-error",
+] as const
+
+export type AssistantErrorCode = (typeof ASSISTANT_ERROR_CODES)[number]
+
+export type AssistantError = {
+  readonly code: AssistantErrorCode
+  readonly message: string
+  readonly retryable: boolean
+}
+
+export type AssistantResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: AssistantError }
+
+export function isAssistantErrorCode(value: string): value is AssistantErrorCode {
+  return (ASSISTANT_ERROR_CODES as readonly string[]).includes(value)
+}
+
+/** Hard per-turn limits from `REQ-ASSISTANT-003`; enforcement lives in the server budget layer. */
+export const ASSISTANT_TURN_BUDGET = {
+  modelSteps: 8,
+  toolCalls: 12,
+  wallClockMs: 300_000,
+} as const
+
+/** Provider configuration accepted by the OpenAI-compatible client. */
+export type AssistantProviderConfig = {
+  readonly baseUrl: string
+  readonly apiKey: string
+  readonly model: string
+}
+
+/** Capabilities reported by the configured OpenAI-compatible provider. */
+export type AssistantCapabilityStatus = {
+  readonly provider: "openai-completions"
+  readonly streaming: boolean
+  readonly toolCalls: boolean
+  readonly vision: boolean
+  readonly webSearch: false
+}
+
+/** `GET /api/assistant/status`; never contains credentials or file paths. */
+export type AssistantConfigStatus = {
+  readonly configured: boolean
+  readonly model: string | null
+  readonly providerHost: string | null
+  readonly capabilities: AssistantCapabilityStatus | null
+  /** `true` when the local service owns the assistant; absent on older servers. */
+  readonly available?: boolean
+}
+
+export type AssistantConfigSource = "environment" | "file" | "mixed" | "unconfigured"
+
+/** `GET /api/assistant/config`; the key itself is never returned. */
+export type AssistantConfigView = {
+  readonly configured: boolean
+  readonly baseUrl: string | null
+  readonly model: string | null
+  readonly apiKeyConfigured: boolean
+  readonly providerHost: string | null
+  readonly maxTurnTokens: number | null
+  readonly source: AssistantConfigSource
+}
+
+export type AssistantConfigTestCode =
+  | "ok"
+  | "provider-unconfigured"
+  | "provider-auth"
+  | "provider-unreachable"
+  | "model-not-found"
+  | "provider-rate-limit"
+  | "provider-timeout"
+  | "provider-invalid-response"
+  | "invalid-request"
+
+export type AssistantConfigTestResult = {
+  readonly ok: boolean
+  readonly code: AssistantConfigTestCode
+  readonly message: string
+  readonly hint: string
+}
+
+// ---------------------------------------------------------------------------
+// Conversations
+// ---------------------------------------------------------------------------
+
+export type AssistantConversationStatus = "active" | "deleted"
+
+export type AssistantConversationContext = {
+  readonly route: string
+  readonly templateId: string | null
+  readonly includeDraft: boolean
+}
+
+/** App-owned conversation metadata stored beside the harness directory. */
+export type AssistantConversationMeta = {
+  readonly schema: "tuckmark.assistant-conversation.v1"
+  readonly id: AssistantConversationId
+  readonly title: string | null
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly status: AssistantConversationStatus
+  readonly context: AssistantConversationContext
+}
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
+
+export type AssistantMessageRole = "user" | "assistant" | "tool"
+export type AssistantMessageStatus = "complete" | "streaming" | "failed" | "aborted"
+
+export type AssistantTextPart = {
+  readonly type: "text"
+  readonly text: string
+}
+
+export type AssistantToolCallPart = {
+  readonly type: "tool-call"
+  readonly id: string
+  readonly name: string
+  readonly arguments: AssistantJsonObject
+}
+
+export type AssistantToolResultPart = {
+  readonly type: "tool-result"
+  readonly toolCallId: string
+  readonly name: string
+  readonly isError: boolean
+  readonly text: string
+}
+
+export type AssistantMessagePart =
+  | AssistantTextPart
+  | AssistantToolCallPart
+  | AssistantToolResultPart
+
+export type AssistantMessage = {
+  readonly id: AssistantMessageId
+  readonly role: AssistantMessageRole
+  readonly status: AssistantMessageStatus
+  readonly parts: readonly AssistantMessagePart[]
+  readonly createdAt: number
+  readonly error?: AssistantError
+}
+
+// ---------------------------------------------------------------------------
+// Turns and jobs
+// ---------------------------------------------------------------------------
+
+export type AssistantTurnStatus = "queued" | "running" | "completed" | "failed" | "aborted"
+
+/**
+ * Durable work of one turn. The harness owns the underlying task state; this is
+ * the projection the server shows and meters.
+ */
+export type AssistantJob = {
+  readonly id: AssistantTurnId
+  readonly status: AssistantTurnStatus
+  readonly modelSteps: number
+  readonly toolCalls: number
+  readonly startedAt: number
+  readonly settledAt: number | null
+}
+
+export type AssistantTurn = {
+  readonly id: AssistantTurnId
+  readonly status: AssistantTurnStatus
+  readonly userMessageId: AssistantMessageId
+  readonly assistantMessageIds: readonly AssistantMessageId[]
+  readonly job: AssistantJob
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly error?: AssistantError
+}
+
+// ---------------------------------------------------------------------------
+// Approvals
+// ---------------------------------------------------------------------------
+
+export type AssistantApprovalStatus = "pending" | "confirmed" | "failed" | "expired" | "cancelled"
+
+export type AssistantApprovalResult =
+  | { readonly status: "ok"; readonly data: AssistantJson }
+  | { readonly status: "error"; readonly code: AssistantErrorCode; readonly message: string }
+
+/** One single-use confirmation of a write tool inside a conversation. */
+export type AssistantApproval = {
+  readonly id: AssistantApprovalId
+  readonly conversationId: AssistantConversationId
+  readonly turnId: AssistantTurnId | null
+  readonly tool: string
+  readonly title: string
+  readonly summary: string
+  readonly inputDigest: string
+  readonly status: AssistantApprovalStatus
+  readonly createdAt: number
+  readonly expiresAt: number
+  readonly result?: AssistantApprovalResult
+  /** DEVD revision captured when the approval was created. */
+  readonly expectedRevision?: number
+  /** Preview artifact returned by the write tool before confirmation. */
+  readonly preview?: AssistantJsonObject | null
+}
+
+// ---------------------------------------------------------------------------
+// Usage
+// ---------------------------------------------------------------------------
+
+export type AssistantUsageBucket = {
+  readonly input: number
+  readonly output: number
+  readonly cacheRead: number
+  readonly cacheWrite: number
+  readonly reasoning: number
+  readonly totalTokens: number
+  readonly cost: number
+}
+
+/** Aggregated spend of one conversation or of every conversation. */
+export type AssistantUsage = AssistantUsageBucket & {
+  /** Number of assistant responses (model steps) that produced this spend. */
+  readonly requests: number
+  readonly models: Readonly<Record<string, AssistantUsageBucket>>
+  readonly tools: Readonly<Record<string, AssistantUsageBucket>>
+}
+
+// ---------------------------------------------------------------------------
+// Audit
+// ---------------------------------------------------------------------------
+
+export type AssistantAuditStatus = "ok" | "error" | "approval_required"
+
+/** One append-only tool record; never contains keys or full message bodies. */
+export type AssistantAuditEntry = {
+  readonly id: string
+  readonly at: string
+  /** Route conversation id when the service knows it. */
+  readonly conversationId?: string
+  readonly tool: string
+  readonly status: AssistantAuditStatus
+  readonly argumentsDigest: string
+  readonly argumentsSummary: string
+  readonly code?: AssistantErrorCode
+  readonly revision?: number
+  readonly approvalId?: string
+}
+
+// ---------------------------------------------------------------------------
+// Tools
+// ---------------------------------------------------------------------------
+
+export type AssistantToolKind = "read" | "write"
+export type AssistantToolApproval = "never" | "required"
+export type AssistantToolReplay = "safe" | "unsafe"
+
+/** Model-visible and approval-visible description of one registered tool. */
+export type AssistantToolDescriptor = {
+  readonly name: string
+  readonly title: string
+  readonly description: string
+  readonly kind: AssistantToolKind
+  readonly approval: AssistantToolApproval
+  readonly replay: AssistantToolReplay
+  readonly parameters: AssistantJsonObject
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot and submissions
+// ---------------------------------------------------------------------------
+
+export type AssistantConversationRunState = "idle" | "running"
+
+/** Projection of one conversation: harness entries plus app-owned metadata. */
+export type AssistantSnapshot = {
+  readonly conversationId: AssistantConversationId
+  readonly sequence: number
+  readonly status: AssistantConversationRunState
+  readonly title: string | null
+  readonly turns: readonly AssistantTurn[]
+  readonly messages: readonly AssistantMessage[]
+  readonly approvals: readonly AssistantApproval[]
+  readonly usage: AssistantUsage
+  readonly updatedAt: number
+}
+
+export type AssistantSubmission = {
+  readonly conversationId: AssistantConversationId
+  readonly submissionId: AssistantSubmissionId
+  readonly requestId: string
+}
+
+export type AssistantTurnOutcome = {
+  readonly conversationId: AssistantConversationId
+  readonly submissionId: AssistantSubmissionId
+  readonly status: "completed" | "failed" | "aborted"
+  readonly reason: string | null
+  readonly error?: AssistantError
+}
+
+export type AssistantAbortResult = {
+  readonly conversationId: AssistantConversationId
+  readonly aborted: boolean
+}
+
+/** One turn projected across conversations for the `/system` recent-task list. */
+export type AssistantTaskSummary = {
+  readonly conversationId: AssistantConversationId
+  readonly conversationTitle: string | null
+  readonly turnId: AssistantTurnId
+  readonly status: AssistantTurnStatus
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly modelSteps: number
+  readonly toolCalls: number
+  readonly error?: AssistantError
+}

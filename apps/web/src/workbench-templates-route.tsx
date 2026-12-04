@@ -11,7 +11,7 @@ import {
 } from "lucide-react"
 import React from "react"
 import { parseUserTemplatePackage } from "../../../packages/core/src/web.js"
-
+import { subscribeAssistantBatchApply } from "./assistant-batch.js"
 import { createDraftFromUserTemplatePackage } from "./canvas-editor-model.js"
 import { ActionButton } from "./components/ui/action-button.js"
 import { PromptDialog } from "./components/ui/dialog.js"
@@ -366,6 +366,26 @@ function useTemplatesRouteState(controller: WorkbenchController) {
     setEditingTemplateCell(null)
     setTemplateNarrowStage("table")
   }, [selectedTemplateRow])
+
+  React.useEffect(() => {
+    return subscribeAssistantBatchApply((payload) => {
+      const entry = templateEntries.find((item) => item.template.id === payload.templateId)
+      if (!entry) {
+        controller.setError(`批量表未找到模板 ${payload.templateId}，请先选择模板。`)
+        return
+      }
+      const fields = toTemplateFieldList(entry.template)
+      const rows: TemplateRow[] = payload.rows.map((row) => ({
+        id: `${payload.templateId}-import-${crypto.randomUUID()}`,
+        values: Object.fromEntries(fields.map((field) => [field.key, row.values[field.key] ?? ""])),
+      }))
+      setTemplateEntryId(entry.id)
+      setTemplateRows(rows)
+      setSelectedRowId(rows[0]?.id ?? "")
+      setEditingTemplateCell(null)
+      setTemplateNarrowStage("table")
+    })
+  }, [controller, templateEntries])
 
   const previewTemplateRow = React.useCallback(
     async (row: TemplateRow) => {

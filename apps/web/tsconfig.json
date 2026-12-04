@@ -2,12 +2,13 @@
   "compilerOptions": {
     "target": "ES2021",
     "useDefineForClassFields": true,
-    "lib": ["ES2021", "DOM", "DOM.Iterable"],
+    "lib": ["ES2021", "ES2024.Promise", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "skipLibCheck": true,
     "moduleResolution": "Bundler",
     "baseUrl": ".",
     "paths": {
+      "@tuckmark/assistant": ["../../packages/assistant/src/contracts.ts"],
       "@tuckmark/inventory": ["../../plugins/inventory/src/index.ts"]
     },
     "allowImportingTsExtensions": false,

@@ -36,6 +36,7 @@ import cors from "cors"
 import express from "express"
 import { z } from "zod"
 import { AgentImportService } from "./agent-import-service.js"
+import { AssistantService, registerAssistantRoutes } from "./assistant/index.js"
 import { DevdConfigService } from "./devd-config.js"
 import {
   DevdDataConflictError,
@@ -247,6 +248,7 @@ function sendError(res: express.Response, error: unknown): void {
 
 export type CreateAppOptions = {
   agentImportService?: AgentImportService | null
+  assistantService?: AssistantService | null
   clientAddress?: (request: express.Request) => string | undefined
   devdConfigService?: DevdConfigService | null
   devdDataService?: DevdDataService | null
@@ -361,6 +363,10 @@ export function createApp(
   const devdDataService = options.devdDataService ?? DevdDataService.fromEnvironment()
   const agentImportService =
     options.agentImportService ?? AgentImportService.fromEnvironment(devdDataService ?? undefined)
+  const assistantService =
+    options.assistantService !== undefined
+      ? options.assistantService
+      : AssistantService.fromEnvironment(service, devdDataService)
   const clientAddress = options.clientAddress ?? ((request) => request.socket.remoteAddress)
   app.use(cors())
   app.use(express.json({ limit: "10mb" }))
@@ -392,6 +398,7 @@ export function createApp(
   }
   app.use("/api/data", requireLocalAppOrigin)
   app.use("/api/agent-import", requireLocalAppOrigin)
+  app.use("/api/assistant", requireLocalAppOrigin)
 
   app.get("/health", (_req, res) => {
     res.json({ status: "ok", name: "tuckmark" })
@@ -955,6 +962,8 @@ export function createApp(
     }
   })
 
+  registerAssistantRoutes(app, assistantService)
+
   const embeddedWebAssets = process.env.TUCKMARK_WEB_DIST
     ? new Map<string, Blob>()
     : resolveEmbeddedWebAssets()
@@ -1001,6 +1010,7 @@ export function startServer(
   host = process.env.TUCKMARK_SERVER_HOST?.trim() || "127.0.0.1",
   options: {
     agentImportService?: AgentImportService
+    assistantService?: AssistantService
     devdConfigService?: DevdConfigService
     devdDataService?: DevdDataService
   } = {}
@@ -1012,8 +1022,23 @@ export function startServer(
   const devdDataService = options.devdDataService ?? new DevdDataService(activeDataDir)
   const agentImportService =
     options.agentImportService ?? new AgentImportService(activeDataDir, devdDataService)
-  const app = createApp(service, { agentImportService, devdConfigService, devdDataService })
+  const assistantService =
+    options.assistantService ??
+    new AssistantService({
+      dataDir: activeDataDir,
+      serverService: service,
+      dataService: devdDataService,
+    })
+  const app = createApp(service, {
+    agentImportService,
+    assistantService,
+    devdConfigService,
+    devdDataService,
+  })
   const httpServer = createHttpServer(app)
+  httpServer.on("close", () => {
+    void assistantService.close()
+  })
   const ipcServer = createHttpServer(app)
   const bunRuntime = resolveBunRuntime()
   let bunIpcServer: BunIpcServer | undefined

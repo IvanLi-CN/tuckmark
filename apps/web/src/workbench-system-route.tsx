@@ -4,6 +4,7 @@ import React from "react"
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
 import { Button } from "./components/ui/button.js"
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card.js"
+import { SystemAssistantCard } from "./system-assistant-card.js"
 import { SystemDataStorageCard } from "./system-data-storage-card.js"
 import type { WorkbenchController } from "./workbench-controller.js"
 import {
@@ -47,6 +48,8 @@ export default function WorkbenchSystemRoute({
           onSyncNow={() => void controller.syncDataDirectoryNow()}
           onTakeOverWrites={controller.takeOverDataDirectoryWrites}
         />
+
+        <SystemAssistantCard context={controller.context} />
 
         <ArchivedTemplateManagementCard controller={controller} />
 

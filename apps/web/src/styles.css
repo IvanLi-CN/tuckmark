@@ -992,6 +992,14 @@
   color: var(--muted-foreground);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .tm-assistant-sheet,
+  .tm-assistant-sheet * {
+    animation: none;
+    transition: none;
+  }
+}
+
 @media (max-width: 640px) {
   .tm-agent-import__footer > .tm-selectable-none {
     width: 100%;
