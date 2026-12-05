@@ -605,22 +605,6 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
               />
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="assistant-model">模型</Label>
-              <Input
-                id="assistant-model"
-                value={form.model}
-                placeholder="gpt-4.1-mini"
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(event) => {
-                  const value = event.currentTarget.value
-                  setForm((current) => ({ ...current, model: value }))
-                  setFormError(null)
-                  setSaveNotice(null)
-                }}
-              />
-            </div>
-            <div className="grid gap-1.5">
               <Label htmlFor="assistant-api-key">API Key</Label>
               <Input
                 id="assistant-api-key"
@@ -641,6 +625,22 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
                 密钥只写入当前浏览器的 IndexedDB，不会回显或进入静态包、导出、备份与审计。
                 清除站点数据会移除它。
               </p>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="assistant-model">模型</Label>
+              <Input
+                id="assistant-model"
+                value={form.model}
+                placeholder="gpt-4.1-mini"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => {
+                  const value = event.currentTarget.value
+                  setForm((current) => ({ ...current, model: value }))
+                  setFormError(null)
+                  setSaveNotice(null)
+                }}
+              />
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="assistant-max-turn-tokens">单轮 token 上限（可选）</Label>
