@@ -1,0 +1,266 @@
+import type { Meta, StoryObj } from "@storybook/react-vite"
+import { expect, fn, screen, userEvent } from "storybook/test"
+import { AssistantClientError } from "./assistant-client.js"
+import type { AssistantRouteContext } from "./assistant-context-chip.js"
+import {
+  createAssistantMessage,
+  createAssistantStatus,
+  createPendingApproval,
+  createSnapshot,
+  createTurn,
+  createUserMessage,
+  FixtureAssistantClient,
+} from "./assistant-fixtures.js"
+import { AssistantPanel } from "./assistant-panel.js"
+import type { AppContext } from "./types.js"
+
+const serverContext: AppContext = {
+  apiBasePath: "/api",
+  basePath: "",
+  surface: "server-http",
+  mode: "runtime",
+  capabilities: { browserDirectPrintPath: "available", serviceApiPrintPath: "available" },
+}
+
+const browserStaticContext: AppContext = {
+  apiBasePath: "",
+  basePath: "",
+  surface: "browser-static",
+  mode: "runtime",
+  capabilities: { browserDirectPrintPath: "available", serviceApiPrintPath: "disabled" },
+}
+
+const demoContext: AppContext = {
+  apiBasePath: "",
+  basePath: "",
+  surface: "browser-static",
+  mode: "demo",
+  capabilities: { browserDirectPrintPath: "mocked", serviceApiPrintPath: "mocked" },
+}
+
+const routeContext: AssistantRouteContext = {
+  route: "/templates",
+  templateId: "shipping-compact",
+  templateName: "配送标签",
+  elementCount: null,
+  inventoryScope: null,
+}
+
+const meta: Meta<typeof AssistantPanel> = {
+  title: "Tuckmark/Assistant Panel",
+  component: AssistantPanel,
+  tags: ["autodocs"],
+  parameters: {
+    layout: "fullscreen",
+    docs: {
+      description: {
+        component:
+          "Right-side assistant Sheet for server-http: conversation list, snapshot polling, context disclosure, approvals, stop/retry and the browser-static degradation.",
+      },
+    },
+  },
+  decorators: [
+    (Story) => (
+      <div className="min-h-screen bg-background">
+        <Story />
+      </div>
+    ),
+  ],
+  args: {
+    open: true,
+    onOpenChange: fn(),
+    context: serverContext,
+    routeContext,
+  },
+}
+
+export default meta
+
+type Story = StoryObj<typeof AssistantPanel>
+
+export const Ready: Story = {
+  render: (args) => <AssistantPanel {...args} client={new FixtureAssistantClient()} />,
+}
+
+export const Unconfigured: Story = {
+  render: (args) => {
+    const client = new FixtureAssistantClient()
+    client.status = createAssistantStatus({ configured: false, model: null, providerHost: null })
+    return <AssistantPanel {...args} client={client} />
+  },
+}
+
+export const Generating: Story = {
+  render: (args) => {
+    const client = new FixtureAssistantClient()
+    client.snapshots.set(
+      "conversation-1",
+      createSnapshot({
+        status: "running",
+        messages: [
+          createUserMessage("生成一个 50 × 30 mm 的配送标签。"),
+          createAssistantMessage("正在整理模板候选…", { status: "streaming" }),
+        ],
+        turns: [
+          createTurn({
+            id: "turn-running",
+            status: "running",
+            job: {
+              id: "turn-running",
+              status: "running",
+              modelSteps: 1,
+              toolCalls: 0,
+              startedAt: 1_000,
+              settledAt: null,
+            },
+          }),
+        ],
+      })
+    )
+    return <AssistantPanel {...args} client={client} />
+  },
+}
+
+export const Approval: Story = {
+  render: (args) => {
+    const client = new FixtureAssistantClient()
+    client.snapshots.set("conversation-1", createSnapshot({ approvals: [createPendingApproval()] }))
+    return <AssistantPanel {...args} client={client} />
+  },
+  play: async () => {
+    await userEvent.click(await screen.findByRole("button", { name: "批准并保存" }))
+    await expect(await screen.findByText("已确认")).toBeVisible()
+  },
+}
+
+const PREVIEW_PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+
+export const ApprovalWithPreview: Story = {
+  name: "Approval with preview",
+  render: (args) => {
+    const client = new FixtureAssistantClient()
+    client.snapshots.set(
+      "conversation-1",
+      createSnapshot({
+        approvals: [
+          createPendingApproval({
+            preview: {
+              pngUrl: PREVIEW_PNG,
+              width: 384,
+              height: 224,
+              canvas: { width: 100, height: 58 },
+              fields: [{ key: "recipient" }, { key: "address" }],
+              elementCount: 3,
+            },
+          }),
+        ],
+      })
+    )
+    return <AssistantPanel {...args} client={client} />
+  },
+  play: async () => {
+    await expect(await screen.findByText("384 × 224 dots")).toBeVisible()
+  },
+}
+
+export const BatchIntake: Story = {
+  name: "Batch intake",
+  args: {
+    batchTemplates: [
+      {
+        id: "shipping-compact",
+        name: "配送标签",
+        fields: [
+          { key: "recipient", label: "收件人", required: true },
+          { key: "address", label: "地址", required: true },
+          { key: "tracking", label: "追踪号", required: false },
+        ],
+      },
+    ],
+    onApplyBatchRows: fn(),
+  },
+  play: async () => {
+    await userEvent.click(await screen.findByRole("tab", { name: "批量" }))
+    await userEvent.type(
+      await screen.findByLabelText("粘贴文本或 CSV"),
+      "收件人,地址,追踪号\nKoha,Tokyo,TRK-001\n,Osaka,TRK-002"
+    )
+    await userEvent.click(await screen.findByRole("button", { name: "解析预览" }))
+    await expect(await screen.findByText("字段映射")).toBeVisible()
+    await expect(await screen.findByText("缺失 1")).toBeVisible()
+  },
+}
+
+export const StreamingSnapshot: Story = {
+  name: "Streaming (snapshot polling)",
+  render: (args) => {
+    const client = new FixtureAssistantClient()
+    client.snapshots.set(
+      "conversation-1",
+      createSnapshot({
+        status: "running",
+        messages: [
+          createUserMessage("生成一个 50 × 30 mm 的配送标签。"),
+          createAssistantMessage("正在整理模板候选：已确定尺寸与字段…", { status: "streaming" }),
+        ],
+        turns: [
+          createTurn({
+            id: "turn-streaming",
+            status: "running",
+            job: {
+              id: "turn-streaming",
+              status: "running",
+              modelSteps: 1,
+              toolCalls: 0,
+              startedAt: 1_000,
+              settledAt: null,
+            },
+          }),
+        ],
+      })
+    )
+    return <AssistantPanel {...args} client={client} />
+  },
+  play: async () => {
+    await expect(await screen.findByText("生成中…")).toBeVisible()
+  },
+}
+
+export const ErrorState: Story = {
+  name: "Error",
+  render: (args) => {
+    const client = new FixtureAssistantClient()
+    client.status = new AssistantClientError(
+      "service-unavailable",
+      "本地助手服务未启动，请确认 Tuckmark 正在运行。",
+      true
+    )
+    client.snapshots.set(
+      "conversation-1",
+      createSnapshot({
+        messages: [
+          createUserMessage("为什么打印机没有就绪？"),
+          createAssistantMessage("上一轮请求超时。", {
+            status: "failed",
+            error: { code: "provider-timeout", message: "请求超时。", retryable: true },
+          }),
+        ],
+      })
+    )
+    return <AssistantPanel {...args} client={client} />
+  },
+}
+
+export const BrowserStatic: Story = {
+  args: {
+    context: browserStaticContext,
+    client: null,
+  },
+}
+
+export const Demo: Story = {
+  args: {
+    context: demoContext,
+  },
+}

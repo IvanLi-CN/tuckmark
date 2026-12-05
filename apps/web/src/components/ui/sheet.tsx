@@ -28,6 +28,8 @@ SheetOverlay.displayName = Dialog.Overlay.displayName
 const sideClasses = {
   right:
     "inset-y-0 right-0 h-full w-full max-w-[420px] border-l data-[state=open]:slide-in-from-right data-[state=closed]:slide-out-to-right",
+  bottom:
+    "inset-x-0 bottom-0 h-[85dvh] w-full rounded-t-2xl border-t data-[state=open]:slide-in-from-bottom data-[state=closed]:slide-out-to-bottom",
 } as const
 
 const SheetContent = React.forwardRef<

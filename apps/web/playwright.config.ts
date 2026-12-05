@@ -7,7 +7,7 @@ const previewBaseURL = `http://127.0.0.1:${previewPort}`
 
 export default defineConfig({
   testDir: "./tests",
-  testIgnore: /sync\.spec\.ts|navigation-transition-layout\.spec\.ts/,
+  testIgnore: /sync\.spec\.ts|navigation-transition-layout\.spec\.ts|assistant\.spec\.ts/,
   timeout: 60_000,
   reporter: process.env.CI ? "github" : "list",
   use: {
