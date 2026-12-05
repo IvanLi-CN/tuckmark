@@ -47,7 +47,7 @@
 | `REQ-ASSISTANT-010` 用量、审计与保留 | 部分 | store 测试覆盖用量合并、审计清理与 prune；`storage-quota` 映射有单测；未跑真实配额耗尽的 UI E2E。 |
 | `REQ-ASSISTANT-011` 渲染与可访问性 | 部分 | 面板 Markdown/aria-live；键盘打开/Escape 与 reduced-motion E2E 已过；未做屏幕阅读器人工验证。 |
 | `REQ-ASSISTANT-012` 失败、恢复与幂等 | 部分 | 重复 requestId、停止、interrupted job、审批取消；未跑刷新后重试 E2E。 |
-| `REQ-ASSISTANT-013` 性能与体积 | 部分 | 助手已 lazy-load：`client-*.js` 439.55 kB / gzip 115.72 kB，初始 `workbench-app` 333.21 kB / gzip 102.05 kB；面板打开耗时未重测。 |
+| `REQ-ASSISTANT-013` 性能与体积 | 部分 | 助手已 lazy-load：`client-*.js` 439.55 kB / gzip 115.72 kB，初始 `workbench-app` 333.21 kB / gzip 102.05 kB；本机面板打开 p50 18.3ms / p95 27.4ms（chunk 已加载）。 |
 
 ## Verification
 
@@ -89,6 +89,9 @@ cd apps/web && bunx vite build
 
 cd apps/web && bun run build:storybook
 # passed; assistant panel/system stories updated
+
+# panel open (chunk loaded), 7 samples
+# p50 18.3ms, p95 27.4ms, max 27.4ms
 ```
 
 ## Remaining Gaps
@@ -96,7 +99,7 @@ cd apps/web && bun run build:storybook
 - 本地 CORS fake provider 的浏览器 E2E 已过；真实用户 BYOK provider 的 opt-in 测试默认跳过，尚未实际运行。
 - E2E 需要先构建 `browser-static` dist（`TUCKMARK_WEB_SURFACE=browser-static`），当前 worktree 还需 detonger 子模块或临时 wasm status stub。
 - 真实硬件 browser-direct 打印成功路径未跑；`print.execute` 成功委派有单测，浏览器 E2E 只验证审批门禁与无打印机失败。
-- Storybook `play` 覆盖已写在 stories 中，但仓库没有 Storybook test-runner；仅执行了 build。
+- Storybook 没有自动 test-runner；build 通过，`ApprovalWithPreview` 的 play 已在 iframe 中手动执行并通过。
 - 旧 server assistant 的 `ai.json`、JSONL 会话、审批与审计不迁移；新 harness 不读取它们，用户需重新配置 provider。
 - CSP/静态包安全扫描与恶意工具输出 E2E 未做；屏幕阅读器人工验证未做。
 
