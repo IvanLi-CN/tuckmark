@@ -39,7 +39,7 @@
 | `REQ-ASSISTANT-003` 会话、流式与恢复 | 部分 | `Chat` + AI SDK 流式、IndexedDB 消息、停止、预算与 interrupted job 标记；未跑刷新/多标签 E2E。 |
 | `REQ-ASSISTANT-004` 上下文与隐私 | 部分 | 沿用现有 context chip 与本地批量解析；浏览器 client 未新增完整草稿外发。 |
 | `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates.preview`/`templates.save` 走 parse + preview + runtime store；未跑真实模型生成候选 E2E。 |
-| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` 配置、审批映射、确认/取消与 store 更新；库存/打印工具已注册，未跑逐工具审批 E2E。 |
+| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` 配置、审批映射、确认/取消与 store 更新；`client.stream.test.ts` 已验证 tool call 停在 approval snapshot；未跑确认后写 store 与逐工具 E2E。 |
 | `REQ-ASSISTANT-007` 批量数据 | 通过（沿用） | 现有 `assistant-batch.test.ts` 与面板测试通过；解析仍在浏览器本地。 |
 | `REQ-ASSISTANT-008` 诊断与引用 | 部分 | 工具返回 ID/状态/链接；未跑真实模型引用 E2E。 |
 | `REQ-ASSISTANT-009` 工具、注入与浏览器安全 | 部分 | 无 shell/文件/归档工具；key 只在 IndexedDB；未做 CSP/静态包扫描与恶意工具输出 E2E。 |
@@ -63,7 +63,7 @@ cd apps/web && bunx vitest run src/assistant-browser/client.test.ts
 # 2 tests passed
 
 cd apps/web && bunx vitest run src/assistant-browser/client.stream.test.ts
-# 1 test passed; local fake OpenAI-compatible SSE provider → Chat stream → snapshot text
+# 2 tests passed; SSE text stream + templates.save tool call paused at approval
 
 cd apps/web && bunx tsc --noEmit -p tsconfig.json
 # passed (with generated detonger-wasm status stub in this worktree)
@@ -84,7 +84,7 @@ cd apps/web && bunx vite build
 ## Remaining Gaps
 
 - 未跑真实 provider（用户 BYOK）与浏览器 CORS 的 E2E；仅用本地 fake SSE provider 验证。
-- 审批只验证了映射/类型与 store，未跑“工具调用 → 审批卡 → 确认 → 写 runtime store”的完整 E2E；库存/打印写工具同样未逐项跑。
+- 审批已验证“工具调用 → 审批 snapshot”；未跑“确认 → 工具执行 → 写 runtime store”的完整 E2E；库存/打印写工具同样未逐项跑。
 - `AssistantClient` 仍保留未使用的 `HttpAssistantClient` 与 `/api/assistant` 路径测试；应从 `apps/web` 删除。
 - AI SDK/provider/tools 尚未独立 lazy-load；需要记录 assistant chunk gzip 与初始 bundle 影响。
 - 未产出 `ui-visual-evidence` 截图；面板、`/system` 与审批卡的视觉验证未完成。

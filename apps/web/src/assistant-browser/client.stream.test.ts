@@ -2,8 +2,8 @@ import "fake-indexeddb/auto"
 import { once } from "node:events"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
+import type { AssistantSnapshot } from "@tuckmark/assistant"
 import { afterEach, describe, expect, it } from "vitest"
-
 import type { ApiClient } from "../api-client.js"
 import { BrowserAssistantClient } from "./client.js"
 import { createBrowserAssistantStore } from "./store.js"
@@ -46,7 +46,7 @@ const apiClient = {
   },
 } satisfies ApiClient
 
-function startFakeProvider(): Promise<{
+function startFakeProvider(kind: "text" | "tool" = "text"): Promise<{
   baseUrl: string
   close: () => Promise<void>
 }> {
@@ -73,11 +73,41 @@ function startFakeProvider(): Promise<{
         object: "chat.completion.chunk",
         created: Date.now(),
         model: "demo",
-        choices: [{ index: 0, delta: { role: "assistant", content: "pong" }, finish_reason: null }],
+        choices: [
+          {
+            index: 0,
+            delta:
+              kind === "tool"
+                ? {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call-1",
+                        type: "function",
+                        function: {
+                          name: "templates.save",
+                          arguments: JSON.stringify({
+                            package: {
+                              schema: "tuckmark.user-template-package.v1",
+                              id: "demo",
+                              name: "Demo",
+                              canvas: { width: 400, height: 240 },
+                              fields: [],
+                            },
+                          }),
+                        },
+                      },
+                    ],
+                  }
+                : { role: "assistant", content: "pong" },
+            finish_reason: null,
+          },
+        ],
       }
       const finish = {
         ...chunk,
-        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        choices: [{ index: 0, delta: {}, finish_reason: kind === "tool" ? "tool_calls" : "stop" }],
       }
       response.write(`data: ${JSON.stringify(chunk)}\n\n`)
       response.write(`data: ${JSON.stringify(finish)}\n\n`)
@@ -157,5 +187,51 @@ describe("browser assistant streaming", () => {
     await client.submitMessage(conversation.id, { requestId: "request-1", content: "ping" })
     const reply = await streamed
     expect(reply).toEqual({ role: "assistant", text: "pong" })
+  })
+
+  it("pauses a write tool for approval", async () => {
+    provider = await startFakeProvider("tool")
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-approval-test-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    await client.saveConfig({
+      baseUrl: provider.baseUrl,
+      model: "demo",
+      apiKey: "test-key",
+      maxTurnTokens: null,
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
+    const approval = new Promise<AssistantSnapshot>((resolve, reject) => {
+      client?.subscribeSnapshot?.(
+        conversation.id,
+        (snapshot) => {
+          if (snapshot.approvals.length > 0) resolve(snapshot)
+        },
+        reject
+      )
+    })
+    await client.submitMessage(conversation.id, { requestId: "request-tool", content: "保存" })
+    const snapshot = await approval
+    expect(snapshot.approvals[0]).toMatchObject({
+      tool: "templates.save",
+      status: "pending",
+    })
   })
 })
