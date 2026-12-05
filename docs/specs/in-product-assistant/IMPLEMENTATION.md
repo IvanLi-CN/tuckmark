@@ -40,13 +40,13 @@
 | `REQ-ASSISTANT-002` 配置与密钥 | 完成 | `packages/server/src/assistant/assistant-routes.test.ts` 覆盖 status 脱敏、0600 文件、env 覆盖、连接测试分类；web 配置表单不回显 key。 |
 | `REQ-ASSISTANT-003` 会话与持久生成 | 完成 | `packages/assistant/src/harness.test.ts` 覆盖重开、恢复、停止与 requestId 幂等；server 测试覆盖 8 步/12 次/5 分钟/token 上限。 |
 | `REQ-ASSISTANT-004` 上下文与隐私 | 完成 | `AssistantContextChip` 展示发送/不发送内容；创建会话只发送 route/templateId/includeDraft，完整草稿开关固定关闭。 |
-| `REQ-ASSISTANT-005` 模板候选与确定性校验 | 完成 | 候选经 `parseUserTemplatePackage` 校验后才创建审批，服务端生成预览 artifact 并存入审批；审批卡渲染 PNG/SVG、dots/mm 尺寸、字段与元素数，artifact 缺失或图片加载失败时显示可读回退。测试：`apps/web/src/assistant-panel.test.tsx`。非法候选零写入由实现路径保证，未单独覆盖测试。 |
-| `REQ-ASSISTANT-006` 审批与写入边界 | 完成 | server 测试覆盖确认、重复确认、取消、409 冲突、无自动重放；工具列表断言只有 `templates.save` 是写工具。10 分钟过期由 TTL 实现，未单独覆盖测试。 |
+| `REQ-ASSISTANT-005` 模板候选与确定性校验 | 完成 | 候选经 `parseUserTemplatePackage` 校验后才创建审批，服务端生成预览 artifact 并存入审批；审批卡渲染 PNG/SVG、dots/mm 尺寸、字段与元素数，artifact 缺失或图片加载失败时显示可读回退。测试：`apps/web/src/assistant-panel.test.tsx`；`assistant-routes.test.ts` 覆盖 schema 与语义校验失败的候选零审批、零 DEVD 写入。 |
+| `REQ-ASSISTANT-006` 审批与写入边界 | 完成 | server 测试覆盖确认、重复确认、取消、10 分钟过期、409 冲突、无自动重放与过期后重新生成审批；工具列表断言只有 `templates.save` 是写工具。 |
 | `REQ-ASSISTANT-007` 批量数据 | 完成 | 批量模式在浏览器本地解析文本/CSV（逗号/制表符/分号/竖线、表头识别、常见空值），按模板字段键或字段名映射，标记缺失/重复/超长/未知列，并展示前 5 行与总行数；应用经 `assistant-batch.ts` 通道只替换模板批量表行，不打印、不写 DEVD。测试：`apps/web/src/assistant-batch.test.ts`、`assistant-panel.test.tsx`。 |
-| `REQ-ASSISTANT-008` 诊断与引用 | 部分完成 | 工具目录包含模板、打印机、artifact、库存与 runtime 状态读取；打印机探测限流 10 秒。回答引用是否准确取决于模型，未做自动断言。 |
+| `REQ-ASSISTANT-008` 诊断与引用 | 完成（工具层数据） | 工具目录包含模板、打印机、artifact、库存与 runtime 状态读取；打印机探测限流 10 秒；只读结果携带记录 ID、状态与站内链接，`assistant-routes.test.ts` 断言这些字段随快照投影保留。正文引用哪些记录由模型负责，工具层不保证措辞。 |
 | `REQ-ASSISTANT-009` 工具与注入边界 | 完成 | 工具目录拒绝 `read`/`write`/`edit`/`bash` 等编码工具；指令把工具返回当数据；跨源与非 loopback 请求返回 403。 |
 | `REQ-ASSISTANT-010` 用量、审计与保留 | 完成 | `/system` 展示累计 token、调用次数、按模型用量、单轮上限、最近任务状态与审计列表；清空全部历史需二次确认，只删会话目录（含审批），保留聚合用量、审计与业务数据。测试：`system-assistant-card.test.tsx`、`assistant-routes.test.ts`。 |
-| `REQ-ASSISTANT-011` 渲染与可访问性 | 完成（快照级） | 助手文本使用 `MarkdownContent`，用户文本按纯文本；键盘、焦点、`aria-live` 与 `prefers-reduced-motion` 已处理。快照合同只投影已提交的 entry，不含逐 token 增量；面板以 700ms 轮询更新已提交内容，并通过 `role=log` + `aria-live=polite` + `aria-relevant="additions text"` 播报，运行指示保留。逐 token 流式需要新增流端点，v1 不引入；见下文“流式呈现决策”。 |
+| `REQ-ASSISTANT-011` 渲染与可访问性 | 完成（快照级） | 助手文本使用 `MarkdownContent`，用户文本按纯文本；键盘、焦点、`aria-live` 与 `prefers-reduced-motion` 已处理。快照合同只投影已提交的 entry，不含逐 token 增量；面板以 700ms 轮询更新已提交内容，并通过 `role=log` + `aria-live=polite` + `aria-relevant="additions text"` 播报，运行指示保留。逐 token 流式需要新增流端点，明确不在 v1 范围；见下文“流式呈现决策”。 |
 | `REQ-ASSISTANT-012` 失败、恢复与幂等 | 完成 | 错误分类、重试复用 requestId、恢复只继续已提交 turn、写操作不自动重放；审批失败后 UI 重新拉取终态。 |
 | `REQ-ASSISTANT-013` 性能与体积 | 完成（本机测量） | `bun run perf:assistant`：提交确认 p95 3.99 ms、202 条消息快照 p95 1.74 ms；浏览器 E2E 面板打开最大 21.7 ms；`tuckmark-devd` 相对 HEAD 增量 1,007,232 B（0.96 MiB）。详见“性能与体积”。 |
 
@@ -59,7 +59,10 @@ bun --filter @tuckmark/assistant test
 # 2 test files, 17 tests passed
 
 bun --filter @tuckmark/server test
-# 8 test files, 90 tests passed
+# 8 test files, 93 tests passed
+# includes "rejects invalid candidates without creating an approval or writing DEVD"
+# includes "expires a pending approval after ten minutes and allows a fresh approval"
+# includes "projects read-tool citations with stable record ids and links"
 # includes "lists recent task status and clears history without touching usage or audit"
 # includes "runs config, candidate, approval save, reopen and stop end to end"
 
@@ -69,6 +72,10 @@ bun --filter @tuckmark/web test
 bun run typecheck
 # @tuckmark/core, @tuckmark/ipc, @tuckmark/assistant, @tuckmark/server,
 # @tuckmark/cli, @tuckmark/mcp, @tuckmark/inventory and @tuckmark/web passed
+
+bun run smoke:assistant
+# skipped: no assistant provider configured at .../Tuckmark/ai.json and no complete
+# TUCKMARK_AI_* set; the script exits 0 without printing any secret
 
 bun run build:packages && bun run --filter @tuckmark/web build
 # both exited 0
@@ -101,7 +108,11 @@ Notes:
 - `AssistantService` is constructed at boot but `AssistantHarness` opens lazily on first use; `/system` and `/api/assistant/status` respond before any conversation exists, so assistant initialization does not block DEVD startup.
 - The clear-history test checks that conversation directories and recent tasks are removed while aggregate usage, audit entries and DEVD revision stay unchanged.
 - Batch parsing tests cover quoted CSV, delimiter/header detection, field mapping, missing/duplicate/overlong/unknown issues, the 500-row cap and the apply channel.
-- Real provider smoke was not run: this environment has no `ai.json` or `TUCKMARK_AI_*` assistant configuration. A generic `OPENAI_API_KEY` was present but was not treated as assistant configuration.
+- Real provider smoke: `bun run smoke:assistant` runs one text-only turn through the real harness; it skipped in this environment because no `Tuckmark/ai.json` or complete `TUCKMARK_AI_*` configuration exists. A generic `OPENAI_API_KEY` is not treated as assistant configuration. The non-skip path was validated against the local fake SSE provider (`ok: 4 characters, 1 request, 14 tokens`); a real provider remains unexercised here.
+
+### 引用合同
+
+只读工具结果由工具层保证携带稳定记录 ID、状态字段与站内链接（`id`、`artifactId`、`link`、`pngUrl`/`svgUrl`），并原样进入 `AssistantSnapshot` 的消息投影；`assistant-routes.test.ts` 的“projects read-tool citations with stable record ids and links”断言这一点。回答正文是否引用这些字段、如何组织措辞由模型负责，测试不校验正文措辞。
 
 ### 流式呈现决策
 
@@ -109,9 +120,8 @@ Notes:
 
 ## Remaining Gaps
 
-- `REQ-ASSISTANT-005`: 非法候选零写入目前由实现路径保证，未单独覆盖测试。
-- `REQ-ASSISTANT-011`: 逐 token 流式呈现不在 v1 wire 合同内；快照级播报与运行指示已覆盖，新增流端点需要单独设计。
-- 真实 provider smoke 未运行：当前环境没有助手专用凭据配置；仅有通用 `OPENAI_API_KEY`，未视为助手配置。
+- `REQ-ASSISTANT-011`: 逐 token 流式呈现明确不在 v1 快照合同内；v1 只提供 700ms 快照轮询与 `aria-live` 播报，新增流端点需要单独设计。
+- 真实 provider smoke 未在本机完成：脚本已就绪并跳过；当前环境没有助手专用凭据配置，仅有通用 `OPENAI_API_KEY`，未视为助手配置。
 
 ## Rollout Facts
 
@@ -127,7 +137,7 @@ Notes:
 - 共享合同：`packages/assistant/src/contracts.ts`
 - 服务端：`packages/server/src/assistant/*`
 - Web：`apps/web/src/assistant-*.tsx`、`apps/web/src/assistant-batch.ts`、`apps/web/src/system-assistant-card.tsx`
-- 验证：`scripts/assistant-perf.ts`、`apps/web/tests/assistant.spec.ts`、`apps/web/tests/fixtures/assistant-fake-provider.ts`、`apps/web/playwright.config.assistant.ts`
+- 验证：`scripts/assistant-perf.ts`、`scripts/assistant-provider-smoke.ts`、`apps/web/tests/assistant.spec.ts`、`apps/web/tests/fixtures/assistant-fake-provider.ts`、`apps/web/playwright.config.assistant.ts`
 - 规范与架构：`./SPEC.md`、`./HISTORY.md`、`../../adr/0002-in-product-assistant-harness.md`
 
 ## References

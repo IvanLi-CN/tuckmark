@@ -7,9 +7,11 @@ import path from "node:path"
 
 import type { PreviewArtifact, TemplateDefinition } from "@tuckmark/core"
 import { afterEach, describe, expect, it } from "vitest"
+import { z } from "zod"
 
 import { DevdDataService } from "../devd-data-service.js"
 import { createApp, type ServerService } from "../index.js"
+import { APPROVAL_TTL_MS } from "./approval-store.js"
 import { AssistantConfigService } from "./config.js"
 import { ASSISTANT_RETENTION, AssistantService } from "./service.js"
 
@@ -246,6 +248,56 @@ function multiToolCallResponder(name: string, count: number): ProviderResponder 
   }
 }
 
+type ResponderStep =
+  | { readonly tool: { readonly name: string; readonly args: unknown } }
+  | { readonly text: string }
+
+function scriptedResponder(steps: readonly ResponderStep[]): ProviderResponder {
+  return ({ index, response }) => {
+    beginSse(response)
+    const step = steps[index]
+    if (step !== undefined && "tool" in step) {
+      writeChunk(response, {
+        id: "chatcmpl-test",
+        model: "fake-model",
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: `call_${index}`,
+                  type: "function",
+                  function: {
+                    name: step.tool.name,
+                    arguments: JSON.stringify(step.tool.args),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      })
+      writeChunk(response, finishChunk("tool_calls"))
+      endSse(response)
+      return
+    }
+    writeChunk(response, {
+      id: "chatcmpl-test",
+      model: "fake-model",
+      choices: [
+        {
+          index: 0,
+          delta: { content: step !== undefined && "text" in step ? step.text : "完成。" },
+        },
+      ],
+    })
+    writeChunk(response, finishChunk("stop"))
+    endSse(response)
+  }
+}
+
 function textThenToolCallResponder(text: string, name: string, args: unknown): ProviderResponder {
   return ({ index, response }) => {
     beginSse(response)
@@ -390,6 +442,20 @@ function validPackage() {
     sampleInput: { recipient: "Koha" },
     renderOptions: {},
     tags: ["assistant"],
+  }
+}
+
+function schemaInvalidPackage() {
+  return { ...validPackage(), schema: "tuckmark.user-template-package.v0" }
+}
+
+function semanticInvalidPackage() {
+  const candidate = validPackage()
+  return {
+    ...candidate,
+    fields: [],
+    sampleInput: {},
+    elements: candidate.elements.map((element) => ({ ...element, value: "" })),
   }
 }
 
@@ -1232,6 +1298,226 @@ describe("assistant HTTP surface", () => {
     expect(await context.dataService.currentRevision()).toBe(0)
     const runtime = await context.dataService.readRuntimeSnapshot()
     expect(runtime.data.templates).toHaveLength(0)
+  })
+
+  it("rejects invalid candidates without creating an approval or writing DEVD", async () => {
+    const context = await setup(
+      scriptedResponder([
+        {
+          tool: {
+            name: "templates.save",
+            args: { package: schemaInvalidPackage(), expectedRevision: 0 },
+          },
+        },
+        { text: "候选无效。" },
+        {
+          tool: {
+            name: "templates.save",
+            args: { package: semanticInvalidPackage(), expectedRevision: 0 },
+          },
+        },
+        { text: "候选仍无效。" },
+      ])
+    )
+    await configure(context, context.provider.baseUrl)
+    const conversationId = await createConversation(context)
+    for (const content of ["生成第一个候选", "生成第二个候选"]) {
+      await call(context.baseUrl, `/api/assistant/conversations/${conversationId}/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ content }),
+      })
+      await waitForTurn(context, conversationId, "completed")
+    }
+
+    const snapshot = await snapshotOf(context, conversationId)
+    expect(snapshot.approvals).toHaveLength(0)
+    const results = snapshot.messages
+      .flatMap((message) => message.parts)
+      .filter((part) => part.type === "tool-result" && part.name === "templates.save")
+    expect(results).toHaveLength(2)
+    for (const result of results) expect(result.isError).toBe(true)
+    const failureSchema = z.object({ code: z.string(), message: z.string() }).passthrough()
+    const payloads = results.map((part) => failureSchema.parse(JSON.parse(part.text ?? "null")))
+    expect(payloads[0]?.code).toBe("invalid-request")
+    expect(payloads[0]?.message).toContain("候选未通过校验")
+    expect(payloads[1]?.code).toBe("invalid-request")
+    expect(payloads[1]?.message).toContain("unknown field")
+
+    expect(await context.dataService.currentRevision()).toBe(0)
+    const runtime = await context.dataService.readRuntimeSnapshot()
+    expect(runtime.data.templates).toHaveLength(0)
+    expect(runtime.data.versions).toHaveLength(0)
+    const audit = await call<{ entries: { tool: string; status: string }[] }>(
+      context.baseUrl,
+      "/api/assistant/audit"
+    )
+    const saveEntries = audit.body.entries.filter((entry) => entry.tool === "templates.save")
+    expect(saveEntries.length).toBeGreaterThanOrEqual(2)
+    expect(saveEntries.every((entry) => entry.status === "error")).toBe(true)
+  })
+
+  it("expires a pending approval after ten minutes and allows a fresh approval", async () => {
+    let clock = Date.now()
+    const context = await setup(
+      scriptedResponder([
+        {
+          tool: {
+            name: "templates.save",
+            args: { package: validPackage(), expectedRevision: 0 },
+          },
+        },
+        { text: "候选已生成，等待确认。" },
+        {
+          tool: {
+            name: "templates.save",
+            args: { package: validPackage(), expectedRevision: 0 },
+          },
+        },
+        { text: "已重新生成候选，等待确认。" },
+      ]),
+      { now: () => clock }
+    )
+    await configure(context, context.provider.baseUrl)
+    const conversationId = await createConversation(context)
+    await call(context.baseUrl, `/api/assistant/conversations/${conversationId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "生成一个标签模板" }),
+    })
+    const first = await waitFor(async () => {
+      const snapshot = await snapshotOf(context, conversationId)
+      return snapshot.approvals.length > 0 ? snapshot : undefined
+    })
+    const stale = first.approvals[0]
+    expect(stale).toMatchObject({ status: "pending", expectedRevision: 0 })
+
+    clock += APPROVAL_TTL_MS + 1
+    const expired = await call<{ code: string; approval: { status: string } }>(
+      context.baseUrl,
+      `/api/assistant/conversations/${conversationId}/approvals/${stale?.id}/confirm`,
+      { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }
+    )
+    expect(expired.status).toBe(409)
+    expect(expired.body.code).toBe("approval-expired")
+    expect(expired.body.approval.status).toBe("expired")
+    expect(await context.dataService.currentRevision()).toBe(0)
+    const untouched = await context.dataService.readRuntimeSnapshot()
+    expect(untouched.data.templates).toHaveLength(0)
+    expect(untouched.data.versions).toHaveLength(0)
+
+    const repeated = await call<{ approval: { status: string } }>(
+      context.baseUrl,
+      `/api/assistant/conversations/${conversationId}/approvals/${stale?.id}/confirm`,
+      { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }
+    )
+    expect(repeated.status).toBe(200)
+    expect(repeated.body.approval.status).toBe("expired")
+    expect(await context.dataService.currentRevision()).toBe(0)
+
+    await call(context.baseUrl, `/api/assistant/conversations/${conversationId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "重新生成一个标签模板" }),
+    })
+    const second = await waitFor(async () => {
+      const snapshot = await snapshotOf(context, conversationId)
+      return snapshot.approvals.some((approval) => approval.status === "pending")
+        ? snapshot
+        : undefined
+    })
+    const fresh = second.approvals.find((approval) => approval.status === "pending")
+    expect(fresh).toBeDefined()
+    expect(fresh?.id).not.toBe(stale?.id)
+
+    const confirmed = await call<{
+      approval: { status: string; result: { status: string; data?: { revision?: number } } }
+    }>(
+      context.baseUrl,
+      `/api/assistant/conversations/${conversationId}/approvals/${fresh?.id}/confirm`,
+      { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }
+    )
+    expect(confirmed.status).toBe(200)
+    expect(confirmed.body.approval.status).toBe("confirmed")
+    expect(confirmed.body.approval.result).toMatchObject({ status: "ok" })
+    expect(await context.dataService.currentRevision()).toBe(1)
+    const saved = await context.dataService.readRuntimeSnapshot()
+    expect(saved.data.templates.map((template) => template.id)).toContain("assistant-label")
+    expect(context.provider.requests).toHaveLength(4)
+  })
+
+  it("projects read-tool citations with stable record ids and links", async () => {
+    const context = await setup(
+      scriptedResponder([
+        { tool: { name: "templates.list", args: {} } },
+        { tool: { name: "artifacts.list", args: {} } },
+        { tool: { name: "inventory.list", args: {} } },
+        { text: "已读取模板、artifact 与库存记录。" },
+      ])
+    )
+    await configure(context, context.provider.baseUrl)
+    const seeded = await context.dataService.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: { fullName: "Citation Material" },
+    })
+    expect(seeded.revision).toBe(1)
+    const seededMaterials = await context.dataService.readMaterials("Citation Material", false)
+    const materialId = seededMaterials.data[0]?.id
+    if (materialId === undefined) throw new Error("Seeded material was not found")
+    const conversationId = await createConversation(context)
+    await call(context.baseUrl, `/api/assistant/conversations/${conversationId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "诊断模板与库存" }),
+    })
+    const snapshot = await waitForTurn(context, conversationId, "completed")
+
+    const results = snapshot.messages.flatMap((message) =>
+      message.parts.filter((part) => part.type === "tool-result")
+    )
+    const payloadOf = <T>(name: string, schema: z.ZodType<T>): T => {
+      const part = results.find((entry) => entry.name === name)
+      expect(part).toBeDefined()
+      expect(part?.isError).toBe(false)
+      return schema.parse(JSON.parse(part?.text ?? "null"))
+    }
+    const templateListSchema = z.object({
+      templates: z.array(
+        z.object({ id: z.string(), source: z.string(), link: z.string() }).passthrough()
+      ),
+    })
+    const templates = payloadOf("templates.list", templateListSchema)
+    expect(templates.templates).toContainEqual(
+      expect.objectContaining({ id: "shipping-compact", source: "system", link: "/templates" })
+    )
+    const artifactListSchema = z.object({
+      artifacts: z.array(
+        z.object({ artifactId: z.string(), pngUrl: z.string(), svgUrl: z.string() }).passthrough()
+      ),
+    })
+    const artifacts = payloadOf("artifacts.list", artifactListSchema)
+    expect(artifacts.artifacts).toContainEqual(
+      expect.objectContaining({
+        artifactId: "artifact-assistant-1",
+        pngUrl: "/api/artifacts/artifact-assistant-1/png",
+        svgUrl: "/api/artifacts/artifact-assistant-1/svg",
+      })
+    )
+    const inventoryListSchema = z.object({
+      materials: z.array(z.object({ id: z.string(), link: z.string() }).passthrough()),
+    })
+    const inventory = payloadOf("inventory.list", inventoryListSchema)
+    expect(inventory.materials).toContainEqual(
+      expect.objectContaining({ id: materialId, link: `/inventory/${materialId}` })
+    )
+
+    const toolMessages = snapshot.messages.filter((message) => message.role === "tool")
+    expect(toolMessages.map((message) => message.parts[0]?.name)).toEqual([
+      "templates.list",
+      "artifacts.list",
+      "inventory.list",
+    ])
   })
 
   it("deletes a conversation and its directory while keeping aggregate usage", async () => {

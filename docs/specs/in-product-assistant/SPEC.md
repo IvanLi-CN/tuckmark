@@ -71,6 +71,7 @@
 
 - 助手 MUST 能读取模板列表/详情、打印机列表/探测、artifact 列表/详情、库存列表/详情与运行时状态。
 - 回答 MUST 引用工具实际返回的记录 ID、状态字段与站内链接；无法取得状态时 MUST 明确说明，MUST NOT 编造。
+- 只读工具结果 MUST 携带稳定记录 ID、状态字段与站内链接（如 `id`、`artifactId`、`link`、`pngUrl`/`svgUrl`），并 MUST 原样保留到 `AssistantSnapshot`；回答正文引用哪些记录由模型负责，工具层不保证措辞。
 - 同一打印机探测 MUST 至少间隔 10 秒；v1 MUST NOT 启用 Web 搜索，未配置时 MUST NOT 声称已搜索。
 
 ### REQ-ASSISTANT-009 — 工具与注入边界
@@ -90,6 +91,7 @@
 - 助手内容 MUST 使用现有 `MarkdownContent` 渲染；用户文本 MUST 按纯文本；外部链接 MUST 只允许 http/https；图片 MUST 降级为 alt 文本；HTML、脚本与远程图片 MUST NOT 执行。
 - 助手 MUST 默认简体中文并跟随用户输入语言；代码与标识符 MUST 保持原文。
 - 面板 MUST 支持键盘完成打开、输入、发送、停止、审批与关闭；焦点 MUST 可见；流式内容 MUST 用 `aria-live` 合理播报；MUST 尊重 `prefers-reduced-motion`。
+- v1 呈现合同 MUST 为“已提交快照增量”：面板每 700ms 轮询 `AssistantSnapshot`，并用 `aria-live` 播报新增的已提交文本与运行状态；`AssistantSnapshot` MUST NOT 暴露未提交的逐 token 增量，逐 token 流式呈现不属于 v1 范围。
 
 ### REQ-ASSISTANT-012 — 失败、恢复与幂等
 
@@ -131,9 +133,9 @@
 
 ### VER-ASSISTANT-005 — 诊断与引用
 
-- Method: 询问打印失败、物料位置与不存在的记录；连续探测同一打印机；未配置 Web 搜索时询问时效问题。
+- Method: 询问打印失败、物料位置与不存在的记录；连续探测同一打印机；未配置 Web 搜索时询问时效问题；检查只读工具结果中的记录 ID/链接并确认其随快照投影保留。
 - covers: `REQ-ASSISTANT-008`
-- Pass condition: 回答引用真实记录；不存在时明确说明；探测限流生效；不声称已搜索。
+- Pass condition: 工具结果携带可引用的记录 ID 与链接；回答引用真实记录；不存在时明确说明；探测限流生效；不声称已搜索。正文措辞准确性由模型负责。
 
 ### VER-ASSISTANT-006 — 工具与注入边界
 

@@ -35,6 +35,7 @@
     "test:e2e:web": "bun run --filter @tuckmark/web test:e2e",
     "test:e2e:assistant": "bun run --filter @tuckmark/web test:e2e:assistant",
     "perf:assistant": "bun scripts/assistant-perf.ts",
+    "smoke:assistant": "bun scripts/assistant-provider-smoke.ts",
     "test:packages": "bun run --filter @tuckmark/core test && bun run --filter @tuckmark/ipc test && bun run --filter @tuckmark/server test && bun run --filter @tuckmark/cli test && bun run --filter @tuckmark/mcp test && bun run --filter @tuckmark/inventory test && bun run --filter @tuckmark/assistant test",
     "test:web": "bun run --filter @tuckmark/web test",
     "test:worktree-bootstrap": "bun run scripts/test-worktree-bootstrap.ts",
