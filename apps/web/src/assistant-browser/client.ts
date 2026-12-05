@@ -270,12 +270,15 @@ export class BrowserAssistantClient implements AssistantClient {
   private readonly store: BrowserAssistantStore
   private readonly surface: AssistantSurface
   private readonly tools: ToolSet
+  private readonly toolRuntime: AssistantToolRuntime
   private readonly runtimes = new Map<string, Promise<Runtime>>()
   private readonly subscribers = new Map<string, Set<() => void>>()
+  private readonly approvalPreviews = new Map<string, AssistantApproval["preview"]>()
 
   constructor(options: BrowserAssistantClientOptions) {
     this.store = options.store ?? createBrowserAssistantStore()
     this.surface = options.surface ?? (isServerHttpDataSurface() ? "server-http" : "browser-static")
+    this.toolRuntime = options.toolRuntime
     this.tools = createAssistantTools(options.toolRuntime)
     this.transport = createBrowserChatTransport({
       surface: this.surface,
@@ -406,6 +409,33 @@ export class BrowserAssistantClient implements AssistantClient {
         if (!approvalId) continue
         const previous = known.get(approvalId)
         const tool = getToolName(part)
+        if (
+          tool === "templates.save" &&
+          part.state === "approval-requested" &&
+          !this.approvalPreviews.has(approvalId)
+        ) {
+          try {
+            const result = await this.toolRuntime.previewCandidate(asObject(part.input).package)
+            const artifact = result.artifact
+            let pngUrl: string | null = null
+            try {
+              const data = await this.toolRuntime.apiClient.readArtifactData(artifact)
+              if (data.preview.kind === "url") pngUrl = data.preview.url
+              if (data.preview.kind === "data-url") pngUrl = data.preview.dataUrl
+            } catch {
+              pngUrl = null
+            }
+            this.approvalPreviews.set(approvalId, {
+              ...(previewForTool(tool, part.input) ?? {}),
+              artifactId: artifact.id,
+              width: artifact.width,
+              height: artifact.height,
+              pngUrl,
+            })
+          } catch {
+            this.approvalPreviews.set(approvalId, null)
+          }
+        }
         const status =
           part.state === "approval-requested"
             ? "pending"
@@ -449,7 +479,7 @@ export class BrowserAssistantClient implements AssistantClient {
           approval.status === "pending" && approval.expiresAt < now ? "expired" : approval.status,
         createdAt: approval.createdAt,
         expiresAt: approval.expiresAt,
-        preview: previewForTool(approval.toolName, null),
+        preview: this.approvalPreviews.get(approval.id) ?? null,
         ...(approval.result === null
           ? {}
           : { result: { status: "ok" as const, data: approval.result } }),

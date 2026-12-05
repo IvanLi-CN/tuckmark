@@ -6,10 +6,11 @@ import { startToolProvider } from "./fixtures/browser-assistant-tool-provider.js
 async function saveProvider(
   page: import("@playwright/test").Page,
   baseUrl: string,
-  apiKey: string
+  apiKey: string,
+  model = "demo"
 ): Promise<void> {
   await page.getByLabel("baseUrl").fill(baseUrl)
-  await page.getByLabel("模型").fill("demo")
+  await page.getByLabel("模型").fill(model)
   await page.getByLabel("API Key").fill(apiKey)
   await page.getByRole("button", { name: "保存配置" }).click()
   await expect(page.getByText("已配置").first()).toBeVisible()
@@ -87,6 +88,9 @@ test.describe("browser assistant approvals", () => {
       await page.goto("/system")
       await saveProvider(page, provider.baseUrl, "e2e-template-secret")
       await sendToAssistant(page, "创建一个 E2E 标签")
+      await expect(page.locator('[data-assistant-approval-preview="ready"]')).toBeVisible({
+        timeout: 15_000,
+      })
       await page.getByRole("button", { name: "批准并保存" }).click()
       await expect(page.getByText("saved")).toBeVisible({ timeout: 15_000 })
       await page.goto("/templates")
@@ -126,5 +130,23 @@ test.describe("browser assistant print approval", () => {
     } finally {
       await provider.close()
     }
+  })
+})
+
+test.describe("browser assistant real provider", () => {
+  test("streams from a real BYOK provider when configured", async ({ page }) => {
+    const baseUrl = process.env.TUCKMARK_E2E_ASSISTANT_BASE_URL
+    const model = process.env.TUCKMARK_E2E_ASSISTANT_MODEL
+    const apiKey = process.env.TUCKMARK_E2E_ASSISTANT_API_KEY
+    test.skip(
+      !baseUrl || !model || !apiKey,
+      "Set TUCKMARK_E2E_ASSISTANT_BASE_URL/MODEL/API_KEY to run the real provider check."
+    )
+    await page.goto("/system")
+    await saveProvider(page, baseUrl!, apiKey!, model!)
+    await sendToAssistant(page, "Reply with exactly: pong")
+    await expect(page.locator("[data-assistant-role='assistant']").last()).toContainText(/\S/u, {
+      timeout: 30_000,
+    })
   })
 })

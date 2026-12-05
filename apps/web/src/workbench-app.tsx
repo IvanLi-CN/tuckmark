@@ -72,7 +72,7 @@ import type { ApiClient } from "./api-client.js"
 import { AppLaunchSplash } from "./app-launch-splash.js"
 import type { AssistantBatchApplyPayload, AssistantBatchTemplate } from "./assistant-batch.js"
 import { requestAssistantBatchApply } from "./assistant-batch.js"
-import { BrowserAssistantClient } from "./assistant-browser/client.js"
+import { LazyBrowserAssistantClient } from "./assistant-browser/lazy-client.js"
 import type { AssistantRouteContext } from "./assistant-context-chip.js"
 import { WorkbenchAssistant } from "./assistant-panel.js"
 import { formatPrintPathStateLabel, getPrintPathStateTone } from "./browser-direct-path.js"
@@ -1974,9 +1974,9 @@ function WorkbenchLayout({
     if (controller.context.mode === "demo") return null
     const surface = controller.context.surface
     try {
-      return new BrowserAssistantClient({
+      return new LazyBrowserAssistantClient({
         surface,
-        toolRuntime: {
+        createRuntime: () => ({
           surface,
           apiClient: controller.client,
           previewCandidate: async (packageValue) => {
@@ -2020,7 +2020,7 @@ function WorkbenchLayout({
             if (surface !== "browser-static") return null
             return (await readBrowserArtifact(artifactId)).artifact
           },
-        },
+        }),
       })
     } catch {
       return null
@@ -2032,10 +2032,6 @@ function WorkbenchLayout({
     },
     [assistantBrowserClient]
   )
-  React.useEffect(() => {
-    if (!assistantBrowserClient) return
-    void assistantBrowserClient.markInterruptedJobs()
-  }, [assistantBrowserClient])
   const applyAssistantBatchRows = React.useCallback(
     (payload: AssistantBatchApplyPayload) => {
       requestAssistantBatchApply(payload)

@@ -1,6 +1,6 @@
 import { AlertCircle, CheckCircle2, RefreshCcw, ScanSearch } from "lucide-react"
 import React from "react"
-import { BrowserAssistantClient } from "./assistant-browser/client.js"
+import { LazyBrowserAssistantClient } from "./assistant-browser/lazy-client.js"
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
 import { Button } from "./components/ui/button.js"
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card.js"
@@ -28,9 +28,9 @@ export default function WorkbenchSystemRoute({
     if (controller.context.mode === "demo") return null
     const surface = controller.context.surface
     try {
-      return new BrowserAssistantClient({
+      return new LazyBrowserAssistantClient({
         surface,
-        toolRuntime: {
+        createRuntime: () => ({
           surface,
           apiClient: controller.client,
           previewCandidate: async () => {
@@ -40,7 +40,7 @@ export default function WorkbenchSystemRoute({
             throw new Error("系统页不执行打印。")
           },
           getRuntimeStatus: async () => ({ surface, mode: controller.context.mode }),
-        },
+        }),
       })
     } catch {
       return null

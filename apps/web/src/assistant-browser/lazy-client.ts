@@ -1,0 +1,146 @@
+import type {
+  AssistantAbortResult,
+  AssistantApproval,
+  AssistantAuditEntry,
+  AssistantConfigTestResult,
+  AssistantConfigView,
+  AssistantConversationContext,
+  AssistantConversationMeta,
+  AssistantSnapshot,
+  AssistantSubmission,
+  AssistantTaskSummary,
+  AssistantUsage,
+} from "@tuckmark/assistant"
+
+import type {
+  AssistantApprovalDecision,
+  AssistantClient,
+  AssistantConfigInput,
+  AssistantStatus,
+  AssistantSubmitInput,
+} from "../assistant-client.js"
+import type { BrowserAssistantClient } from "./client.js"
+import type { AssistantSurface } from "./contracts.js"
+import type { AssistantToolRuntime } from "./tools.js"
+
+export type LazyBrowserAssistantClientOptions = {
+  surface: AssistantSurface
+  createRuntime: () => AssistantToolRuntime
+}
+
+export class LazyBrowserAssistantClient implements AssistantClient {
+  private readonly surface: AssistantSurface
+  private readonly createRuntime: () => AssistantToolRuntime
+  private clientPromise: Promise<BrowserAssistantClient> | null = null
+
+  constructor(options: LazyBrowserAssistantClientOptions) {
+    this.surface = options.surface
+    this.createRuntime = options.createRuntime
+  }
+
+  private getClient(): Promise<BrowserAssistantClient> {
+    this.clientPromise ??= import("./client.js").then(async ({ BrowserAssistantClient }) => {
+      const client = new BrowserAssistantClient({
+        surface: this.surface,
+        toolRuntime: this.createRuntime(),
+      })
+      await client.markInterruptedJobs()
+      return client
+    })
+    return this.clientPromise
+  }
+
+  async getStatus(): Promise<AssistantStatus> {
+    return await (await this.getClient()).getStatus()
+  }
+
+  async getConfig(): Promise<AssistantConfigView> {
+    return await (await this.getClient()).getConfig()
+  }
+
+  async saveConfig(input: AssistantConfigInput): Promise<AssistantConfigView> {
+    return await (await this.getClient()).saveConfig(input)
+  }
+
+  async testConfig(input?: AssistantConfigInput): Promise<AssistantConfigTestResult> {
+    return await (await this.getClient()).testConfig(input)
+  }
+
+  async listConversations(): Promise<AssistantConversationMeta[]> {
+    return await (await this.getClient()).listConversations()
+  }
+
+  async createConversation(input: {
+    context: AssistantConversationContext
+  }): Promise<AssistantConversationMeta> {
+    return await (await this.getClient()).createConversation(input)
+  }
+
+  async deleteConversation(conversationId: string): Promise<void> {
+    await (await this.getClient()).deleteConversation(conversationId)
+  }
+
+  async clearConversations(): Promise<{ deleted: number }> {
+    return await (await this.getClient()).clearConversations()
+  }
+
+  async getSnapshot(conversationId: string): Promise<AssistantSnapshot> {
+    return await (await this.getClient()).getSnapshot(conversationId)
+  }
+
+  async submitMessage(
+    conversationId: string,
+    input: AssistantSubmitInput
+  ): Promise<AssistantSubmission> {
+    return await (await this.getClient()).submitMessage(conversationId, input)
+  }
+
+  async stop(conversationId: string): Promise<AssistantAbortResult> {
+    return await (await this.getClient()).stop(conversationId)
+  }
+
+  async confirmApproval(
+    conversationId: string,
+    approvalId: string,
+    decision: AssistantApprovalDecision
+  ): Promise<AssistantApproval> {
+    return await (await this.getClient()).confirmApproval(conversationId, approvalId, decision)
+  }
+
+  async getUsage(): Promise<AssistantUsage> {
+    return await (await this.getClient()).getUsage()
+  }
+
+  async getTasks(): Promise<AssistantTaskSummary[]> {
+    return await (await this.getClient()).getTasks()
+  }
+
+  async getAudit(): Promise<AssistantAuditEntry[]> {
+    return await (await this.getClient()).getAudit()
+  }
+
+  subscribeSnapshot(
+    conversationId: string,
+    onSnapshot: (snapshot: AssistantSnapshot) => void,
+    onError: (error: unknown) => void
+  ): () => void {
+    let unsubscribe: (() => void) | null = null
+    let closed = false
+    void this.getClient()
+      .then((client) => {
+        if (closed) return
+        unsubscribe = client.subscribeSnapshot(conversationId, onSnapshot, onError)
+      })
+      .catch(onError)
+    return () => {
+      closed = true
+      unsubscribe?.()
+    }
+  }
+
+  close(): void {
+    const pending = this.clientPromise
+    this.clientPromise = null
+    void pending?.then((client) => client.close())
+  }
+}
