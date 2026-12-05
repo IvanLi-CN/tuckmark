@@ -44,8 +44,11 @@ Terms used across Tuckmark product and engineering documents. This file is gloss
 ## Assistant
 
 - `assistant`: the in-product AI surface that turns natural language into candidate templates, batch rows, and evidence-backed answers inside the workbench.
-- `assistant conversation`: one chat thread with the assistant, owned by the local Tuckmark service; never called a session.
+- `browser assistant harness`: the assistant runtime that runs in `apps/web` on the AI SDK model/tool loop; shared by `browser-static` and `server-http`, never a server service.
+- `browser assistant store`: the browser IndexedDB store that owns assistant conversations, messages, jobs, approvals, usage, and audit.
+- `provider configuration`: the browser-local BYOK baseUrl, model, and apiKey used by the assistant; never a server configuration file.
+- `assistant conversation`: one chat thread with the assistant, owned by the browser assistant store; never called a session.
 - `assistant turn`: one user submission and the generation it triggers; the user-visible unit of assistant work.
-- `generation task`: the durable work that executes one assistant turn; it survives panel close and service restart.
+- `generation task`: the browser-local work record for one assistant turn; panel close and route changes do not stop it, while a full page reload marks an in-flight stream interrupted.
 - `assistant approval`: the single-use in-conversation confirmation for one write tool; distinct from the agent-import confirmation page.
 - `assistant context summary`: the route-scoped facts attached to an assistant turn (route, template identity, element count, printer and readiness state, inventory scope), shown in the context chip.

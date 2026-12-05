@@ -136,6 +136,26 @@ to activate.
 GitHub Pages is an owner-facing static Web runtime. It is not a Storybook
 replacement, not a docs site, and not a second product surface.
 
+## In-Product Assistant
+
+The in-product assistant is a Web workbench surface. Its harness runs in
+`apps/web` and is shared by `browser-static` and `server-http`; it is not a
+server service and does not add `/api/assistant/*`.
+
+The assistant uses a user-supplied OpenAI-compatible provider and key (BYOK).
+The key lives in browser IndexedDB and must never enter the static bundle, the
+server configuration, exports, backups, audit, logs, or error responses.
+Providers must allow browser CORS; unsupported providers fail explicitly.
+
+Business writes stay behind existing runtime stores and approvals. In
+`browser-static`, template and inventory writes are browser-local and print
+uses the browser-direct path. In `server-http`, the same harness calls the
+DEVD-backed runtime stores and the active print path. `demo` is mock only.
+
+Panel close and route changes do not stop a running generation. A full page
+reload marks an in-flight stream as interrupted and allows a retry; it does not
+resume the provider stream, and write tools are never auto-replayed.
+
 ## Release Contract
 
 This repository releases a single product line.

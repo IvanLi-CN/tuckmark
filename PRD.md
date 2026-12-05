@@ -104,25 +104,27 @@ Agent 导入的库存草案必须经过确认页与服务端事务写入。Agent
 
 ### R9 — 内置助手
 
-内置助手是 Web 工作台内的 AI 表面，v1 提供模板创作、批量数据整理、诊断与只读问答。它只在 `server-http` 运行；`browser-static` 显示需要本地服务，保留 Agent 包与 CLI 路径。
+内置助手是 Web 工作台内的 AI 表面，v1 提供模板创作、批量数据整理、诊断与只读问答，以及经审批的库存写入与 browser-direct 打印。助手 harness 运行在 Web App 内，`browser-static` 与 `server-http` 共用同一套运行时；`browser-static` 不需要本地服务。
 
-助手产出的模板是候选包，不是已保存模板。候选必须经过 schema、编译、预览与显式审批；v1 唯一业务写操作是保存模板候选包。助手不得自动保存、自动打印、修改库存或绕过修订号。
+助手使用用户自己的 OpenAI-compatible provider 配置与 key（BYOK），key 只存放在浏览器 IndexedDB；不得使用共享 key、服务端代理或静态包内置凭据。provider 必须允许浏览器 CORS；不支持时明确失败。
 
-助手可以读取当前路由需要的模板摘要、打印机与就绪状态、库存范围；完整草稿默认不发送。provider 配置与密钥留在本地，不进入浏览器存储、导出、备份或审计。
+助手产出的模板是候选包，不是已保存模板。候选必须经过 schema、编译、预览与显式审批；写工具限定为模板保存、库存物料保存、库存调整与打印执行。助手不得自动保存、自动打印或绕过修订号。
+
+助手可以读取当前路由需要的模板摘要、打印机与就绪状态、库存范围；完整草稿默认不发送。浏览器本地写入必须标注为本地数据，`server-http` 写入必须标注为 DEVD 数据。
 
 ### R10 — 安全、隐私与审批
 
-`/api/data`、`/api/agent-import` 与 `/api/assistant` 必须受 loopback 与本地 origin 守卫。跨源、非本地请求被拒绝；IPC 实例使用命名端点，不从目录或 URL 推断。
+`/api/data` 与 `/api/agent-import` 必须受 loopback 与本地 origin 守卫。跨源、非本地请求被拒绝；IPC 实例使用命名端点，不从目录或 URL 推断。助手不再拥有 `/api/assistant/*` 服务端运行时。
 
-provider 密钥存放在数据目录之外，权限 `0600`，只写不读。密钥不得出现在 status、日志、审计、导出、备份或错误响应中。会话与审计按保留期清理。
+助手 provider 密钥只存放在浏览器 IndexedDB，不进入静态包、服务端配置、env、导出、备份、审计、日志或错误响应。用户必须能清除密钥；界面必须说明浏览器本地存储的 XSS/设备访问风险。
 
-写操作必须逐个审批：审批绑定调用者、工具、输入摘要与业务修订号，单次使用、过期失效、不可重放。助手不注册 shell、文件系统或数据目录工具；外部内容按数据对待，不作为指令执行。
+写操作必须逐个审批：审批绑定会话、工具、输入摘要、目标存储与业务修订号（可用时），单次使用、过期失效、不可重放。助手不注册 shell、文件系统或数据目录工具；外部内容按数据对待，不作为指令执行。
 
 ### R11 — 失败、恢复与幂等
 
 业务写入以修订号为准；冲突必须返回 `409`，保留用户输入并提供重试。打印失败必须区分设备、路径、编码与参数错误；不得把失败包装成成功。
 
-助手提交必须幂等；同一请求重复提交不产生双份用户消息或双份消耗。生成任务在关闭面板、切换路由、刷新或 DEVD 重启后可恢复；写操作不因恢复而自动重放。
+助手提交必须幂等；同一请求重复提交不产生双份用户消息或双份消耗。关闭面板或切换路由不得停止运行中的生成；整页刷新后未完成的流式生成标记为 interrupted，可重试但不得自动恢复 provider 流；写操作不因恢复而自动重放。
 
 所有对外错误使用稳定错误码与可读消息。未知结果必须显示为未知，不得猜测成功；需要人工处理时给出明确下一步。
 
@@ -176,7 +178,7 @@ UI 变更在宣告完成前必须提供视觉证据；打印、设备与数据�
 - 发布物是 macOS arm64/x64、Linux x64、Windows x64 的 host tools 归档；运行时不要求 Node/Bun。
 - 发布采用 PR-only、签名提交、标签驱动的单产品 SemVer；`stable` 与 `preview` 两个通道。
 - 本地产品默认不引入云端遥测；指标来自本地记录、审计与可用性测试。
-- 内置助手依赖外部 OpenAI-compatible provider 与 `pi-durable` harness；技术决策见 ADR 0002。
+- 内置助手依赖外部 OpenAI-compatible provider、浏览器 IndexedDB 与 Vercel AI SDK；技术决策见 ADR 0003。
 
 ## 8. 文档索引
 
@@ -186,8 +188,10 @@ UI 变更在宣告完成前必须提供视觉证据；打印、设备与数据�
 | [PRD.md](PRD.md) | 产品需求全集：用户、能力、关键需求、成功标准 |
 | [docs/prd/in-product-assistant.md](docs/prd/in-product-assistant.md) | 内置助手详细 PRD |
 | `docs/specs/<topic>/SPEC.md` | 单功能可执行需求与验收 |
-| [docs/research/in-product-ai-requirements.md](docs/research/in-product-ai-requirements.md) | 助手需求基线与测试映射 |
-| [docs/research/in-product-ai-capability.md](docs/research/in-product-ai-capability.md) | 助手架构、选型、数据模型与风险 |
-| [docs/adr/0002-in-product-assistant-harness.md](docs/adr/0002-in-product-assistant-harness.md) | 助手运行时与存储边界决策 |
+| [docs/specs/in-product-assistant/SPEC.md](docs/specs/in-product-assistant/SPEC.md) | 助手长期需求合同与验证 |
+| [docs/adr/0003-browser-assistant-harness.md](docs/adr/0003-browser-assistant-harness.md) | 浏览器助手 harness、BYOK 与 IndexedDB 决策 |
+| [docs/research/in-product-ai-requirements.md](docs/research/in-product-ai-requirements.md) | 历史 server-only 需求研究，不再定义当前合同 |
+| [docs/research/in-product-ai-capability.md](docs/research/in-product-ai-capability.md) | 历史 server-only 架构研究，不再定义当前合同 |
+| [docs/adr/0002-in-product-assistant-harness.md](docs/adr/0002-in-product-assistant-harness.md) | 已 superseded 的 server-only 助手决策 |
 | [GLOSSARY.md](GLOSSARY.md) | 领域术语 |
 | [docs/quality-release-contract.md](docs/quality-release-contract.md) | PR、Pages 与发布规则 |

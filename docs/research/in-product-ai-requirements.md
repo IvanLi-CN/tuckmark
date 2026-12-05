@@ -1,5 +1,7 @@
 # Tuckmark 内置助手需求（v1）
 
+> 历史研究：本文记录 server-only `pi-durable` 方案的 v1 需求基线。当前合同已由 `docs/adr/0003-browser-assistant-harness.md` 与 `docs/specs/in-product-assistant/SPEC.md` 取代；本文不再定义当前产品。
+
 状态：需求基线，待实现。架构、选型与风险见 `docs/research/in-product-ai-capability.md`；本文是需求的唯一来源，计划文档只保留摘要与指针。
 
 ## 1. 范围与已锁定决策

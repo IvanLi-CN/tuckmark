@@ -4,19 +4,23 @@
 
 ## Lifecycle / Compatibility
 
-- 新主题，无被替代或被拆分的历史。
-- `browser-static` 不运行助手；保留现有 Agent 包与 CLI 路径。
-- v1 只启用 `templates.save` 作为业务写操作；画布改写、库存写入与打印留给 v1.1/v1.2。
+- 主题最初以 `server-http` + `pi-durable` 的 server-only 方案落地；该方案已被 ADR 0003 取代，当前目标是 Web App 内的 browser harness。
+- `browser-static` 与 `server-http` 共用 browser harness；`browser-static` 使用 BYOK 真实 AI，不再显示“需要本地服务”。
+- v1 启用 `templates.save`、`inventory.saveMaterial`、`inventory.applyAdjustment` 与 `print.execute` 四类写工具；画布改写与完整草稿上下文留给 v1.1，模板元数据/归档留给 v1.2。
+- 整页刷新不能恢复 provider 流；未完成 turn 标记 interrupted 并可重试，写工具不自动重放。
 
 ## Replacements / Background
 
 - 该主题从产品 PRD 与 assistant PRD 中拆出，形成可验收的长期合同。
-- 运行时与存储边界由 `docs/adr/0002-in-product-assistant-harness.md` 记录。
-- 既有 `tk8wb` spec 只同步“助手可产出模板候选、但仍走确定性校验/预览/审批”的边界；助手本身的会话、工具、审批与保留由本主题拥有。
+- 运行时与存储边界由 `docs/adr/0003-browser-assistant-harness.md` 记录；ADR 0002 已 superseded。
+- 既有 `tk8wb` spec 同步“助手可产出模板候选、但仍走确定性校验/预览/审批”的边界；当前更新为 `browser-static` 也可运行助手。助手本身的会话、工具、审批与保留由本主题拥有。
+- `server-http` 的 v1 server harness、`/api/assistant/*`、`ai.json` 与 JSONL 会话将被移除；旧数据不迁移，用户在新 `/system` 中重新配置 provider。
+- 2026-12-05 架构转向：用户要求 Agent harness 必须在 Web App 中；Q3 选择单一 browser harness，Q4 选择包含浏览器本地库存写入与 browser-direct 打印，Q5 选择 Vercel AI SDK 而非自建 loop。
 
 ## Related Changes
 
 - `e3fb9a6` docs(assistant): add PRDs, harness ADR, and sync product docs
+- ADR 0003：browser harness、BYOK、IndexedDB 与 AI SDK 决策
 - 当前 SPEC 创建：`docs/specs/in-product-assistant/`
 
 ## References

@@ -1,6 +1,6 @@
 # In-product assistant runs on the pi-durable harness
 
-Status: Accepted
+Status: Superseded by ADR 0003
 
 ## Context
 

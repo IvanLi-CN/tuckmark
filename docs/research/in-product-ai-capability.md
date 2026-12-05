@@ -1,5 +1,7 @@
 # Tuckmark 内置 AI 能力：技术方案与功能需求
 
+> 历史研究：本文记录 server-only `pi-durable` 方案的技术选型。当前合同已由 `docs/adr/0003-browser-assistant-harness.md` 与 `docs/specs/in-product-assistant/SPEC.md` 取代；本文不再定义当前架构。
+
 状态：方案草案，未进入实现。
 
 ## 摘要
