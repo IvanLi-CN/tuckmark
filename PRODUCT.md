@@ -26,12 +26,13 @@ not the product contract boundary.
 
 ## Canonical Web Experience
 
-The canonical owner-facing Web surface is a desktop workbench with four formal
+The canonical owner-facing Web surface is a desktop workbench with five formal
 pages:
 
 - `home`
 - `templates`
 - `canvas`
+- `inventory`
 - `system`
 
 The shell uses a single route tree and a single layout contract:
@@ -40,23 +41,28 @@ The shell uses a single route tree and a single layout contract:
 - middle: routed workspace content
 - bottom: shared status footer
 
-The `templates` and `canvas` pages are the formal production workspaces. They
-share the same print artifact seam even though they expose different editing
-models.
+The `templates`, `canvas`, and `inventory` pages are the formal production
+workspaces. They share the same print artifact seam even though they expose
+different editing and browsing models.
 
-`templates` remains the structured print-entry workspace. It now groups
-read-only system templates and browser-local user templates in one list.
+`templates` remains the structured print-entry workspace. It groups read-only
+system templates and user templates in one list.
 Selecting a template card enters structured row entry directly, while template
 editing remains an explicit secondary action.
 
 `canvas` is the template editor workspace. It supports scratch drafts, editable
-copies of system templates, and browser-local user templates with save, save
-as, and version history semantics. Version history is opened from the save
-actions instead of occupying the main inspector rail full time.
+copies of system templates, and user templates with save, save as, and version
+history semantics. Version history is opened from the save actions instead of
+occupying the main inspector rail full time.
 
-Browser-local user templates are intentionally local to the current browser.
-There is no account sync, remote template library, or server-owned template
-history surface in v1.
+`inventory` is the material workspace. It lists materials and stock
+adjustments, edits material details and template bindings, and prints inventory
+labels through the same artifact seam.
+
+User-template storage follows the runtime surface. In `server-http`, DEVD owns
+user templates, saved versions, working copies, and inventory bindings. In
+`browser-static`, user templates remain local to the current browser. The two
+surfaces do not sync user templates automatically.
 
 ## Print Path Contract
 

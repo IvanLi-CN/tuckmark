@@ -47,6 +47,10 @@ This keeps label boundaries readable inside the editor while preserving visible
 grid guidance and a single shared content truth between stage preview and final
 output.
 
+## Related ADRs
+
+- [In-product assistant runs on the pi-durable harness](../../adr/0002-in-product-assistant-harness.md)
+
 ## Requirements
 
 ### Route and shell contract
@@ -666,8 +670,13 @@ output.
   - package import saves into the active user-template store: the configured
     data directory when present, otherwise the browser-local runtime store
   - Tuckmark CLI and Web validate, preview, import, packetize, and print
-    template packages deterministically; they do not embed an LLM for template
-    generation
+    template packages deterministically
+  - The in-product assistant may produce a template candidate package through
+    an external OpenAI-compatible provider; the candidate is untrusted input
+    and must pass the same schema validation, compilation, and preview path,
+    then an explicit approval, before it can be saved as a user template
+  - The assistant does not auto-save a candidate, does not bypass the
+    deterministic template path, and is unavailable on `browser-static`
   - CLI user-template export preserves public template content and optional
     editor state in stable `tuckmark.user-template-package.v1` JSON; current
     exports carry a template-version and working-copy baseline, while system
@@ -887,6 +896,9 @@ output.
 - The template-workspace single-template package import continues to handle only
   `tuckmark.user-template-package.v1`; runtime dataset import / export remains
   a `/system`-only workflow.
+- An assistant-produced template candidate package cannot be saved without
+  passing schema validation, preview, and an explicit approval; no candidate is
+  auto-saved.
 - First successful save of a user template only shows the directory setup prompt
   once per runtime profile while the directory remains unconfigured.
 - Cross-tab directory workflows keep one active writer lease, broadcast status

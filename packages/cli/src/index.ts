@@ -693,12 +693,10 @@ async function handleAgentImportCommand(args: string[]): Promise<void> {
           return
         }
         const remaining = deadline - Date.now()
-        if (remaining <= 0) {
-          emit([])
-          return
-        }
+        if (remaining <= 0) break
         await new Promise<void>((resolve) => setTimeout(resolve, Math.min(1_000, remaining)))
       }
+      emit([])
       return
     }
     case "fulfill": {

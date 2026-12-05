@@ -36,19 +36,19 @@ The shell owns the following cross-route concerns:
 Route pages own their workspace-specific state, but preview and print actions
 must still flow through the shared artifact seam.
 
-The two formal workspaces are:
+The three formal workspaces are:
 
 - `template workspace`
 - `canvas workspace`
+- `inventory workspace`
 
-They are intentionally parallel surfaces with different editing affordances but
-the same preview and print contracts.
+They share the same preview and print contracts but expose different editing
+and browsing affordances.
 
 The template workspace is now responsible for two adjacent catalog surfaces:
 
 - system templates used as read-only structured print entry points
-- browser-local user templates used for structured print entry and return
-  editing
+- user templates used for structured print entry and return editing
 
 Selecting a template card should enter the structured print-entry flow
 immediately. Template editing stays as a secondary explicit action so the main
@@ -62,6 +62,10 @@ Version history belongs to a save-adjacent drawer, not to a permanently visible
 inspector column. Replaceable field editing should stay minimal and desktop-fit:
 one layer name field plus one field-name autocomplete input that can reuse or
 create an existing field label.
+
+The inventory workspace owns material records, stock adjustments, template
+bindings, and inventory label printing. It uses the same artifact seam and does
+not own template editing.
 
 ## Web Modes
 
@@ -100,7 +104,7 @@ Pages must remain static:
 - no authenticated production backend
 - no release-side runtime coupling
 - first successful online load installs a `browser-static` PWA app shell that
-  can refresh `home`, `templates`, `canvas`, and `system` offline
+  can refresh `home`, `templates`, `canvas`, `inventory`, and `system` offline
 - new static versions cache silently in the background and surface a
   non-blocking update prompt only after they are ready to activate
 
@@ -118,6 +122,12 @@ The PWA contract belongs to `browser-static` only. It does not make
 `server-http` usable without its server process.
 
 The `server-http` data layer is revisioned and DEVD-owned. Web adapters invalidate affected domains from minimal SSE events and refetch authoritative state; they do not mirror writes into browser storage or expose directory-permission controls.
+
+## QA Surfaces
+
+Storybook and Playwright are QA surfaces. They support component-state review,
+browser validation, and visual evidence. They do not replace the static runtime
+and they do not define an alternate product UI.
 
 ## Responsive Contract
 
@@ -137,7 +147,7 @@ preference setting.
 
 At `>=1280px`, the template workspace must keep the left rail wide enough for a
 readable two-column large-card grid even after introducing grouped system and
-browser-local template sections.
+user template sections.
 
 ## Runtime Readiness Contract
 
