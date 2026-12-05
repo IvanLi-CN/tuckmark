@@ -6,9 +6,8 @@
  * produce the same document shape; it is the only place the server maps
  * package millimetre-agnostic dot geometry into draft millimetres.
  */
-import { randomUUID } from "node:crypto"
 
-import type { TemplateDefinition, UserTemplatePackage } from "@tuckmark/core"
+import type { TemplateDefinition, UserTemplatePackage } from "../../../../packages/core/src/web.js"
 
 const DOTS_PER_MILLIMETER = 8
 
@@ -88,7 +87,7 @@ export function createDraftFromUserTemplatePackage(
           locked: exportedLayer.locked,
         }
       : { name: layerName(element, field, index), visible: true, locked: false }
-    const id = exportedLayer?.id ?? `draft-${element.kind}-${randomUUID()}`
+    const id = exportedLayer?.id ?? `draft-${element.kind}-${crypto.randomUUID()}`
     const bindingKind =
       element.kind === "text" ||
       element.kind === "barcode" ||

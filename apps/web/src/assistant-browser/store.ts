@@ -1,0 +1,456 @@
+import type {
+  BrowserApproval,
+  BrowserAssistantStore,
+  BrowserAuditEntry,
+  BrowserConversation,
+  BrowserJob,
+  BrowserProviderConfig,
+  BrowserUsage,
+} from "./contracts.js"
+
+const DEFAULT_DATABASE_NAME = "tuckmark-assistant"
+const DATABASE_VERSION = 1
+const CONVERSATION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+const CONVERSATION_LIMIT = 200
+const AUDIT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
+const AUDIT_LIMIT = 2000
+
+const EMPTY_USAGE: BrowserUsage = {
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  reasoning: 0,
+  totalTokens: 0,
+  requests: 0,
+  models: {},
+  tools: {},
+}
+
+type StoreName =
+  | "provider"
+  | "conversations"
+  | "messages"
+  | "jobs"
+  | "approvals"
+  | "usage"
+  | "audit"
+
+type MessageRecord = {
+  conversationId: string
+  messages: unknown[]
+}
+
+type UsageRecord = BrowserUsage & { id: "usage" }
+
+function request<T>(source: IDBRequest<T>): Promise<T> {
+  const { promise, resolve, reject } = Promise.withResolvers<T>()
+  source.onsuccess = () => resolve(source.result)
+  source.onerror = () => reject(source.error ?? new Error("IndexedDB request failed."))
+  return promise
+}
+
+function transactionDone(transaction: IDBTransaction): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>()
+  transaction.oncomplete = () => resolve()
+  transaction.onerror = () =>
+    reject(transaction.error ?? new Error("IndexedDB transaction failed."))
+  transaction.onabort = () =>
+    reject(transaction.error ?? new Error("IndexedDB transaction aborted."))
+  return promise
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+function normalizeUsage(value: unknown): BrowserUsage {
+  const record = asRecord(value)
+  const models = asRecord(record.models)
+  const tools = asRecord(record.tools)
+  const number = (key: string) =>
+    typeof record[key] === "number" && Number.isFinite(record[key]) ? (record[key] as number) : 0
+  return {
+    input: number("input"),
+    output: number("output"),
+    cacheRead: number("cacheRead"),
+    cacheWrite: number("cacheWrite"),
+    reasoning: number("reasoning"),
+    totalTokens: number("totalTokens"),
+    requests: number("requests"),
+    models: Object.fromEntries(
+      Object.entries(models).map(([key, count]) => [key, Number(count) || 0])
+    ),
+    tools: Object.fromEntries(
+      Object.entries(tools).map(([key, count]) => [key, Number(count) || 0])
+    ),
+  }
+}
+
+function mergeUsage(current: BrowserUsage, delta: BrowserUsage): BrowserUsage {
+  const mergeMap = (
+    left: Readonly<Record<string, number>>,
+    right: Readonly<Record<string, number>>
+  ) => {
+    const merged: Record<string, number> = { ...left }
+    for (const [key, value] of Object.entries(right)) {
+      merged[key] = (merged[key] ?? 0) + value
+    }
+    return merged
+  }
+  return {
+    input: current.input + delta.input,
+    output: current.output + delta.output,
+    cacheRead: current.cacheRead + delta.cacheRead,
+    cacheWrite: current.cacheWrite + delta.cacheWrite,
+    reasoning: current.reasoning + delta.reasoning,
+    totalTokens: current.totalTokens + delta.totalTokens,
+    requests: current.requests + delta.requests,
+    models: mergeMap(current.models, delta.models),
+    tools: mergeMap(current.tools, delta.tools),
+  }
+}
+
+export type BrowserStoreOptions = {
+  databaseName?: string
+  indexedDB?: IDBFactory
+}
+
+class IndexedDbAssistantStore implements BrowserAssistantStore {
+  private readonly databaseName: string
+  private readonly factory: IDBFactory
+  private databasePromise: Promise<IDBDatabase> | null = null
+
+  constructor(options: BrowserStoreOptions = {}) {
+    this.databaseName = options.databaseName ?? DEFAULT_DATABASE_NAME
+    this.factory = options.indexedDB ?? globalThis.indexedDB
+    if (!this.factory) {
+      throw new Error("IndexedDB is not available in this browser.")
+    }
+  }
+
+  private open(): Promise<IDBDatabase> {
+    if (this.databasePromise) return this.databasePromise
+    const { promise, resolve, reject } = Promise.withResolvers<IDBDatabase>()
+    const open = this.factory.open(this.databaseName, DATABASE_VERSION)
+    open.onupgradeneeded = () => {
+      const database = open.result
+      if (!database.objectStoreNames.contains("provider")) {
+        database.createObjectStore("provider")
+      }
+      if (!database.objectStoreNames.contains("conversations")) {
+        const conversations = database.createObjectStore("conversations", { keyPath: "id" })
+        conversations.createIndex("updatedAt", "updatedAt")
+      }
+      if (!database.objectStoreNames.contains("messages")) {
+        database.createObjectStore("messages", { keyPath: "conversationId" })
+      }
+      if (!database.objectStoreNames.contains("jobs")) {
+        const jobs = database.createObjectStore("jobs", { keyPath: "id" })
+        jobs.createIndex("conversationId", "conversationId")
+      }
+      if (!database.objectStoreNames.contains("approvals")) {
+        const approvals = database.createObjectStore("approvals", { keyPath: "id" })
+        approvals.createIndex("conversationId", "conversationId")
+      }
+      if (!database.objectStoreNames.contains("usage")) {
+        database.createObjectStore("usage", { keyPath: "id" })
+      }
+      if (!database.objectStoreNames.contains("audit")) {
+        const audit = database.createObjectStore("audit", { keyPath: "id" })
+        audit.createIndex("createdAt", "createdAt")
+      }
+    }
+    open.onsuccess = () => resolve(open.result)
+    open.onerror = () => reject(open.error ?? new Error("IndexedDB open failed."))
+    open.onblocked = () => reject(new Error("IndexedDB upgrade is blocked by another tab."))
+    this.databasePromise = promise
+    return this.databasePromise
+  }
+
+  private async store(
+    name: StoreName,
+    mode: IDBTransactionMode = "readonly"
+  ): Promise<{ store: IDBObjectStore; transaction: IDBTransaction }> {
+    const database = await this.open()
+    const transaction = database.transaction(name, mode)
+    return { store: transaction.objectStore(name), transaction }
+  }
+
+  async getProviderConfig(): Promise<BrowserProviderConfig | null> {
+    const { store, transaction } = await this.store("provider")
+    const value = await request(store.get("config"))
+    await transactionDone(transaction)
+    return (value as BrowserProviderConfig | undefined) ?? null
+  }
+
+  async saveProviderConfig(config: BrowserProviderConfig): Promise<void> {
+    const { store, transaction } = await this.store("provider", "readwrite")
+    store.put(config, "config")
+    await transactionDone(transaction)
+  }
+
+  async clearProviderConfig(): Promise<void> {
+    const { store, transaction } = await this.store("provider", "readwrite")
+    store.delete("config")
+    await transactionDone(transaction)
+  }
+
+  async listConversations(): Promise<BrowserConversation[]> {
+    const { store, transaction } = await this.store("conversations")
+    const values = (await request(store.getAll())) as BrowserConversation[]
+    await transactionDone(transaction)
+    return [...values].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+  }
+
+  async getConversation(id: string): Promise<BrowserConversation | null> {
+    const { store, transaction } = await this.store("conversations")
+    const value = await request(store.get(id))
+    await transactionDone(transaction)
+    return (value as BrowserConversation | undefined) ?? null
+  }
+
+  async createConversation(input: {
+    id: string
+    context: BrowserConversation["context"]
+    title?: string | null
+  }): Promise<BrowserConversation> {
+    const now = new Date().toISOString()
+    const conversation: BrowserConversation = {
+      schema: "tuckmark.assistant-conversation.v1",
+      id: input.id,
+      title: input.title ?? null,
+      createdAt: now,
+      updatedAt: now,
+      context: input.context,
+    }
+    const { store, transaction } = await this.store("conversations", "readwrite")
+    store.put(conversation)
+    await transactionDone(transaction)
+    return conversation
+  }
+
+  async updateConversation(
+    id: string,
+    patch: Partial<Pick<BrowserConversation, "title" | "updatedAt" | "context">>
+  ): Promise<BrowserConversation | null> {
+    const { store, transaction } = await this.store("conversations", "readwrite")
+    const existing = (await request(store.get(id))) as BrowserConversation | undefined
+    if (!existing) {
+      await transactionDone(transaction)
+      return null
+    }
+    const next: BrowserConversation = {
+      ...existing,
+      ...patch,
+      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    }
+    store.put(next)
+    await transactionDone(transaction)
+    return next
+  }
+
+  async deleteConversation(id: string): Promise<void> {
+    const database = await this.open()
+    const transaction = database.transaction(
+      ["conversations", "messages", "jobs", "approvals"],
+      "readwrite"
+    )
+    transaction.objectStore("conversations").delete(id)
+    transaction.objectStore("messages").delete(id)
+    const jobKeys = (await request(
+      transaction.objectStore("jobs").index("conversationId").getAllKeys(id)
+    )) as IDBValidKey[]
+    for (const key of jobKeys) transaction.objectStore("jobs").delete(key)
+    const approvalKeys = (await request(
+      transaction.objectStore("approvals").index("conversationId").getAllKeys(id)
+    )) as IDBValidKey[]
+    for (const key of approvalKeys) transaction.objectStore("approvals").delete(key)
+    await transactionDone(transaction)
+  }
+
+  async clearConversations(): Promise<number> {
+    const conversations = await this.listConversations()
+    for (const conversation of conversations) {
+      await this.deleteConversation(conversation.id)
+    }
+    return conversations.length
+  }
+
+  async loadMessages(conversationId: string): Promise<unknown[]> {
+    const { store, transaction } = await this.store("messages")
+    const value = (await request(store.get(conversationId))) as MessageRecord | undefined
+    await transactionDone(transaction)
+    return value?.messages ?? []
+  }
+
+  async saveMessages(conversationId: string, messages: readonly unknown[]): Promise<void> {
+    const database = await this.open()
+    const transaction = database.transaction(["messages", "conversations"], "readwrite")
+    const record: MessageRecord = { conversationId, messages: [...messages] }
+    transaction.objectStore("messages").put(record)
+    const conversation = (await request(
+      transaction.objectStore("conversations").get(conversationId)
+    )) as BrowserConversation | undefined
+    if (conversation) {
+      transaction.objectStore("conversations").put({
+        ...conversation,
+        updatedAt: new Date().toISOString(),
+      })
+    }
+    await transactionDone(transaction)
+  }
+
+  async saveJob(job: BrowserJob): Promise<void> {
+    const { store, transaction } = await this.store("jobs", "readwrite")
+    store.put(job)
+    await transactionDone(transaction)
+  }
+
+  async getJob(id: string): Promise<BrowserJob | null> {
+    const { store, transaction } = await this.store("jobs")
+    const value = await request(store.get(id))
+    await transactionDone(transaction)
+    return (value as BrowserJob | undefined) ?? null
+  }
+
+  async listJobs(conversationId: string): Promise<BrowserJob[]> {
+    const { store, transaction } = await this.store("jobs")
+    const values = (await request(
+      store.index("conversationId").getAll(conversationId)
+    )) as BrowserJob[]
+    await transactionDone(transaction)
+    return [...values].sort((left, right) => right.startedAt - left.startedAt)
+  }
+
+  async interruptRunningJobs(now: number): Promise<number> {
+    const { store, transaction } = await this.store("jobs", "readwrite")
+    const values = (await request(store.getAll())) as BrowserJob[]
+    let count = 0
+    for (const job of values) {
+      if (job.status !== "queued" && job.status !== "running") continue
+      store.put({
+        ...job,
+        status: "interrupted",
+        settledAt: now,
+        errorCode: "interrupted",
+      } satisfies BrowserJob)
+      count += 1
+    }
+    await transactionDone(transaction)
+    return count
+  }
+
+  async saveApproval(approval: BrowserApproval): Promise<void> {
+    const { store, transaction } = await this.store("approvals", "readwrite")
+    store.put(approval)
+    await transactionDone(transaction)
+  }
+
+  async getApproval(id: string): Promise<BrowserApproval | null> {
+    const { store, transaction } = await this.store("approvals")
+    const value = await request(store.get(id))
+    await transactionDone(transaction)
+    return (value as BrowserApproval | undefined) ?? null
+  }
+
+  async listApprovals(conversationId: string): Promise<BrowserApproval[]> {
+    const { store, transaction } = await this.store("approvals")
+    const values = (await request(
+      store.index("conversationId").getAll(conversationId)
+    )) as BrowserApproval[]
+    await transactionDone(transaction)
+    return [...values].sort((left, right) => left.createdAt - right.createdAt)
+  }
+
+  async updateApproval(
+    id: string,
+    patch: Partial<Pick<BrowserApproval, "status" | "result">>
+  ): Promise<BrowserApproval | null> {
+    const { store, transaction } = await this.store("approvals", "readwrite")
+    const existing = (await request(store.get(id))) as BrowserApproval | undefined
+    if (!existing) {
+      await transactionDone(transaction)
+      return null
+    }
+    const next = { ...existing, ...patch }
+    store.put(next)
+    await transactionDone(transaction)
+    return next
+  }
+
+  async getUsage(): Promise<BrowserUsage> {
+    const { store, transaction } = await this.store("usage")
+    const value = (await request(store.get("usage"))) as UsageRecord | undefined
+    await transactionDone(transaction)
+    return normalizeUsage(value)
+  }
+
+  async addUsage(delta: BrowserUsage): Promise<BrowserUsage> {
+    const { store, transaction } = await this.store("usage", "readwrite")
+    const existing = (await request(store.get("usage"))) as UsageRecord | undefined
+    const next = mergeUsage(normalizeUsage(existing), delta)
+    store.put({ id: "usage", ...next } satisfies UsageRecord)
+    await transactionDone(transaction)
+    return next
+  }
+
+  async listAudit(): Promise<BrowserAuditEntry[]> {
+    const { store, transaction } = await this.store("audit")
+    const values = (await request(store.getAll())) as BrowserAuditEntry[]
+    await transactionDone(transaction)
+    return [...values].sort((left, right) => right.createdAt - left.createdAt)
+  }
+
+  async addAudit(entry: BrowserAuditEntry): Promise<void> {
+    const database = await this.open()
+    const transaction = database.transaction("audit", "readwrite")
+    const store = transaction.objectStore("audit")
+    store.put(entry)
+    const values = (await request(store.getAll())) as BrowserAuditEntry[]
+    if (values.length > AUDIT_LIMIT) {
+      const oldest = values
+        .sort((left, right) => left.createdAt - right.createdAt)
+        .slice(0, values.length - AUDIT_LIMIT)
+      for (const entry of oldest) store.delete(entry.id)
+    }
+    await transactionDone(transaction)
+  }
+
+  async prune(now: number): Promise<void> {
+    const conversations = await this.listConversations()
+    const expired = conversations.filter(
+      (conversation) => now - Date.parse(conversation.updatedAt) > CONVERSATION_RETENTION_MS
+    )
+    const remaining = conversations.filter((conversation) => !expired.includes(conversation))
+    const overLimit = remaining.slice(CONVERSATION_LIMIT)
+    for (const conversation of [...expired, ...overLimit]) {
+      await this.deleteConversation(conversation.id)
+    }
+
+    const database = await this.open()
+    const transaction = database.transaction("audit", "readwrite")
+    const audit = transaction.objectStore("audit")
+    const entries = (await request(audit.getAll())) as BrowserAuditEntry[]
+    for (const entry of entries) {
+      if (now - entry.createdAt > AUDIT_RETENTION_MS) {
+        audit.delete(entry.id)
+      }
+    }
+    await transactionDone(transaction)
+  }
+
+  close(): void {
+    if (!this.databasePromise) return
+    void this.databasePromise.then((database) => database.close())
+    this.databasePromise = null
+  }
+}
+
+export function createBrowserAssistantStore(
+  options: BrowserStoreOptions = {}
+): BrowserAssistantStore {
+  return new IndexedDbAssistantStore(options)
+}
+
+export { EMPTY_USAGE }

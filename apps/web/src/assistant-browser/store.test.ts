@@ -1,0 +1,189 @@
+import "fake-indexeddb/auto"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
+
+import type { BrowserApproval, BrowserAuditEntry, BrowserUsage } from "./contracts.js"
+import { createBrowserAssistantStore } from "./store.js"
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+function usage(overrides: Partial<BrowserUsage> = {}): BrowserUsage {
+  return {
+    input: 10,
+    output: 4,
+    cacheRead: 1,
+    cacheWrite: 0,
+    reasoning: 0,
+    totalTokens: 15,
+    requests: 1,
+    models: { "demo-model": 1 },
+    tools: { "templates.list": 1 },
+    ...overrides,
+  }
+}
+
+function approval(id: string, conversationId: string): BrowserApproval {
+  return {
+    id,
+    conversationId,
+    toolCallId: `call-${id}`,
+    toolName: "templates.save",
+    inputDigest: "digest",
+    title: "保存模板候选",
+    summary: "演示标签",
+    surface: "browser-static",
+    target: "浏览器本地",
+    status: "pending",
+    createdAt: 1,
+    expiresAt: 2,
+    result: null,
+  }
+}
+
+function audit(id: string, createdAt: number): BrowserAuditEntry {
+  return {
+    id,
+    conversationId: "conversation",
+    toolName: "templates.list",
+    inputDigest: "digest",
+    status: "ok",
+    surface: "browser-static",
+    target: "浏览器本地",
+    revision: null,
+    createdAt,
+  }
+}
+
+describe("browser assistant store", () => {
+  let store: ReturnType<typeof createBrowserAssistantStore>
+
+  beforeEach(() => {
+    store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-test-${crypto.randomUUID()}`,
+    })
+  })
+
+  afterEach(() => {
+    store.close()
+  })
+
+  it("stores and clears provider config without leaking the key through status", async () => {
+    expect(await store.getProviderConfig()).toBeNull()
+    await store.saveProviderConfig({
+      baseUrl: "https://example.test/v1",
+      model: "demo-model",
+      apiKey: "secret",
+      maxTurnTokens: 500,
+    })
+    expect(await store.getProviderConfig()).toMatchObject({
+      baseUrl: "https://example.test/v1",
+      model: "demo-model",
+      apiKey: "secret",
+      maxTurnTokens: 500,
+    })
+    await store.clearProviderConfig()
+    expect(await store.getProviderConfig()).toBeNull()
+  })
+
+  it("creates, updates, lists and deletes conversations with their messages", async () => {
+    const conversation = await store.createConversation({
+      id: "conversation",
+      context: { route: "/templates", templateId: "t1", includeDraft: false },
+    })
+    expect(conversation.title).toBeNull()
+    expect(await store.listConversations()).toHaveLength(1)
+
+    await store.updateConversation("conversation", { title: "我的标签" })
+    await store.saveMessages("conversation", [{ id: "m1" }, { id: "m2" }])
+    expect((await store.getConversation("conversation"))?.title).toBe("我的标签")
+    expect(await store.loadMessages("conversation")).toEqual([{ id: "m1" }, { id: "m2" }])
+
+    await store.deleteConversation("conversation")
+    expect(await store.getConversation("conversation")).toBeNull()
+    expect(await store.loadMessages("conversation")).toEqual([])
+  })
+
+  it("clears conversations while retaining usage and audit", async () => {
+    await store.createConversation({
+      id: "c1",
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
+    await store.addUsage(usage())
+    await store.addAudit(audit("audit-1", Date.now()))
+    expect(await store.clearConversations()).toBe(1)
+    expect(await store.listConversations()).toEqual([])
+    expect((await store.getUsage()).totalTokens).toBe(15)
+    expect(await store.listAudit()).toHaveLength(1)
+  })
+
+  it("marks running and queued jobs interrupted", async () => {
+    await store.saveJob({
+      id: "running",
+      conversationId: "c1",
+      requestId: "r1",
+      status: "running",
+      startedAt: 1,
+      settledAt: null,
+      errorCode: null,
+    })
+    await store.saveJob({
+      id: "settled",
+      conversationId: "c1",
+      requestId: "r2",
+      status: "completed",
+      startedAt: 1,
+      settledAt: 2,
+      errorCode: null,
+    })
+    expect(await store.interruptRunningJobs(99)).toBe(1)
+    expect((await store.getJob("running"))?.status).toBe("interrupted")
+    expect((await store.getJob("settled"))?.status).toBe("completed")
+  })
+
+  it("persists approvals and merges usage buckets", async () => {
+    await store.saveApproval(approval("approval-1", "c1"))
+    expect((await store.listApprovals("c1"))[0]?.status).toBe("pending")
+    await store.updateApproval("approval-1", { status: "confirmed", result: "ok" })
+    expect((await store.getApproval("approval-1"))?.status).toBe("confirmed")
+
+    await store.addUsage(usage())
+    const merged = await store.addUsage(
+      usage({
+        input: 2,
+        totalTokens: 3,
+        models: { "other-model": 1 },
+        tools: { "inventory.list": 2 },
+      })
+    )
+    expect(merged.input).toBe(12)
+    expect(merged.totalTokens).toBe(18)
+    expect(merged.requests).toBe(2)
+    expect(merged.models).toEqual({ "demo-model": 1, "other-model": 1 })
+    expect(merged.tools).toEqual({ "templates.list": 1, "inventory.list": 2 })
+  })
+
+  it("prunes old conversations and audit entries but keeps usage", async () => {
+    await store.createConversation({
+      id: "old",
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
+    await store.updateConversation("old", {
+      updatedAt: new Date(Date.now() - 31 * DAY_MS).toISOString(),
+    })
+    await store.createConversation({
+      id: "fresh",
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
+    await store.addUsage(usage())
+    await store.addAudit(audit("old-audit", Date.now() - 91 * DAY_MS))
+    await store.addAudit(audit("fresh-audit", Date.now()))
+
+    await store.prune(Date.now())
+
+    expect(await store.getConversation("old")).toBeNull()
+    expect(await store.getConversation("fresh")).not.toBeNull()
+    const auditEntries = await store.listAudit()
+    expect(auditEntries).toHaveLength(1)
+    expect(auditEntries[0]?.id).toBe("fresh-audit")
+    expect((await store.getUsage()).totalTokens).toBe(15)
+  })
+})

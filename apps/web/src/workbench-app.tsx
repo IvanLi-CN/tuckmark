@@ -61,6 +61,7 @@ import {
 } from "react-konva"
 import {
   buildSvg,
+  compileUserTemplatePackageToCanvas,
   DEFAULT_TEXT_FONT_FAMILY,
   getTemplateById,
   parseUserTemplatePackage,
@@ -71,10 +72,13 @@ import type { ApiClient } from "./api-client.js"
 import { AppLaunchSplash } from "./app-launch-splash.js"
 import type { AssistantBatchApplyPayload, AssistantBatchTemplate } from "./assistant-batch.js"
 import { requestAssistantBatchApply } from "./assistant-batch.js"
+import { BrowserAssistantClient } from "./assistant-browser/client.js"
 import type { AssistantRouteContext } from "./assistant-context-chip.js"
 import { WorkbenchAssistant } from "./assistant-panel.js"
 import { formatPrintPathStateLabel, getPrintPathStateTone } from "./browser-direct-path.js"
 import type { BrowserPrintSource } from "./browser-print-payload.js"
+import { printPreviewArtifact } from "./browser-printer.js"
+import { readBrowserArtifact } from "./browser-runtime.js"
 import {
   buildTemplateFieldsFromDraft,
   type CanvasStoryScenario,
@@ -114,6 +118,7 @@ import { buildInputFromTemplate, defaultDraftRenderOptions } from "./demo-data.j
 import { DraftProcessingLayout } from "./draft-processing-layout.js"
 import { DRAFT_PROCESSING_ROUTE_PATH, isDraftProcessingPath } from "./draft-processing-route.js"
 import { FooterBuildMeta } from "./footer-build-meta.js"
+import { getInventoryDataDirectoryReady } from "./inventory-data-store.js"
 import { formatCanvasDimension } from "./lib/canvas-dimensions.js"
 import { canvasDotsToMillimeters, canvasMillimetersToDots } from "./lib/canvas-units.js"
 import { cn } from "./lib/utils.js"
@@ -1963,6 +1968,74 @@ function WorkbenchLayout({
     ],
     [controller.templates, controller.userTemplates]
   )
+  const assistantControllerRef = React.useRef(controller)
+  assistantControllerRef.current = controller
+  const assistantBrowserClient = React.useMemo(() => {
+    if (controller.context.mode === "demo") return null
+    const surface = controller.context.surface
+    try {
+      return new BrowserAssistantClient({
+        surface,
+        toolRuntime: {
+          surface,
+          apiClient: controller.client,
+          previewCandidate: async (packageValue) => {
+            const current = assistantControllerRef.current
+            const templatePackage = parseUserTemplatePackage(packageValue)
+            const canvas = compileUserTemplatePackageToCanvas(templatePackage)
+            return await current.client.previewCanvas({
+              canvas,
+              renderOptions: current.renderOptions,
+            })
+          },
+          printArtifact: async (input) => {
+            const current = assistantControllerRef.current
+            if (surface === "browser-static") {
+              if (!current.browserPrinter) {
+                throw new Error("请先在设备抽屉连接 browser-direct 打印机。")
+              }
+              const stored = await readBrowserArtifact(input.artifactId)
+              if (!stored.data.packets) {
+                throw new Error("该 artifact 没有可打印的 packet。")
+              }
+              return await printPreviewArtifact(current.browserPrinter, {
+                id: input.artifactId,
+                packets: stored.data.packets,
+              })
+            }
+            return await current.client.printArtifact(input)
+          },
+          getRuntimeStatus: async () => {
+            const current = assistantControllerRef.current
+            return {
+              surface,
+              mode: current.context.mode,
+              browserDirectAvailable: current.browserDirectAvailable,
+              browserPrinter: current.browserPrinter?.name ?? null,
+              dataDirectoryReady:
+                surface === "browser-static" ? await getInventoryDataDirectoryReady() : null,
+            }
+          },
+          getArtifact: async (artifactId) => {
+            if (surface !== "browser-static") return null
+            return (await readBrowserArtifact(artifactId)).artifact
+          },
+        },
+      })
+    } catch {
+      return null
+    }
+  }, [controller.client, controller.context.mode, controller.context.surface])
+  React.useEffect(
+    () => () => {
+      assistantBrowserClient?.close()
+    },
+    [assistantBrowserClient]
+  )
+  React.useEffect(() => {
+    if (!assistantBrowserClient) return
+    void assistantBrowserClient.markInterruptedJobs()
+  }, [assistantBrowserClient])
   const applyAssistantBatchRows = React.useCallback(
     (payload: AssistantBatchApplyPayload) => {
       requestAssistantBatchApply(payload)
@@ -2040,6 +2113,7 @@ function WorkbenchLayout({
           <WorkbenchAssistant
             context={controller.context}
             routeContext={assistantRouteContext}
+            client={assistantBrowserClient ?? undefined}
             batchTemplates={assistantBatchTemplates}
             onApplyBatchRows={applyAssistantBatchRows}
             onOpenSystem={() => {

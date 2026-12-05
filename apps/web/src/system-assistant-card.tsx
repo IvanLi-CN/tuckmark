@@ -481,10 +481,10 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
         {isStatic ? (
           <Alert>
             <Info className="mt-0.5 size-4" />
-            <AlertTitle>AI 需要本地服务</AlertTitle>
+            <AlertTitle>浏览器本地 AI</AlertTitle>
             <AlertDescription>
-              静态页面不保存 provider 密钥，也不会发起模型请求。请在 Tuckmark
-              本地服务（server-http）中使用助手。
+              provider 配置与密钥只保存在当前浏览器的 IndexedDB 中，不会进入静态包或服务端。
+              provider 必须允许浏览器 CORS；不支持时助手会明确报错。
             </AlertDescription>
           </Alert>
         ) : null}
@@ -554,7 +554,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
           </div>
         ) : null}
 
-        {!isStatic && !isDemo ? (
+        {!isDemo ? (
           <form
             className="grid gap-3"
             onSubmit={(event) => {
@@ -612,7 +612,8 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
                 }}
               />
               <p className="text-xs text-muted-foreground">
-                密钥只写入数据目录之外的 0600 文件，不会回显或进入导出、备份与审计。
+                密钥只写入当前浏览器的 IndexedDB，不会回显或进入静态包、导出、备份与审计。
+                清除站点数据会移除它。
               </p>
             </div>
             <div className="grid gap-1.5">

@@ -18,4 +18,4 @@ Legacy 目录保持可读；规范化与迁移由 `$docs-migrate MODE=specs-hygi
 
 | Topic | Lifecycle | Implementation | Spec | Successor | Notes |
 | - | - | - | - | - | - |
-| `in-product-assistant` | active | browser harness 待实现（server v1 已 superseded） | `in-product-assistant/SPEC.md` | - | 内置助手的长期契约；产品范围见 PRD；架构见 ADR 0003 |
+| `in-product-assistant` | active | browser harness 垂直切片（server v1 已移除） | `in-product-assistant/SPEC.md` | - | 内置助手的长期契约；产品范围见 PRD；架构见 ADR 0003 |

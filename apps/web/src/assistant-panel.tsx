@@ -330,10 +330,9 @@ function AssistantUnavailableState() {
       <div className="flex size-12 items-center justify-center rounded-full bg-secondary">
         <Bot className="size-6 text-secondary-foreground" />
       </div>
-      <h2 className="text-lg font-semibold">AI 需要本地服务</h2>
+      <h2 className="text-lg font-semibold">AI 当前不可用</h2>
       <p className="max-w-sm text-sm leading-6 text-muted-foreground">
-        内置助手只在 Tuckmark
-        本地服务（server-http）中运行。静态页面不会读取密钥，也不会发起模型请求。
+        浏览器本地助手没有初始化成功。请确认浏览器允许 IndexedDB，并在 /system 检查 provider 配置。
       </p>
       <p className="max-w-sm text-xs leading-5 text-muted-foreground">
         现有 Agent 包与 CLI 路径不受影响，可继续使用。
@@ -506,6 +505,17 @@ function AssistantPanelBody({
       return
     }
     void refreshNonce
+    if (client.subscribeSnapshot) {
+      return client.subscribeSnapshot(
+        activeId,
+        (next) => {
+          setSnapshot(next)
+          setSnapshotError(null)
+          setAwaitingTurn(false)
+        },
+        (error) => setSnapshotError(noticeFromError(error))
+      )
+    }
     return pollAssistantSnapshot({
       client,
       conversationId: activeId,

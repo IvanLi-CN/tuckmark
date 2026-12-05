@@ -4,67 +4,99 @@
 
 ## Current Status
 
-- Implementation: **browser harness 尚未实现**。`server-http` 的 v1 垂直切片曾随 #96 合并，但已被 ADR 0003 取代；它不满足当前 SPEC 的运行面、BYOK、IndexedDB、库存写入与 browser-direct 打印要求。
+- Implementation: **browser harness 垂直切片已落地**：`apps/web` 内的 AI SDK transport、IndexedDB store、provider 配置、模板/库存/打印工具、流式会话与审批映射已接入工作台和 `/system`。`server-http` 的旧 server assistant runtime 已移除。
 - Lifecycle: active
 - Catalog note: 产品范围由 `PRD.md` 与 `docs/prd/in-product-assistant.md` 维护；本文件只记录实现覆盖、验证命令与剩余差距。当前架构决策见 ADR 0003，ADR 0002 已 superseded。
 
-## Superseded Baseline
+## Implemented Vertical Slice
 
-以下实现已存在于 `main`，但不再是当前目标；保留记录用于迁移与清理：
-
-- `packages/assistant`：`pi-durable` 封装、JSONL 会话、server harness、共享 wire 合同。
-- `packages/server/src/assistant/*`：`/api/assistant/*` 路由、`ai.json`/env 配置、服务端审批、用量与审计。
-- `apps/web/src/assistant-client.ts`、`assistant-panel.tsx`、`system-assistant-card.tsx`：server-http 助手 UI；`browser-static` 显示“AI 需要本地服务”。
-- 相关测试、fixtures、`scripts/assistant-perf.ts`、`scripts/assistant-provider-smoke.ts` 与 `playwright.config.assistant.ts`。
-
-这些路径将被 browser harness 替换或移除；旧 `ai.json`、JSONL 会话与审批不会自动迁移，也不会被新 harness 读取。
+- `apps/web/src/assistant-browser/`
+  - `contracts.ts`：浏览器助手 store 与运行面类型。
+  - `store.ts`：原生 IndexedDB；provider 配置、会话、消息、任务、审批、用量、审计；30 天/200 会话与 90 天审计保留；`clearConversations` 保留用量/审计。
+  - `provider.ts`：OpenAI-compatible BYOK provider、连接测试与认证/CORS/超时/模型错误分类。
+  - `transport.ts`：AI SDK `streamText` + `stepCountIs`/工具调用/墙钟/token 预算 + `toolApproval`；`toUIMessageStream()` 输出。
+  - `tools.ts`：模板列表/详情/预览/保存、库存列表/详情/保存/调整、打印机列表/探测、运行时状态、artifact 详情与打印执行；写工具只通过现有 runtime store，不注册 shell/文件/归档工具。
+  - `client.ts`：`Chat` + 浏览器 transport + IndexedDB 持久化；会话、流式快照、审批、停止、用量、任务与审计；刷新后由主 workbench client 把残留 running job 标记为 interrupted。
+  - `template-draft.ts`：把候选包转换为 runtime store 接受的 canvas draft。
+- `apps/web/src/assistant-panel.tsx`
+  - 面板改为消费可订阅的 `AssistantSnapshot`；有 `subscribeSnapshot` 时不再依赖 700ms 轮询。
+  - 旧的“AI 需要本地服务”不可用文案改为 IndexedDB/配置修复提示。
+- `apps/web/src/workbench-app.tsx`
+  - 创建 browser assistant client，提供真实 provider、runtime preview、browser-direct/server print 与 artifact 查询回调；面板关闭/切路由时 client 仍存活。
+- `apps/web/src/workbench-system-route.tsx` / `system-assistant-card.tsx`
+  - `/system` 使用浏览器本地配置、用量、任务与审计；`browser-static` 不再显示不可用，form 可编辑。
+- `packages/assistant`
+  - 只保留共享 contracts；`pi-durable`/`pi-ai` harness、provider、storage 与工具实现已删除。
+- `packages/server`
+  - `/api/assistant/*`、`AssistantService`、assistant 目录与 `ai.json` 读取已删除；loopback/origin 守卫不再挂载 assistant 路由。
 
 ## Requirement Coverage
 
 | Requirement | Status | Evidence |
 | --- | --- | --- |
-| `REQ-ASSISTANT-001` 运行面与降级 | pending | 需要 browser harness、`browser-static` BYOK、`server-http` 复用与 demo mock。 |
-| `REQ-ASSISTANT-002` 配置与密钥 | pending | 需要 IndexedDB provider 配置、CORS 分类、key 清除与静态包检查。 |
-| `REQ-ASSISTANT-003` 会话、流式与恢复 | pending | 需要 AI SDK 流、IndexedDB 持久化、panel/route 继续、reload interrupted、停止与预算。 |
-| `REQ-ASSISTANT-004` 上下文与隐私 | pending | 需要上下文 chip、发送内容查看与本地批量解析。 |
-| `REQ-ASSISTANT-005` 模板候选与确定性校验 | pending | 需要候选校验、预览、目标存储标注与 runtime store 保存。 |
-| `REQ-ASSISTANT-006` 审批与写入边界 | pending | 需要 AI SDK `toolApproval`、四类写工具、审批持久化与打印前置。 |
-| `REQ-ASSISTANT-007` 批量数据 | pending | 可复用现有 `assistant-batch.ts` 的本地解析，但需脱离 server client。 |
-| `REQ-ASSISTANT-008` 诊断与引用 | pending | 需要浏览器本地/DEVD 双工具适配器与引用字段。 |
-| `REQ-ASSISTANT-009` 工具、注入与浏览器安全 | pending | 需要工具白名单、无 `/api/assistant/*`、key/CORS/CSP 检查。 |
-| `REQ-ASSISTANT-010` 用量、审计与保留 | pending | 需要 IndexedDB 用量/审计/保留与配额错误。 |
-| `REQ-ASSISTANT-011` 渲染与可访问性 | pending | 需要 token 流、节流 `aria-live` 与现有 MarkdownContent。 |
-| `REQ-ASSISTANT-012` 失败、恢复与幂等 | pending | 需要 AI SDK 错误分类、interrupted 重试与写工具不重放。 |
-| `REQ-ASSISTANT-013` 性能与体积 | pending | 需要面板 lazy-load、chunk gzip 报告与 IndexedDB 读取基线。 |
-
-## Remaining Gaps
-
-- Browser harness 与 AI SDK 依赖尚未加入 `apps/web`。
-- IndexedDB provider/config、会话、任务、审批、用量、审计尚未实现。
-- 四类写工具（模板、物料、库存调整、打印）尚未接入现有 runtime store。
-- `browser-static` 真实 AI 与 browser-direct 打印尚未验证。
-- `server-http` 仍保留旧 `/api/assistant/*` 与 `packages/assistant`；需要移除并更新构建/测试。
-- 旧 server assistant 数据不迁移；需要在 `/system` 与文档中说明。
+| `REQ-ASSISTANT-001` 运行面与降级 | 部分 | `browser-static`、`server-http` 均通过显式 browser client 进入面板；server runtime 已删除；未跑真实 provider/CORS 浏览器 E2E。 |
+| `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、key 回读为空、错误分类与 `/system` 表单；尚无 key 清除按钮与静态包 key 扫描测试。 |
+| `REQ-ASSISTANT-003` 会话、流式与恢复 | 部分 | `Chat` + AI SDK 流式、IndexedDB 消息、停止、预算与 interrupted job 标记；未跑刷新/多标签 E2E。 |
+| `REQ-ASSISTANT-004` 上下文与隐私 | 部分 | 沿用现有 context chip 与本地批量解析；浏览器 client 未新增完整草稿外发。 |
+| `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates.preview`/`templates.save` 走 parse + preview + runtime store；未跑真实模型生成候选 E2E。 |
+| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` 配置、审批映射、确认/取消与 store 更新；库存/打印工具已注册，未跑逐工具审批 E2E。 |
+| `REQ-ASSISTANT-007` 批量数据 | 通过（沿用） | 现有 `assistant-batch.test.ts` 与面板测试通过；解析仍在浏览器本地。 |
+| `REQ-ASSISTANT-008` 诊断与引用 | 部分 | 工具返回 ID/状态/链接；未跑真实模型引用 E2E。 |
+| `REQ-ASSISTANT-009` 工具、注入与浏览器安全 | 部分 | 无 shell/文件/归档工具；key 只在 IndexedDB；未做 CSP/静态包扫描与恶意工具输出 E2E。 |
+| `REQ-ASSISTANT-010` 用量、审计与保留 | 部分 | store 测试覆盖用量合并、审计清理与 prune；`/system` 读取浏览器 store；未跑配额错误 E2E。 |
+| `REQ-ASSISTANT-011` 渲染与可访问性 | 部分 | 面板现有 Markdown/aria-live；`subscribeSnapshot` 推送流式快照；未做 reduced-motion/键盘 E2E。 |
+| `REQ-ASSISTANT-012` 失败、恢复与幂等 | 部分 | 重复 requestId、停止、interrupted job、审批取消；未跑刷新后重试 E2E。 |
+| `REQ-ASSISTANT-013` 性能与体积 | 部分 | `vite build` 通过；助手尚未独立 lazy-load，未报告 chunk gzip 基线。 |
 
 ## Verification
 
-当前没有可宣告通过的 browser harness 验证。实现完成后必须补充：
+Commands run in this worktree:
 
 ```sh
-bun --filter @tuckmark/web test
-bun run typecheck:web
-bun run build:web
-# browser-static + server-http + demo 三条端到端路径
-# 静态包 key 扫描、IndexedDB 持久化、CORS 分类、审批与打印 mock
+cd apps/web && bunx vitest run
+# 51 files, 448 tests passed
+
+cd apps/web && bunx vitest run src/assistant-browser/store.test.ts
+# 6 tests passed
+
+cd apps/web && bunx vitest run src/assistant-browser/client.test.ts
+# 2 tests passed
+
+cd apps/web && bunx vitest run src/assistant-browser/client.stream.test.ts
+# 1 test passed; local fake OpenAI-compatible SSE provider → Chat stream → snapshot text
+
+cd apps/web && bunx tsc --noEmit -p tsconfig.json
+# passed (with generated detonger-wasm status stub in this worktree)
+
+bun run --filter @tuckmark/server test
+# 7 files, 71 tests passed
+
+bun run --filter @tuckmark/server typecheck
+# passed
+
+bun run --filter @tuckmark/assistant typecheck
+# passed
+
+cd apps/web && bunx vite build
+# passed; no assistant-specific chunk split yet
 ```
 
-旧 server harness 的验证命令与结果属于 superseded baseline，不再作为当前需求证据。
+## Remaining Gaps
+
+- 未跑真实 provider（用户 BYOK）与浏览器 CORS 的 E2E；仅用本地 fake SSE provider 验证。
+- 审批只验证了映射/类型与 store，未跑“工具调用 → 审批卡 → 确认 → 写 runtime store”的完整 E2E；库存/打印写工具同样未逐项跑。
+- `AssistantClient` 仍保留未使用的 `HttpAssistantClient` 与 `/api/assistant` 路径测试；应从 `apps/web` 删除。
+- AI SDK/provider/tools 尚未独立 lazy-load；需要记录 assistant chunk gzip 与初始 bundle 影响。
+- 未产出 `ui-visual-evidence` 截图；面板、`/system` 与审批卡的视觉验证未完成。
+- 旧 server assistant 的 `ai.json`、JSONL 会话、审批与审计不迁移；新 harness 不读取它们，用户需重新配置 provider。
+- 刷新后 interrupted job 标记只由主 workbench client 触发；`/system` 的独立 client 不触发。该行为未做多标签 E2E。
 
 ## Rollout Facts
 
-- 当前发布面仍可能包含旧 server assistant；在新 harness 完成前不得宣称 browser-static 真实 AI 可用。
-- 旧 `ai.json`、JSONL 会话、审批与审计不会被新 harness 读取；不会自动删除用户文件。
-- 新 harness 的 provider 配置只存在浏览器 IndexedDB；服务端不再保存助手 key。
+- `browser-static` 现在有真实 AI 代码路径（BYOK）；`server-http` 复用同一 browser harness；`demo` 仍使用脚本化 Mock。
+- provider 配置与密钥只在浏览器 IndexedDB；服务端不再保存助手 key。
+- 旧 server assistant 数据不会被自动删除或迁移。
+- 浏览器整页刷新不能恢复 provider 流；未完成 turn 标记 interrupted，可重试；写工具不自动重放。
 
 ## Related Changes
 
@@ -72,6 +104,7 @@ bun run build:web
 - 当前架构：`../../adr/0003-browser-assistant-harness.md`
 - 被取代架构：`../../adr/0002-in-product-assistant-harness.md`
 - 产品需求：`../../prd/in-product-assistant.md`
+- 实现：`apps/web/src/assistant-browser/`、`apps/web/src/assistant-panel.tsx`、`apps/web/src/workbench-app.tsx`、`apps/web/src/workbench-system-route.tsx`
 
 ## References
 

@@ -188,11 +188,12 @@ describe("SystemAssistantCard", () => {
     })
   })
 
-  it("explains the browser-static degradation without a config form", async () => {
+  it("shows browser-local BYOK guidance and a config form on browser-static", async () => {
     await renderNode(<SystemAssistantCard context={browserStaticContext} client={null} />)
 
-    expect(document.body.textContent).toContain("AI 需要本地服务")
-    expect(document.querySelector("#assistant-base-url")).toBeNull()
+    expect(document.body.textContent).toContain("浏览器本地 AI")
+    expect(document.body.textContent).toContain("IndexedDB")
+    expect(document.querySelector("#assistant-base-url")).not.toBeNull()
     expect(document.body.textContent).toContain("用量暂不可用")
   })
 

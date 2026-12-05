@@ -78,6 +78,12 @@ export interface AssistantClient {
   getUsage(): Promise<AssistantUsage>
   getTasks(): Promise<AssistantTaskSummary[]>
   getAudit(): Promise<AssistantAuditEntry[]>
+  /** Optional push-based snapshot update; falls back to polling when absent. */
+  subscribeSnapshot?(
+    conversationId: string,
+    onSnapshot: (snapshot: AssistantSnapshot) => void,
+    onError: (error: unknown) => void
+  ): () => void
 }
 
 export type AssistantClientErrorCode =

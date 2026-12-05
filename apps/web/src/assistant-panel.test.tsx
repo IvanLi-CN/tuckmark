@@ -170,7 +170,8 @@ describe("AssistantPanel", () => {
     })
 
     await waitFor(() => {
-      expect(document.body.textContent).toContain("AI 需要本地服务")
+      expect(document.body.textContent).toContain("AI 当前不可用")
+      expect(document.body.textContent).toContain("IndexedDB")
     })
     expect(document.querySelector("textarea")).toBeNull()
   })

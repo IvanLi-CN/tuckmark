@@ -16,6 +16,7 @@
 - 既有 `tk8wb` spec 同步“助手可产出模板候选、但仍走确定性校验/预览/审批”的边界；当前更新为 `browser-static` 也可运行助手。助手本身的会话、工具、审批与保留由本主题拥有。
 - `server-http` 的 v1 server harness、`/api/assistant/*`、`ai.json` 与 JSONL 会话将被移除；旧数据不迁移，用户在新 `/system` 中重新配置 provider。
 - 2026-12-05 架构转向：用户要求 Agent harness 必须在 Web App 中；Q3 选择单一 browser harness，Q4 选择包含浏览器本地库存写入与 browser-direct 打印，Q5 选择 Vercel AI SDK 而非自建 loop。
+- browser harness 垂直切片已落地：IndexedDB store、AI SDK transport、BYOK provider、工具集、面板订阅与 `/system` 配置；旧 server assistant runtime 与 `/api/assistant/*` 已删除。
 
 ## Related Changes
 

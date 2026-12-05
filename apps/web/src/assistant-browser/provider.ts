@@ -1,0 +1,148 @@
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
+import { generateText } from "ai"
+import type { BrowserProviderConfig } from "./contracts.js"
+
+export type ProviderErrorCode =
+  | "provider-unconfigured"
+  | "provider-auth"
+  | "provider-unreachable"
+  | "provider-cors"
+  | "model-not-found"
+  | "provider-rate-limit"
+  | "provider-timeout"
+  | "provider-invalid-response"
+
+export class AssistantProviderError extends Error {
+  readonly code: ProviderErrorCode
+
+  constructor(code: ProviderErrorCode, message: string) {
+    super(message)
+    this.name = "AssistantProviderError"
+    this.code = code
+  }
+}
+
+export type ProviderTestResult = {
+  readonly ok: boolean
+  readonly code: ProviderErrorCode | "ok"
+  readonly message: string
+  readonly hint: string
+}
+
+export function providerHost(baseUrl: string | null): string | null {
+  if (!baseUrl) return null
+  try {
+    return new URL(baseUrl).host
+  } catch {
+    return null
+  }
+}
+
+export function createBrowserProvider(config: BrowserProviderConfig) {
+  return createOpenAICompatible({
+    name: "tuckmark-browser",
+    baseURL: config.baseUrl,
+    apiKey: config.apiKey,
+  })
+}
+
+function classifyProviderError(error: unknown): ProviderTestResult {
+  const message = error instanceof Error ? error.message : String(error)
+  const lower = message.toLowerCase()
+  if (
+    lower.includes("401") ||
+    lower.includes("incorrect api key") ||
+    lower.includes("unauthorized")
+  ) {
+    return {
+      ok: false,
+      code: "provider-auth",
+      message: "provider 认证失败。",
+      hint: "检查 API key 是否有效，以及它是否属于当前 baseUrl。",
+    }
+  }
+  if (lower.includes("429") || lower.includes("rate limit")) {
+    return {
+      ok: false,
+      code: "provider-rate-limit",
+      message: "provider 限流。",
+      hint: "稍后重试，或检查 provider 的配额。",
+    }
+  }
+  if (
+    lower.includes("model") &&
+    (lower.includes("not found") || lower.includes("does not exist"))
+  ) {
+    return {
+      ok: false,
+      code: "model-not-found",
+      message: "provider 找不到该模型。",
+      hint: "检查 model 名称是否与 provider 暴露的模型一致。",
+    }
+  }
+  if (error instanceof TypeError || lower.includes("failed to fetch") || lower.includes("cors")) {
+    return {
+      ok: false,
+      code: "provider-cors",
+      message: "浏览器无法直连 provider。",
+      hint: "provider 必须允许浏览器 CORS；否则请更换支持直连的 provider。",
+    }
+  }
+  if (lower.includes("timeout") || lower.includes("aborted")) {
+    return {
+      ok: false,
+      code: "provider-timeout",
+      message: "provider 请求超时。",
+      hint: "检查网络与 baseUrl，或稍后重试。",
+    }
+  }
+  return {
+    ok: false,
+    code: "provider-invalid-response",
+    message: "provider 返回了无法识别的结果。",
+    hint: "确认它是 OpenAI-compatible 的 chat completions 服务。",
+  }
+}
+
+export async function testBrowserProvider(
+  config: BrowserProviderConfig
+): Promise<ProviderTestResult> {
+  if (!config.baseUrl.trim() || !config.model.trim() || !config.apiKey.trim()) {
+    return {
+      ok: false,
+      code: "provider-unconfigured",
+      message: "provider 配置不完整。",
+      hint: "填写 baseUrl、model 与 apiKey 后再测试。",
+    }
+  }
+  const provider = createBrowserProvider(config)
+  try {
+    await generateText({
+      model: provider.chatModel(config.model),
+      prompt: "Reply with OK.",
+      maxOutputTokens: 4,
+      abortSignal: AbortSignal.timeout(15_000),
+    })
+    return {
+      ok: true,
+      code: "ok",
+      message: "连接成功。",
+      hint: "",
+    }
+  } catch (error) {
+    return classifyProviderError(error)
+  }
+}
+
+export async function getConfiguredProvider(
+  getConfig: () => Promise<BrowserProviderConfig | null>
+) {
+  const config = await getConfig()
+  if (!config?.baseUrl.trim() || !config.model.trim() || !config.apiKey.trim()) {
+    throw new AssistantProviderError(
+      "provider-unconfigured",
+      "尚未配置 OpenAI-compatible provider。请在 /system 填写 baseUrl、model 与 apiKey。"
+    )
+  }
+  return { config, provider: createBrowserProvider(config) }
+}
