@@ -39,7 +39,7 @@
 
 ### 4.1 配置与就绪
 
-- `FR-AS-001` `/system` 必须提供浏览器本地 AI 配置卡：baseUrl、model、apiKey、测试连接与当前状态。未配置时助手入口可见但禁用并说明原因；保存后无需刷新即可用；apiKey 回读为空。
+- `FR-AS-001` `/system` 必须提供浏览器本地 AI 配置卡：baseUrl、model、apiKey、测试连接与当前状态。模型字段必须支持手动输入和从上游 `/models` 读取的选项；读取失败时保留手动输入。未配置时助手入口可见但禁用并说明原因；保存后无需刷新即可用；apiKey 回读为空。
 - `FR-AS-002` provider 配置与 apiKey 只存放在浏览器 IndexedDB；不得进入静态包、服务端配置、env、导出、备份、审计、日志或错误响应。用户必须能清除配置与 key。
 - `FR-AS-003` 连接测试必须区分认证失败、地址不可达、模型不存在、CORS/浏览器网络失败与响应格式不兼容，并给出可读修复建议。
 - `FR-AS-004` v1 只接受 OpenAI-compatible provider；非 http(s) baseUrl、URL 内凭据或不兼容协议必须拒绝。provider 必须允许浏览器 CORS；不支持时必须明确显示不支持，不得使用隐藏代理或共享密钥。

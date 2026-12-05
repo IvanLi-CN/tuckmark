@@ -70,6 +70,10 @@ export class LazyBrowserAssistantClient implements AssistantClient {
     return await (await this.getClient()).testConfig(input)
   }
 
+  async listModels(input?: AssistantConfigInput): Promise<string[]> {
+    return await (await this.getClient()).listModels(input)
+  }
+
   async listConversations(): Promise<AssistantConversationMeta[]> {
     return await (await this.getClient()).listConversations()
   }

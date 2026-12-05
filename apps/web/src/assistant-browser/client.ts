@@ -40,7 +40,12 @@ import type {
   BrowserProviderConfig,
   BrowserUsage,
 } from "./contracts.js"
-import { providerHost, testBrowserProvider } from "./provider.js"
+import {
+  AssistantProviderError,
+  listBrowserModels,
+  providerHost,
+  testBrowserProvider,
+} from "./provider.js"
 import { createBrowserAssistantStore } from "./store.js"
 import { type AssistantToolRuntime, createAssistantTools } from "./tools.js"
 import { type BrowserChatTransport, createBrowserChatTransport } from "./transport.js"
@@ -660,6 +665,26 @@ export class BrowserAssistantClient implements AssistantClient {
       code: result.code === "provider-cors" ? "provider-unreachable" : result.code,
       message: result.message,
       hint: result.hint,
+    }
+  }
+
+  async listModels(input?: AssistantConfigInput): Promise<string[]> {
+    const existing = await this.store.getProviderConfig()
+    const baseUrl = input?.baseUrl.trim() || existing?.baseUrl || ""
+    const apiKey = input?.apiKey?.trim() || existing?.apiKey || ""
+    try {
+      return await listBrowserModels({ baseUrl, apiKey })
+    } catch (error) {
+      if (error instanceof AssistantProviderError) {
+        const code =
+          error.code === "provider-cors" || error.code === "provider-unreachable"
+            ? "service-unavailable"
+            : error.code === "model-not-found"
+              ? "invalid-response"
+              : error.code
+        throw new AssistantClientError(code, error.message, false)
+      }
+      throw error
     }
   }
 

@@ -23,6 +23,8 @@ test.describe("browser assistant BYOK and CORS", () => {
       await page.setViewportSize({ width: 1440, height: 1000 })
       await page.goto("/system")
       await saveProvider(page, provider.baseUrl, "e2e-secret")
+      await page.getByRole("button", { name: "刷新模型" }).click()
+      await expect(page.locator("#assistant-model-options option")).toHaveCount(2)
       const stored = await page.evaluate(async () => {
         const database = await new Promise<IDBDatabase>((resolve, reject) => {
           const request = indexedDB.open("tuckmark-assistant")

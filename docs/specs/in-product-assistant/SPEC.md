@@ -34,6 +34,7 @@
 ### REQ-ASSISTANT-002 — 配置与密钥
 
 - `/system` MUST 提供浏览器本地 AI 配置卡：baseUrl、model、apiKey、测试连接与当前状态；保存后 MUST 无需刷新即可用；apiKey 回读 MUST 为空。
+- 模型字段 MUST 同时支持手动输入和从上游 OpenAI-compatible `/models` 读取的选项；选项加载失败 MUST 保留手动输入并显示可读错误。
 - provider 配置与 apiKey MUST 只存放在浏览器 IndexedDB；MUST NOT 进入静态包、服务端配置、env、导出、备份、审计、日志、错误响应或 `/system` 的可读状态。
 - 用户 MUST 能清除 provider 配置与 apiKey；界面 MUST 说明浏览器本地存储的 XSS/设备访问风险。
 - v1 MUST 只接受 OpenAI-compatible provider；非 http(s) baseUrl、URL 内凭据或不兼容协议 MUST 被拒绝。

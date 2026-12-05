@@ -184,6 +184,26 @@ describe("SystemAssistantCard", () => {
     })
   })
 
+  it("loads upstream model options and keeps manual model input", async () => {
+    const client = new FixtureAssistantClient()
+    await renderNode(<SystemAssistantCard context={serverContext} client={client} />)
+
+    await waitFor(() => {
+      expect(findButton("刷新模型")).toBeInstanceOf(HTMLButtonElement)
+    })
+    await click(findButton("刷新模型"))
+
+    await waitFor(() => {
+      expect(document.querySelectorAll("#assistant-model-options option")).toHaveLength(2)
+      expect(client.calls.some((call) => call.method === "listModels")).toBe(true)
+    })
+    const input = document.querySelector("#assistant-model") as HTMLInputElement
+    expect(input.readOnly).toBe(false)
+    expect(input.list?.id).toBe("assistant-model-options")
+    await typeInto(input, "custom-model")
+    expect(input.value).toBe("custom-model")
+  })
+
   it("saves an optional per-turn token cap", async () => {
     const client = new FixtureAssistantClient()
     await renderNode(<SystemAssistantCard context={serverContext} client={client} />)

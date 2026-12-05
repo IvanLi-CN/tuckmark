@@ -134,6 +134,54 @@ export async function testBrowserProvider(
   }
 }
 
+export async function listBrowserModels(input: {
+  baseUrl: string
+  apiKey: string
+}): Promise<string[]> {
+  if (!input.baseUrl.trim() || !input.apiKey.trim()) {
+    throw new AssistantProviderError(
+      "provider-unconfigured",
+      "填写 baseUrl 与 API Key 后才能读取上游模型列表。"
+    )
+  }
+  let response: Response
+  try {
+    response = await fetch(`${input.baseUrl.replace(/\/+$/u, "")}/models`, {
+      headers: { Authorization: `Bearer ${input.apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+    })
+  } catch (error) {
+    throw new AssistantProviderError(
+      error instanceof TypeError ? "provider-cors" : "provider-unreachable",
+      error instanceof TypeError ? "浏览器无法直连 provider 的 /models。" : "无法读取上游模型列表。"
+    )
+  }
+  if (!response.ok) {
+    const code: ProviderErrorCode =
+      response.status === 401 || response.status === 403
+        ? "provider-auth"
+        : response.status === 429
+          ? "provider-rate-limit"
+          : "provider-invalid-response"
+    throw new AssistantProviderError(code, `读取模型列表失败（HTTP ${response.status}）。`)
+  }
+  const payload = (await response.json().catch(() => null)) as {
+    data?: Array<{ id?: unknown }>
+    models?: Array<{ id?: unknown } | string>
+  } | null
+  const raw = payload?.data ?? payload?.models ?? []
+  const models = raw
+    .map((entry) => (typeof entry === "string" ? entry : entry.id))
+    .filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
+  if (models.length === 0) {
+    throw new AssistantProviderError(
+      "provider-invalid-response",
+      "provider 的 /models 没有返回可用模型。"
+    )
+  }
+  return [...new Set(models)].sort((left, right) => left.localeCompare(right))
+}
+
 export async function getConfiguredProvider(
   getConfig: () => Promise<BrowserProviderConfig | null>
 ) {

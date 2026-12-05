@@ -272,6 +272,11 @@ export class FixtureAssistantClient implements AssistantClient {
     return { ok: true, code: "ok", message: "连接成功。", hint: "" }
   }
 
+  async listModels(input?: AssistantConfigInput): Promise<string[]> {
+    this.#record("listModels", input)
+    return ["fixture-model", "gpt-4.1-mini"]
+  }
+
   async clearConfig(): Promise<void> {
     this.#record("clearConfig")
     this.config = createConfigView({

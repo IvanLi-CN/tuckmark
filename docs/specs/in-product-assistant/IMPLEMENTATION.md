@@ -36,7 +36,7 @@
 | Requirement | Status | Evidence |
 | --- | --- | --- |
 | `REQ-ASSISTANT-001` 运行面与降级 | 部分 | `browser-static`、`server-http` 均通过显式 browser client 进入面板；server runtime 已删除；本地 CORS 浏览器 E2E 已过；真实用户 provider 未跑。 |
-| `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、错误分类、`/system` 表单与浏览器 E2E 已过；E2E 断言 key 只在 IndexedDB、请求带 Bearer、页面/已加载 bundle 不含 key；`/system` 有清除配置按钮与单测。 |
+| `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、错误分类、`/system` 表单与浏览器 E2E 已过；模型字段支持上游 `/models` 选项和手动输入；E2E 断言 key 只在 IndexedDB、请求带 Bearer、页面/已加载 bundle 不含 key；有清除配置按钮与单测。 |
 | `REQ-ASSISTANT-003` 会话、流式与恢复 | 部分 | `Chat` + AI SDK 流式、IndexedDB 消息、停止、预算；刷新与多标签 E2E 已过，job 按 tab/page 作用域标记 interrupted。 |
 | `REQ-ASSISTANT-004` 上下文与隐私 | 部分 | 沿用现有 context chip 与本地批量解析；浏览器 client 未新增完整草稿外发。 |
 | `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates.preview`/`templates.save` 走 parse + preview + runtime store；浏览器 E2E 已确认审批卡在确认前显示 preview、保存后出现在 `/templates`；未跑真实模型生成候选。 |
@@ -55,7 +55,7 @@ Commands run in this worktree:
 
 ```sh
 cd apps/web && bunx vitest run
-# 51 files, 438 tests passed
+# 51 files, 439 tests passed
 
 cd apps/web && bunx vitest run src/assistant-browser/store.test.ts
 # 6 tests passed
@@ -70,7 +70,7 @@ cd apps/web && bunx vitest run src/assistant-browser/tools.test.ts
 # 1 test passed; print.execute delegates to the active runtime print path
 
 cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test -c playwright.config.assistant-browser.ts
-# 9 passed, 1 skipped; BYOK/CORS, preview, writes, reload/multi-tab, read tool, a11y
+# 9 passed, 1 skipped; BYOK/CORS/model options, preview, writes, recovery, read tool, a11y
 
 cd apps/web && bunx tsc --noEmit -p tsconfig.json
 # passed (with generated detonger-wasm status stub in this worktree)
@@ -107,7 +107,7 @@ cd apps/web && bun run build:storybook
 
 - Storybook coverage: `assistant-panel.stories.tsx`（BrowserStatic/Unavailable/ApprovalWithPreview）与 `system-assistant-card.stories.tsx`（BrowserStatic）已更新；`bun run build:storybook` 通过。
 - 视觉证据目标源：`ui_demo` + `storybook_canvas`
-- `/system` 浏览器本地 AI 配置（ui_demo）：`/Users/ivan/.codex/user-inline-assets/assistant-foundation__ea88a58a/2026/12/05/20261205T163215Z-assistant-system-final2-7a8add21.png`
+- `/system` 浏览器本地 AI 配置（ui_demo）：`/Users/ivan/.codex/user-inline-assets/assistant-foundation__ea88a58a/2026/12/05/20261205T173605Z-assistant-system-model-f08d67a5.png`
 - 助手审批卡（Storybook `ApprovalWithPreview`）：`/Users/ivan/.codex/user-inline-assets/assistant-foundation__ea88a58a/2026/12/05/20261205T163215Z-assistant-approval-storybook-final2-17e19a7d.png`
 - 空白裁剪：无需裁剪；视觉比较：不适用（新增表面，无基线）。
 

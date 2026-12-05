@@ -236,6 +236,9 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
   const [formError, setFormError] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
   const [testing, setTesting] = React.useState(false)
+  const [modelOptions, setModelOptions] = React.useState<string[]>([])
+  const [modelsLoading, setModelsLoading] = React.useState(false)
+  const [modelsError, setModelsError] = React.useState<string | null>(null)
   const [saveNotice, setSaveNotice] = React.useState<string | null>(null)
   const [testResult, setTestResult] = React.useState<AssistantConnectionTest | null>(null)
   const [tasks, setTasks] = React.useState<AssistantTaskSummary[]>([])
@@ -479,6 +482,31 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
     }
   }, [assistantClient, loadStatus])
 
+  const loadModels = React.useCallback(async () => {
+    if (!assistantClient?.listModels) return
+    if (!form.baseUrl.trim()) {
+      setModelsError("先填写 baseUrl。")
+      return
+    }
+    setModelsLoading(true)
+    setModelsError(null)
+    try {
+      const models = await assistantClient.listModels({
+        baseUrl: form.baseUrl.trim(),
+        model: form.model.trim(),
+        ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
+      })
+      setModelOptions(models)
+      if (!form.model.trim() && models[0]) {
+        setForm((current) => ({ ...current, model: models[0] }))
+      }
+    } catch (error) {
+      setModelsError(errorMessage(error, "无法读取上游模型列表。"))
+    } finally {
+      setModelsLoading(false)
+    }
+  }, [assistantClient, form.apiKey, form.baseUrl, form.model])
+
   const statusBadge = statusError
     ? { label: "服务不可用", variant: "destructive" as const }
     : !status
@@ -627,11 +655,24 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
               </p>
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="assistant-model">模型</Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="assistant-model">模型</Label>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={modelsLoading || !assistantClient?.listModels}
+                  onClick={() => void loadModels()}
+                >
+                  <RefreshCcw className="size-3.5" />
+                  <span>{modelsLoading ? "读取中…" : "刷新模型"}</span>
+                </Button>
+              </div>
               <Input
                 id="assistant-model"
+                list="assistant-model-options"
                 value={form.model}
-                placeholder="gpt-4.1-mini"
+                placeholder="选择或手动输入模型"
                 autoComplete="off"
                 spellCheck={false}
                 onChange={(event) => {
@@ -641,6 +682,22 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
                   setSaveNotice(null)
                 }}
               />
+              <datalist id="assistant-model-options">
+                {modelOptions.map((model) => (
+                  <option key={model} value={model} />
+                ))}
+              </datalist>
+              {modelsError ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {modelsError}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  {modelOptions.length > 0
+                    ? `已加载 ${modelOptions.length} 个上游模型，可输入筛选或手动填写。`
+                    : "可从上游读取模型列表，也可手动输入模型名。"}
+                </p>
+              )}
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="assistant-max-turn-tokens">单轮 token 上限（可选）</Label>

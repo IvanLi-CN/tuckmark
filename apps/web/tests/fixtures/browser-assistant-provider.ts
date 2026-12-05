@@ -22,11 +22,18 @@ export async function startProvider(options: { cors: boolean; slow?: boolean }):
           ? {
               "access-control-allow-origin": "*",
               "access-control-allow-headers": "authorization, content-type",
-              "access-control-allow-methods": "POST, OPTIONS",
+              "access-control-allow-methods": "GET, POST, OPTIONS",
             }
           : {}
       )
       response.end()
+      return
+    }
+    if (request.url?.endsWith("/models")) {
+      const headers: Record<string, string> = { "content-type": "application/json" }
+      if (options.cors) headers["access-control-allow-origin"] = "*"
+      response.writeHead(200, headers)
+      response.end(JSON.stringify({ data: [{ id: "demo" }, { id: "demo-mini" }] }))
       return
     }
     request.resume()
