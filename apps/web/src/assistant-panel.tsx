@@ -875,10 +875,10 @@ function AssistantPanelBody({
                 </AlertDescription>
               </Alert>
             ) : null}
-            <div className="mt-3 flex items-end gap-2">
+            <div className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-background shadow-sm transition-shadow focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/30">
               <Textarea
                 aria-label="助手消息"
-                className="min-h-20 resize-none"
+                className="min-h-20 resize-none rounded-none border-0 bg-transparent px-3 py-2.5 shadow-none focus-visible:ring-0"
                 placeholder={
                   canType
                     ? "描述标签用途、尺寸与字段，或询问模板、库存和打印状态…"
@@ -896,26 +896,34 @@ function AssistantPanelBody({
                   }
                 }}
               />
-              {isRunning ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={stopping}
-                  onClick={() => void stop()}
-                >
-                  <Square className="size-4" />
-                  <span>{stopping ? "停止中…" : "停止"}</span>
-                </Button>
-              ) : (
-                <Button type="button" disabled={!canSend} onClick={() => void submit(composer)}>
-                  <Send className="size-4" />
-                  <span>{submitting ? "提交中…" : "发送"}</span>
-                </Button>
-              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 px-2 py-1.5">
+                <span className="px-1 text-[10px] leading-4 text-muted-foreground">
+                  Cmd/Ctrl+Enter 发送 · 不会自动保存
+                </span>
+                {isRunning ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={stopping}
+                    onClick={() => void stop()}
+                  >
+                    <Square className="size-3.5" />
+                    <span>{stopping ? "停止中…" : "停止"}</span>
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!canSend}
+                    onClick={() => void submit(composer)}
+                  >
+                    <Send className="size-3.5" />
+                    <span>{submitting ? "提交中…" : "发送"}</span>
+                  </Button>
+                )}
+              </div>
             </div>
-            <p className="mt-2 text-[11px] text-muted-foreground">
-              Cmd/Ctrl+Enter 发送 · Esc 关闭 · 生成内容不会自动保存
-            </p>
           </div>
         </>
       )}
