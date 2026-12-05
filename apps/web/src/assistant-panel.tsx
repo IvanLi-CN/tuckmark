@@ -685,8 +685,8 @@ function AssistantPanelBody({
 
   return (
     <div className="tm-assistant flex h-full min-h-0 flex-col">
-      <SheetHeader className="shrink-0 gap-3 border-b border-border/70 px-4 py-4 pr-14">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+      <SheetHeader className="shrink-0 gap-3 border-b border-border/70 px-4 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 pr-14">
           <div className="grid gap-1">
             <SheetTitle className="flex items-center gap-2 text-base">
               <Sparkles className="size-4 text-primary" />
