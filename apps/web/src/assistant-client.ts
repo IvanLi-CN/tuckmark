@@ -622,6 +622,25 @@ const DEMO_CONFIG_VIEW: AssistantConfigView = {
   source: "file",
 }
 
+const DEMO_PREVIEW_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 300" role="img" aria-label="演示标签预览">
+  <rect width="500" height="300" fill="#ffffff"/>
+  <rect x="12" y="12" width="476" height="276" fill="none" stroke="#111111" stroke-width="4"/>
+  <text x="32" y="68" font-family="sans-serif" font-size="34" font-weight="700" fill="#111111">演示标签</text>
+  <text x="32" y="118" font-family="sans-serif" font-size="20" fill="#333333">物料名称</text>
+  <text x="32" y="154" font-family="sans-serif" font-size="20" fill="#333333">库存数量</text>
+  <text x="150" y="118" font-family="sans-serif" font-size="20" fill="#111111">STM32F103</text>
+  <text x="150" y="154" font-family="sans-serif" font-size="20" fill="#111111">128</text>
+  <rect x="340" y="72" width="120" height="120" fill="#111111"/>
+  <rect x="352" y="84" width="96" height="96" fill="#ffffff"/>
+  <rect x="364" y="96" width="28" height="28" fill="#111111"/>
+  <rect x="408" y="96" width="28" height="28" fill="#111111"/>
+  <rect x="364" y="140" width="28" height="28" fill="#111111"/>
+  <rect x="408" y="140" width="16" height="16" fill="#111111"/>
+  <text x="32" y="260" font-family="sans-serif" font-size="18" fill="#555555">50 × 30 mm</text>
+</svg>`
+
+const DEMO_PREVIEW_URL = `data:image/svg+xml,${encodeURIComponent(DEMO_PREVIEW_SVG)}`
+
 type DemoConversation = {
   meta: AssistantConversationMeta
   messages: AssistantMessage[]
@@ -858,6 +877,14 @@ export class DemoAssistantClient implements AssistantClient {
       title: "保存模板候选",
       summary: "演示标签 · 50 × 30 mm · 3 个字段",
       inputDigest: "demo-digest-7f2a",
+      preview: {
+        pngUrl: DEMO_PREVIEW_URL,
+        svgUrl: DEMO_PREVIEW_URL,
+        canvasWidth: 50,
+        canvasHeight: 30,
+        fieldCount: 3,
+        elementCount: 6,
+      },
       status: "pending",
       createdAt: now,
       expiresAt: now + 10 * 60_000,
