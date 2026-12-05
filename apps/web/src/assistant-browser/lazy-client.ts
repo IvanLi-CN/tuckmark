@@ -62,6 +62,10 @@ export class LazyBrowserAssistantClient implements AssistantClient {
     return await (await this.getClient()).saveConfig(input)
   }
 
+  async clearConfig(): Promise<void> {
+    await (await this.getClient()).clearConfig()
+  }
+
   async testConfig(input?: AssistantConfigInput): Promise<AssistantConfigTestResult> {
     return await (await this.getClient()).testConfig(input)
   }

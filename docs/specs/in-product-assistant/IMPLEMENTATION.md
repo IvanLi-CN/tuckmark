@@ -36,18 +36,18 @@
 | Requirement | Status | Evidence |
 | --- | --- | --- |
 | `REQ-ASSISTANT-001` 运行面与降级 | 部分 | `browser-static`、`server-http` 均通过显式 browser client 进入面板；server runtime 已删除；本地 CORS 浏览器 E2E 已过；真实用户 provider 未跑。 |
-| `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、错误分类、`/system` 表单与浏览器 E2E 已过；E2E 断言 key 只在 IndexedDB、请求带 Bearer、页面/已加载 bundle 不含 key；尚无 key 清除按钮。 |
-| `REQ-ASSISTANT-003` 会话、流式与恢复 | 部分 | `Chat` + AI SDK 流式、IndexedDB 消息、停止、预算与 interrupted job 标记；未跑刷新/多标签 E2E。 |
+| `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、错误分类、`/system` 表单与浏览器 E2E 已过；E2E 断言 key 只在 IndexedDB、请求带 Bearer、页面/已加载 bundle 不含 key；`/system` 有清除配置按钮与单测。 |
+| `REQ-ASSISTANT-003` 会话、流式与恢复 | 部分 | `Chat` + AI SDK 流式、IndexedDB 消息、停止、预算；刷新与多标签 E2E 已过，job 按 tab/page 作用域标记 interrupted。 |
 | `REQ-ASSISTANT-004` 上下文与隐私 | 部分 | 沿用现有 context chip 与本地批量解析；浏览器 client 未新增完整草稿外发。 |
 | `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates.preview`/`templates.save` 走 parse + preview + runtime store；浏览器 E2E 已确认审批卡在确认前显示 preview、保存后出现在 `/templates`；未跑真实模型生成候选。 |
 | `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` + `sendAutomaticallyWhen`；浏览器 E2E 已覆盖模板保存、库存保存与打印审批门禁；`print.execute` 成功委派有单测；真实硬件打印未跑。 |
 | `REQ-ASSISTANT-007` 批量数据 | 通过（沿用） | 现有 `assistant-batch.test.ts` 与面板测试通过；解析仍在浏览器本地。 |
-| `REQ-ASSISTANT-008` 诊断与引用 | 部分 | 工具返回 ID/状态/链接；未跑真实模型引用 E2E。 |
+| `REQ-ASSISTANT-008` 诊断与引用 | 部分 | `templates.list` 读工具 E2E 已过并渲染引用文本；真实模型引用措辞未跑。 |
 | `REQ-ASSISTANT-009` 工具、注入与浏览器安全 | 部分 | 无 shell/文件/归档工具；key 只在 IndexedDB；未做 CSP/静态包扫描与恶意工具输出 E2E。 |
-| `REQ-ASSISTANT-010` 用量、审计与保留 | 部分 | store 测试覆盖用量合并、审计清理与 prune；`/system` 读取浏览器 store；未跑配额错误 E2E。 |
-| `REQ-ASSISTANT-011` 渲染与可访问性 | 部分 | 面板现有 Markdown/aria-live；`subscribeSnapshot` 推送流式快照；未做 reduced-motion/键盘 E2E。 |
+| `REQ-ASSISTANT-010` 用量、审计与保留 | 部分 | store 测试覆盖用量合并、审计清理与 prune；`storage-quota` 映射有单测；未跑真实配额耗尽的 UI E2E。 |
+| `REQ-ASSISTANT-011` 渲染与可访问性 | 部分 | 面板 Markdown/aria-live；键盘打开/Escape 与 reduced-motion E2E 已过；未做屏幕阅读器人工验证。 |
 | `REQ-ASSISTANT-012` 失败、恢复与幂等 | 部分 | 重复 requestId、停止、interrupted job、审批取消；未跑刷新后重试 E2E。 |
-| `REQ-ASSISTANT-013` 性能与体积 | 部分 | 助手已 lazy-load：`client-*.js` 438.63 kB / gzip 115.41 kB，初始 `workbench-app` 333.16 kB / gzip 102.03 kB；面板打开耗时未重测。 |
+| `REQ-ASSISTANT-013` 性能与体积 | 部分 | 助手已 lazy-load：`client-*.js` 439.55 kB / gzip 115.72 kB，初始 `workbench-app` 333.21 kB / gzip 102.05 kB；面板打开耗时未重测。 |
 
 ## Verification
 
@@ -55,13 +55,13 @@ Commands run in this worktree:
 
 ```sh
 cd apps/web && bunx vitest run
-# 51 files, 435 tests passed
+# 51 files, 438 tests passed
 
 cd apps/web && bunx vitest run src/assistant-browser/store.test.ts
 # 6 tests passed
 
 cd apps/web && bunx vitest run src/assistant-browser/client.test.ts
-# 2 tests passed
+# 4 tests passed; tab-scoped interruption + storage-quota mapping
 
 cd apps/web && bunx vitest run src/assistant-browser/client.stream.test.ts
 # 2 tests passed; SSE text stream + templates.save tool call paused at approval
@@ -70,7 +70,7 @@ cd apps/web && bunx vitest run src/assistant-browser/tools.test.ts
 # 1 test passed; print.execute delegates to the active runtime print path
 
 cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test -c playwright.config.assistant-browser.ts
-# 5 passed, 1 skipped; BYOK/CORS, preview, template/inventory save, print gate; real provider opt-in
+# 9 passed, 1 skipped; BYOK/CORS, preview, writes, reload/multi-tab, read tool, a11y
 
 cd apps/web && bunx tsc --noEmit -p tsconfig.json
 # passed (with generated detonger-wasm status stub in this worktree)
@@ -85,7 +85,10 @@ bun run --filter @tuckmark/assistant typecheck
 # passed
 
 cd apps/web && bunx vite build
-# passed; client-*.js lazy chunk 438.63 kB / gzip 115.41 kB
+# passed; client-*.js lazy chunk 439.55 kB / gzip 115.72 kB
+
+cd apps/web && bun run build:storybook
+# passed; assistant panel/system stories updated
 ```
 
 ## Remaining Gaps
@@ -93,14 +96,16 @@ cd apps/web && bunx vite build
 - 本地 CORS fake provider 的浏览器 E2E 已过；真实用户 BYOK provider 的 opt-in 测试默认跳过，尚未实际运行。
 - E2E 需要先构建 `browser-static` dist（`TUCKMARK_WEB_SURFACE=browser-static`），当前 worktree 还需 detonger 子模块或临时 wasm status stub。
 - 真实硬件 browser-direct 打印成功路径未跑；`print.execute` 成功委派有单测，浏览器 E2E 只验证审批门禁与无打印机失败。
+- Storybook `play` 覆盖已写在 stories 中，但仓库没有 Storybook test-runner；仅执行了 build。
 - 旧 server assistant 的 `ai.json`、JSONL 会话、审批与审计不迁移；新 harness 不读取它们，用户需重新配置 provider。
-- 刷新后 interrupted job 标记只由主 workbench client 触发；`/system` 的独立 client 不触发。该行为未做多标签 E2E。
+- CSP/静态包安全扫描与恶意工具输出 E2E 未做；屏幕阅读器人工验证未做。
 
 ## Visual Evidence
 
-- 视觉证据目标源：`ui_demo`（`browser-static` + 本地 fake tool provider）
-- `/system` 浏览器本地 AI 配置：`/Users/ivan/.codex/user-inline-assets/assistant-foundation__ea88a58a/2026/12/05/20261205T145205Z-assistant-system-evidence-d21cf66f.png`
-- 助手审批卡（确认前预览）：`/Users/ivan/.codex/user-inline-assets/assistant-foundation__ea88a58a/2026/12/05/20261205T145205Z-assistant-approval-evidence-10fddf1e.png`
+- Storybook coverage: `assistant-panel.stories.tsx`（BrowserStatic/Unavailable/ApprovalWithPreview）与 `system-assistant-card.stories.tsx`（BrowserStatic）已更新；`bun run build:storybook` 通过。
+- 视觉证据目标源：`ui_demo` + `storybook_canvas`
+- `/system` 浏览器本地 AI 配置（ui_demo）：`/Users/ivan/.codex/user-inline-assets/assistant-foundation__ea88a58a/2026/12/05/20261205T163215Z-assistant-system-final2-7a8add21.png`
+- 助手审批卡（Storybook `ApprovalWithPreview`）：`/Users/ivan/.codex/user-inline-assets/assistant-foundation__ea88a58a/2026/12/05/20261205T163215Z-assistant-approval-storybook-final2-17e19a7d.png`
 - 空白裁剪：无需裁剪；视觉比较：不适用（新增表面，无基线）。
 
 ## Rollout Facts

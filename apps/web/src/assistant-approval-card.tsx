@@ -85,16 +85,18 @@ function readApprovalPreview(
       : null
   const fields = Array.isArray(preview.fields) ? preview.fields : null
   const view: ApprovalPreviewView = {
-    pngUrl: artifactId
-      ? `${basePath}/artifacts/${encodeURIComponent(artifactId)}/png`
-      : typeof preview.pngUrl === "string"
+    pngUrl:
+      typeof preview.pngUrl === "string"
         ? preview.pngUrl
-        : null,
-    svgUrl: artifactId
-      ? `${basePath}/artifacts/${encodeURIComponent(artifactId)}/svg`
-      : typeof preview.svgUrl === "string"
+        : artifactId
+          ? `${basePath}/artifacts/${encodeURIComponent(artifactId)}/png`
+          : null,
+    svgUrl:
+      typeof preview.svgUrl === "string"
         ? preview.svgUrl
-        : null,
+        : artifactId
+          ? `${basePath}/artifacts/${encodeURIComponent(artifactId)}/svg`
+          : null,
     width: readPreviewNumber(preview.width),
     height: readPreviewNumber(preview.height),
     canvasWidth: canvas === null ? null : readPreviewNumber(canvas.width),

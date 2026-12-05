@@ -2,7 +2,11 @@ import { once } from "node:events"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 
-export type ToolMode = "templates.save" | "inventory.saveMaterial" | "print.execute"
+export type ToolMode =
+  | "templates.save"
+  | "inventory.saveMaterial"
+  | "print.execute"
+  | "templates.list"
 
 export type ToolProvider = {
   baseUrl: string
@@ -102,7 +106,17 @@ export async function startToolProvider(mode: ToolMode): Promise<ToolProvider> {
           created: Date.now(),
           model: "demo",
           choices: [
-            { index: 0, delta: { role: "assistant", content: "saved" }, finish_reason: null },
+            {
+              index: 0,
+              delta: {
+                role: "assistant",
+                content:
+                  mode === "templates.list"
+                    ? "引用：/templates?template=shipping-compact"
+                    : "saved",
+              },
+              finish_reason: null,
+            },
           ],
         }
         const finish = { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }

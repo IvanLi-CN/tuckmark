@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest"
 
 import type { ApiClient } from "../api-client.js"
 import { BrowserAssistantClient } from "./client.js"
+import type { BrowserAssistantStore } from "./contracts.js"
 import { createBrowserAssistantStore } from "./store.js"
 
 const apiClient = {
@@ -116,5 +117,85 @@ describe("browser assistant client", () => {
     expect(snapshot.approvals).toEqual([])
     await client.deleteConversation(conversation.id)
     expect(await client.listConversations()).toEqual([])
+  })
+})
+
+describe("browser assistant job interruption scope", () => {
+  it("interrupts only stale jobs from the same tab", async () => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-scope-test-${crypto.randomUUID()}`,
+    })
+    const client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      tabId: "tab-a",
+      pageId: "new-page",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    try {
+      await store.createConversation({
+        id: "conversation",
+        context: { route: "/templates", templateId: null, includeDraft: false },
+      })
+      const job = (id: string, tabId: string, pageId: string) => ({
+        id,
+        conversationId: "conversation",
+        requestId: id,
+        tabId,
+        pageId,
+        status: "running" as const,
+        startedAt: 1,
+        settledAt: null,
+        errorCode: null,
+      })
+      await store.saveJob(job("same-old", "tab-a", "old-page"))
+      await store.saveJob(job("other-tab", "tab-b", "old-page"))
+      await store.saveJob(job("same-current", "tab-a", "new-page"))
+      expect(await client.markInterruptedJobs()).toBe(1)
+      expect((await store.getJob("same-old"))?.status).toBe("interrupted")
+      expect((await store.getJob("other-tab"))?.status).toBe("running")
+      expect((await store.getJob("same-current"))?.status).toBe("running")
+    } finally {
+      client.close()
+    }
+  })
+})
+
+describe("browser assistant storage errors", () => {
+  it("maps IndexedDB quota failures to storage-quota", async () => {
+    const store = {
+      getProviderConfig: async () => null,
+      saveProviderConfig: async () => {
+        throw new DOMException("quota", "QuotaExceededError")
+      },
+    } as unknown as BrowserAssistantStore
+    const client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    await expect(
+      client.saveConfig({ baseUrl: "https://example.test/v1", model: "demo", apiKey: "key" })
+    ).rejects.toMatchObject({ code: "storage-quota" })
   })
 })

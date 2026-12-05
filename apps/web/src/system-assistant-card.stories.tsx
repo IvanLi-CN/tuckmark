@@ -13,6 +13,14 @@ const serverContext: AppContext = {
   capabilities: { browserDirectPrintPath: "available", serviceApiPrintPath: "available" },
 }
 
+const browserStaticContext: AppContext = {
+  apiBasePath: "",
+  basePath: "",
+  surface: "browser-static",
+  mode: "runtime",
+  capabilities: { browserDirectPrintPath: "available", serviceApiPrintPath: "disabled" },
+}
+
 const meta: Meta<typeof SystemAssistantCard> = {
   title: "Tuckmark/System Assistant",
   component: SystemAssistantCard,
@@ -97,5 +105,16 @@ export const ClearHistory: Story = {
   play: async () => {
     await userEvent.click(await screen.findByRole("button", { name: "清空全部历史" }))
     await expect(await screen.findByText("清空全部助手历史？")).toBeVisible()
+  },
+}
+
+export const BrowserStatic: Story = {
+  args: {
+    context: browserStaticContext,
+  },
+  render: (args) => <SystemAssistantCard {...args} client={new FixtureAssistantClient()} />,
+  play: async () => {
+    await expect(await screen.findByText("浏览器本地 AI")).toBeVisible()
+    await expect(await screen.findByLabelText("baseUrl")).toBeVisible()
   },
 }

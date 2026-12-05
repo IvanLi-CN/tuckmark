@@ -169,6 +169,21 @@ describe("SystemAssistantCard", () => {
     expect(client.configSaves).toHaveLength(0)
   })
 
+  it("clears the browser-local provider config", async () => {
+    const client = new FixtureAssistantClient()
+    await renderNode(<SystemAssistantCard context={serverContext} client={client} />)
+
+    await waitFor(() => {
+      expect(findButton("清除配置")).toBeInstanceOf(HTMLButtonElement)
+    })
+    await click(findButton("清除配置"))
+
+    await waitFor(() => {
+      expect(client.calls.some((call) => call.method === "clearConfig")).toBe(true)
+      expect(document.body.textContent).toContain("provider 配置已清除。")
+    })
+  })
+
   it("saves an optional per-turn token cap", async () => {
     const client = new FixtureAssistantClient()
     await renderNode(<SystemAssistantCard context={serverContext} client={client} />)

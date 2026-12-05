@@ -44,6 +44,8 @@ export type BrowserJob = {
   readonly id: string
   readonly conversationId: string
   readonly requestId: string
+  readonly tabId?: string
+  readonly pageId?: string
   readonly status: BrowserJobStatus
   readonly startedAt: number
   readonly settledAt: number | null

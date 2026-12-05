@@ -76,6 +76,7 @@ const ERROR_LABELS: Record<string, string> = {
   "invalid-request": "请求无效",
   "conversation-not-found": "会话不存在",
   "storage-error": "本地存储失败",
+  "storage-quota": "浏览器存储空间不足",
   "service-unavailable": "无法连接本地助手服务",
   "invalid-response": "本地服务响应无效",
   "assistant-unavailable": "内置助手不可用",

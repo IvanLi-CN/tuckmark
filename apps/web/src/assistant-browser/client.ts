@@ -65,10 +65,24 @@ export type BrowserAssistantClientOptions = {
   store?: BrowserAssistantStore
   toolRuntime: AssistantToolRuntime
   surface?: AssistantSurface
+  tabId?: string
+  pageId?: string
 }
 
 function createId(): string {
   return crypto.randomUUID()
+}
+
+function readTabId(): string {
+  try {
+    const existing = window.sessionStorage.getItem("tuckmark.assistant.tab")
+    if (existing) return existing
+    const id = crypto.randomUUID()
+    window.sessionStorage.setItem("tuckmark.assistant.tab", id)
+    return id
+  } catch {
+    return crypto.randomUUID()
+  }
 }
 
 function emptyUsageBucket(): AssistantUsageBucket {
@@ -117,6 +131,21 @@ function digest(value: unknown): string {
   } catch {
     return "unserializable"
   }
+}
+
+function throwStorageError(error: unknown): never {
+  if (
+    typeof DOMException !== "undefined" &&
+    error instanceof DOMException &&
+    (error.name === "QuotaExceededError" || error.code === 22)
+  ) {
+    throw new AssistantClientError(
+      "storage-quota",
+      "浏览器存储空间不足，请清理站点数据后重试。",
+      false
+    )
+  }
+  throw error
 }
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -271,6 +300,8 @@ export class BrowserAssistantClient implements AssistantClient {
   private readonly surface: AssistantSurface
   private readonly tools: ToolSet
   private readonly toolRuntime: AssistantToolRuntime
+  private readonly tabId: string
+  private readonly pageId: string
   private readonly runtimes = new Map<string, Promise<Runtime>>()
   private readonly subscribers = new Map<string, Set<() => void>>()
   private readonly approvalPreviews = new Map<string, AssistantApproval["preview"]>()
@@ -279,6 +310,8 @@ export class BrowserAssistantClient implements AssistantClient {
     this.store = options.store ?? createBrowserAssistantStore()
     this.surface = options.surface ?? (isServerHttpDataSurface() ? "server-http" : "browser-static")
     this.toolRuntime = options.toolRuntime
+    this.tabId = options.tabId ?? readTabId()
+    this.pageId = options.pageId ?? crypto.randomUUID()
     this.tools = createAssistantTools(options.toolRuntime)
     this.transport = createBrowserChatTransport({
       surface: this.surface,
@@ -427,7 +460,7 @@ export class BrowserAssistantClient implements AssistantClient {
             }
             this.approvalPreviews.set(approvalId, {
               ...(previewForTool(tool, part.input) ?? {}),
-              artifactId: artifact.id,
+              ...(this.surface === "server-http" ? { artifactId: artifact.id } : {}),
               width: artifact.width,
               height: artifact.height,
               pngUrl,
@@ -512,7 +545,23 @@ export class BrowserAssistantClient implements AssistantClient {
   }
 
   async markInterruptedJobs(): Promise<number> {
-    return await this.store.interruptRunningJobs(Date.now())
+    const now = Date.now()
+    let count = 0
+    for (const conversation of await this.store.listConversations()) {
+      for (const job of await this.store.listJobs(conversation.id)) {
+        if (job.status !== "running" && job.status !== "queued") continue
+        if (job.tabId === this.tabId && job.pageId !== this.pageId) {
+          await this.store.saveJob({
+            ...job,
+            status: "interrupted",
+            settledAt: now,
+            errorCode: "interrupted",
+          })
+          count += 1
+        }
+      }
+    }
+    return count
   }
 
   subscribeSnapshot(
@@ -585,8 +634,16 @@ export class BrowserAssistantClient implements AssistantClient {
       apiKey: input.apiKey?.trim() || existing?.apiKey || "",
       maxTurnTokens: input.maxTurnTokens ?? null,
     }
-    await this.store.saveProviderConfig(config)
+    try {
+      await this.store.saveProviderConfig(config)
+    } catch (error) {
+      throwStorageError(error)
+    }
     return await this.getConfig()
+  }
+
+  async clearConfig(): Promise<void> {
+    await this.store.clearProviderConfig()
   }
 
   async testConfig(input?: AssistantConfigInput): Promise<AssistantConfigTestResult> {
@@ -622,7 +679,12 @@ export class BrowserAssistantClient implements AssistantClient {
     context: AssistantConversationMeta["context"]
   }): Promise<AssistantConversationMeta> {
     const id = createId()
-    const conversation = await this.store.createConversation({ id, context: input.context })
+    let conversation: BrowserConversation
+    try {
+      conversation = await this.store.createConversation({ id, context: input.context })
+    } catch (error) {
+      throwStorageError(error)
+    }
     return {
       schema: "tuckmark.assistant-conversation.v1",
       id: conversation.id,
@@ -675,12 +737,18 @@ export class BrowserAssistantClient implements AssistantClient {
       id: input.requestId,
       conversationId,
       requestId: input.requestId,
+      tabId: this.tabId,
+      pageId: this.pageId,
       status: "running",
       startedAt: Date.now(),
       settledAt: null,
       errorCode: null,
     }
-    await this.store.saveJob(job)
+    try {
+      await this.store.saveJob(job)
+    } catch (error) {
+      throwStorageError(error)
+    }
     runtime.jobId = job.id
     try {
       await runtime.chat.sendMessage({ text: input.content })

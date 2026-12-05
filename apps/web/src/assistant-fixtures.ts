@@ -272,6 +272,19 @@ export class FixtureAssistantClient implements AssistantClient {
     return { ok: true, code: "ok", message: "连接成功。", hint: "" }
   }
 
+  async clearConfig(): Promise<void> {
+    this.#record("clearConfig")
+    this.config = createConfigView({
+      configured: false,
+      baseUrl: null,
+      model: null,
+      apiKeyConfigured: false,
+      providerHost: null,
+      source: "unconfigured",
+    })
+    this.status = createAssistantStatus({ configured: false, model: null, providerHost: null })
+  }
+
   async listConversations(): Promise<AssistantConversationMeta[]> {
     this.#record("listConversations")
     return this.conversations

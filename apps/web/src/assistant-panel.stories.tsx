@@ -55,7 +55,7 @@ const meta: Meta<typeof AssistantPanel> = {
     docs: {
       description: {
         component:
-          "Right-side assistant Sheet for server-http: conversation list, snapshot polling, context disclosure, approvals, stop/retry and the browser-static degradation.",
+          "Right-side assistant Sheet for the browser harness: conversation list, streamed snapshots, context disclosure, approvals, stop/retry, browser-static and demo states.",
       },
     },
   },
@@ -133,8 +133,9 @@ export const Approval: Story = {
   },
 }
 
-const PREVIEW_PNG =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+const PREVIEW_PNG = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="384" height="224"><rect width="384" height="224" fill="white"/><text x="24" y="128" font-size="48" fill="black">E2E Label</text></svg>'
+)}`
 
 export const ApprovalWithPreview: Story = {
   name: "Approval with preview",
@@ -253,6 +254,13 @@ export const ErrorState: Story = {
 }
 
 export const BrowserStatic: Story = {
+  render: (args) => <AssistantPanel {...args} client={new FixtureAssistantClient()} />,
+  args: {
+    context: browserStaticContext,
+  },
+}
+
+export const Unavailable: Story = {
   args: {
     context: browserStaticContext,
     client: null,

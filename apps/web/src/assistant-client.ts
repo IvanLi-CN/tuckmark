@@ -76,6 +76,7 @@ export interface AssistantClient {
   getUsage(): Promise<AssistantUsage>
   getTasks(): Promise<AssistantTaskSummary[]>
   getAudit(): Promise<AssistantAuditEntry[]>
+  clearConfig?(): Promise<void>
   /** Optional push-based snapshot update; falls back to polling when absent. */
   subscribeSnapshot?(
     conversationId: string,

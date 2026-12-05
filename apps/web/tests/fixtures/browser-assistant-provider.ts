@@ -8,7 +8,7 @@ export type Provider = {
   close: () => Promise<void>
 }
 
-export async function startProvider(options: { cors: boolean }): Promise<Provider> {
+export async function startProvider(options: { cors: boolean; slow?: boolean }): Promise<Provider> {
   const requests: Provider["requests"] = []
   const server = createServer((request, response) => {
     requests.push({
@@ -48,9 +48,17 @@ export async function startProvider(options: { cors: boolean }): Promise<Provide
       const finish = { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
       const eol = String.fromCharCode(10)
       response.write("data: " + JSON.stringify(chunk) + eol + eol)
-      response.write("data: " + JSON.stringify(finish) + eol + eol)
-      response.write("data: [DONE]" + eol + eol)
-      response.end()
+      const complete = () => {
+        response.write("data: " + JSON.stringify(finish) + eol + eol)
+        response.write("data: [DONE]" + eol + eol)
+        response.end()
+      }
+      if (options.slow) {
+        const timer = setTimeout(complete, 15_000)
+        if ("unref" in timer) timer.unref()
+      } else {
+        complete()
+      }
     })
   })
   server.listen(0, "127.0.0.1")
@@ -61,6 +69,7 @@ export async function startProvider(options: { cors: boolean }): Promise<Provide
     requests,
     close: async () => {
       server.close()
+      server.closeAllConnections?.()
       await once(server, "close")
     },
   }

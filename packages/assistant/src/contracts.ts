@@ -44,6 +44,7 @@ export const ASSISTANT_ERROR_CODES = [
   "invalid-request",
   "conversation-not-found",
   "storage-error",
+  "storage-quota",
 ] as const
 
 export type AssistantErrorCode = (typeof ASSISTANT_ERROR_CODES)[number]

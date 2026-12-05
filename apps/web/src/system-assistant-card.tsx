@@ -453,6 +453,32 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
     }
   }, [assistantClient, form])
 
+  const clearConfig = React.useCallback(async () => {
+    if (!assistantClient?.clearConfig) return
+    setClearing(true)
+    setFormError(null)
+    setSaveNotice(null)
+    setTestResult(null)
+    try {
+      await assistantClient.clearConfig()
+      setConfig(null)
+      setStatus(null)
+      setForm({ baseUrl: "", model: "", apiKey: "", maxTurnTokens: "" })
+      await loadStatus()
+      setSaveNotice("provider 配置已清除。")
+    } catch (error) {
+      setFormError(
+        isAssistantClientError(error)
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : "清除配置失败。"
+      )
+    } finally {
+      setClearing(false)
+    }
+  }, [assistantClient, loadStatus])
+
   const statusBadge = statusError
     ? { label: "服务不可用", variant: "destructive" as const }
     : !status
@@ -673,6 +699,17 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
                 <ScanSearch className="size-4" />
                 <span>{testing ? "测试中…" : "测试连接"}</span>
               </Button>
+              {assistantClient?.clearConfig ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={clearing}
+                  onClick={() => void clearConfig()}
+                >
+                  <Trash2 className="size-4" />
+                  <span>{clearing ? "清除中…" : "清除配置"}</span>
+                </Button>
+              ) : null}
             </div>
           </form>
         ) : null}

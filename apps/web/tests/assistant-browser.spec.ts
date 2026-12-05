@@ -91,6 +91,9 @@ test.describe("browser assistant approvals", () => {
       await expect(page.locator('[data-assistant-approval-preview="ready"]')).toBeVisible({
         timeout: 15_000,
       })
+      await expect(page.locator('[data-assistant-approval-preview="ready"] img')).toBeVisible({
+        timeout: 15_000,
+      })
       await page.getByRole("button", { name: "批准并保存" }).click()
       await expect(page.getByText("saved")).toBeVisible({ timeout: 15_000 })
       await page.goto("/templates")
@@ -142,11 +145,83 @@ test.describe("browser assistant real provider", () => {
       !baseUrl || !model || !apiKey,
       "Set TUCKMARK_E2E_ASSISTANT_BASE_URL/MODEL/API_KEY to run the real provider check."
     )
+    if (!baseUrl || !model || !apiKey) return
     await page.goto("/system")
-    await saveProvider(page, baseUrl!, apiKey!, model!)
+    await saveProvider(page, baseUrl, apiKey, model)
     await sendToAssistant(page, "Reply with exactly: pong")
     await expect(page.locator("[data-assistant-role='assistant']").last()).toContainText(/\S/u, {
       timeout: 30_000,
     })
+  })
+})
+
+test.describe("browser assistant reload recovery", () => {
+  test("marks an in-flight turn interrupted after reload", async ({ page }) => {
+    const provider = await startProvider({ cors: true, slow: true })
+    try {
+      await page.goto("/system")
+      await saveProvider(page, provider.baseUrl, "e2e-reload-secret")
+      await sendToAssistant(page, "ping")
+      await expect(page.getByText("生成中…")).toBeVisible({ timeout: 15_000 })
+      await page.reload()
+      await page.getByRole("button", { name: "打开助手" }).click()
+      await page.goto("/system")
+      await expect(page.getByText("失败").first()).toBeVisible({ timeout: 15_000 })
+    } finally {
+      await provider.close()
+    }
+  })
+})
+
+test.describe("browser assistant multi-tab recovery", () => {
+  test("does not interrupt another tab's running turn", async ({ page, context }) => {
+    const provider = await startProvider({ cors: true, slow: true })
+    try {
+      await page.goto("/system")
+      await saveProvider(page, provider.baseUrl, "e2e-multi-tab-secret")
+      await sendToAssistant(page, "ping")
+      await expect(page.getByText("生成中…")).toBeVisible({ timeout: 15_000 })
+      const second = await context.newPage()
+      try {
+        await second.goto("/system")
+        await expect(second.getByText("生成中").first()).toBeVisible({ timeout: 15_000 })
+      } finally {
+        await second.close()
+      }
+    } finally {
+      await page.close()
+      await provider.close()
+    }
+  })
+})
+
+test.describe("browser assistant read tools", () => {
+  test("runs templates.list without approval and renders the citation", async ({ page }) => {
+    const provider = await startToolProvider("templates.list")
+    try {
+      await page.goto("/system")
+      await saveProvider(page, provider.baseUrl, "e2e-read-secret")
+      await sendToAssistant(page, "列出模板")
+      await expect(page.getByText("引用：/templates?template=shipping-compact")).toBeVisible({
+        timeout: 15_000,
+      })
+    } finally {
+      await provider.close()
+    }
+  })
+})
+
+test.describe("browser assistant accessibility", () => {
+  test("opens with the keyboard and closes with Escape under reduced motion", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.goto("/system")
+    await expect(page.getByRole("button", { name: "打开助手" })).toBeVisible()
+    await page.evaluate(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }))
+    })
+    const panel = page.locator("#assistant-panel")
+    await expect(panel).toBeVisible({ timeout: 15_000 })
+    await page.keyboard.press("Escape")
+    await expect(panel).toBeHidden()
   })
 })
