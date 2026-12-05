@@ -1,0 +1,74 @@
+import { expect, test } from "@playwright/test"
+
+import { startProvider } from "./fixtures/browser-assistant-provider.js"
+
+async function saveProvider(
+  page: import("@playwright/test").Page,
+  baseUrl: string,
+  apiKey: string
+): Promise<void> {
+  await page.getByLabel("baseUrl").fill(baseUrl)
+  await page.getByLabel("模型").fill("demo")
+  await page.getByLabel("API Key").fill(apiKey)
+  await page.getByRole("button", { name: "保存配置" }).click()
+  await expect(page.getByText("已配置").first()).toBeVisible()
+}
+
+test.describe("browser assistant BYOK and CORS", () => {
+  test("stores the key in IndexedDB and streams from a CORS provider", async ({ page }) => {
+    const provider = await startProvider({ cors: true })
+    try {
+      await page.setViewportSize({ width: 1440, height: 1000 })
+      await page.goto("/system")
+      await saveProvider(page, provider.baseUrl, "e2e-secret")
+      const stored = await page.evaluate(async () => {
+        const database = await new Promise<IDBDatabase>((resolve, reject) => {
+          const request = indexedDB.open("tuckmark-assistant")
+          request.onsuccess = () => resolve(request.result)
+          request.onerror = () => reject(request.error)
+        })
+        const transaction = database.transaction("provider", "readonly")
+        const request = transaction.objectStore("provider").get("config")
+        return await new Promise<{ apiKey?: string } | null>((resolve, reject) => {
+          request.onsuccess = () => resolve(request.result ?? null)
+          request.onerror = () => reject(request.error)
+        })
+      })
+      expect(stored?.apiKey).toBe("e2e-secret")
+      expect(await page.content()).not.toContain("e2e-secret")
+      const bundleText = await page.evaluate(async () => {
+        const sources = Array.from(document.querySelectorAll("script[src]")).map(
+          (element) => (element as HTMLScriptElement).src
+        )
+        const texts = await Promise.all(
+          sources.map(async (source) => await (await fetch(source)).text())
+        )
+        return texts.join("")
+      })
+      expect(bundleText).not.toContain("e2e-secret")
+      await page.getByRole("button", { name: "打开助手" }).click()
+      await page.getByLabel("助手消息").fill("ping")
+      await page.getByRole("button", { name: "发送", exact: true }).click()
+      await expect(page.getByText("pong")).toBeVisible({ timeout: 15_000 })
+      expect(provider.requests.some((entry) => entry.authorization === "Bearer e2e-secret")).toBe(
+        true
+      )
+      expect(provider.requests.some((entry) => entry.origin === "http://127.0.0.1:4173")).toBe(true)
+    } finally {
+      await provider.close()
+    }
+  })
+
+  test("reports a provider that rejects browser CORS", async ({ page }) => {
+    const provider = await startProvider({ cors: false })
+    try {
+      await page.goto("/system")
+      await saveProvider(page, provider.baseUrl, "e2e-cors-secret")
+      await page.getByRole("button", { name: "测试连接" }).click()
+      await expect(page.getByText("浏览器无法直连 provider。")).toBeVisible({ timeout: 10_000 })
+      await expect(page.getByText(/CORS/u).first()).toBeVisible()
+    } finally {
+      await provider.close()
+    }
+  })
+})

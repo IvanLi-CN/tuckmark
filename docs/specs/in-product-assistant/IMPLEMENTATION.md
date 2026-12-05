@@ -34,8 +34,8 @@
 
 | Requirement | Status | Evidence |
 | --- | --- | --- |
-| `REQ-ASSISTANT-001` 运行面与降级 | 部分 | `browser-static`、`server-http` 均通过显式 browser client 进入面板；server runtime 已删除；未跑真实 provider/CORS 浏览器 E2E。 |
-| `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、key 回读为空、错误分类与 `/system` 表单；尚无 key 清除按钮与静态包 key 扫描测试。 |
+| `REQ-ASSISTANT-001` 运行面与降级 | 部分 | `browser-static`、`server-http` 均通过显式 browser client 进入面板；server runtime 已删除；本地 CORS 浏览器 E2E 已过；真实用户 provider 未跑。 |
+| `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、错误分类、`/system` 表单与浏览器 E2E 已过；E2E 断言 key 只在 IndexedDB、请求带 Bearer、页面/已加载 bundle 不含 key；尚无 key 清除按钮。 |
 | `REQ-ASSISTANT-003` 会话、流式与恢复 | 部分 | `Chat` + AI SDK 流式、IndexedDB 消息、停止、预算与 interrupted job 标记；未跑刷新/多标签 E2E。 |
 | `REQ-ASSISTANT-004` 上下文与隐私 | 部分 | 沿用现有 context chip 与本地批量解析；浏览器 client 未新增完整草稿外发。 |
 | `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates.preview`/`templates.save` 走 parse + preview + runtime store；未跑真实模型生成候选 E2E。 |
@@ -65,6 +65,9 @@ cd apps/web && bunx vitest run src/assistant-browser/client.test.ts
 cd apps/web && bunx vitest run src/assistant-browser/client.stream.test.ts
 # 2 tests passed; SSE text stream + templates.save tool call paused at approval
 
+cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test -c playwright.config.assistant-browser.ts
+# 2 passed; browser-static + CORS provider + IndexedDB key + stream; no-CORS classified
+
 cd apps/web && bunx tsc --noEmit -p tsconfig.json
 # passed (with generated detonger-wasm status stub in this worktree)
 
@@ -83,7 +86,8 @@ cd apps/web && bunx vite build
 
 ## Remaining Gaps
 
-- 未跑真实 provider（用户 BYOK）与浏览器 CORS 的 E2E；仅用本地 fake SSE provider 验证。
+- 本地 CORS fake provider 的浏览器 E2E 已过；尚未用真实用户 BYOK provider 跑一次。
+- E2E 需要先构建 `browser-static` dist（`TUCKMARK_WEB_SURFACE=browser-static`），当前 worktree 还需 detonger 子模块或临时 wasm status stub。
 - 审批已验证“工具调用 → 审批 snapshot”；未跑“确认 → 工具执行 → 写 runtime store”的完整 E2E；库存/打印写工具同样未逐项跑。
 - `AssistantClient` 仍保留未使用的 `HttpAssistantClient` 与 `/api/assistant` 路径测试；应从 `apps/web` 删除。
 - AI SDK/provider/tools 尚未独立 lazy-load；需要记录 assistant chunk gzip 与初始 bundle 影响。
