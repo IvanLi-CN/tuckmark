@@ -54,7 +54,7 @@ Commands run in this worktree:
 
 ```sh
 cd apps/web && bunx vitest run
-# 51 files, 448 tests passed
+# 51 files, 449 tests passed
 
 cd apps/web && bunx vitest run src/assistant-browser/store.test.ts
 # 6 tests passed
