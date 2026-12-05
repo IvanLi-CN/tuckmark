@@ -16,7 +16,7 @@
   - `provider.ts`：OpenAI-compatible BYOK provider、连接测试与认证/CORS/超时/模型错误分类。
   - `transport.ts`：AI SDK `streamText` + `stepCountIs`/工具调用/墙钟/token 预算 + `toolApproval`；`toUIMessageStream()` 输出。
   - `tools.ts`：模板列表/详情/预览/保存、库存列表/详情/保存/调整、打印机列表/探测、运行时状态、artifact 详情与打印执行；写工具只通过现有 runtime store，不注册 shell/文件/归档工具。
-  - `client.ts`：`Chat` + 浏览器 transport + IndexedDB 持久化；会话、流式快照、审批、停止、用量、任务与审计；刷新后由主 workbench client 把残留 running job 标记为 interrupted。
+  - `client.ts`：`Chat` + 浏览器 transport + IndexedDB 持久化；`sendAutomaticallyWhen` 让审批响应自动回到模型并执行工具；会话、流式快照、审批、停止、用量、任务与审计；刷新后由主 workbench client 把残留 running job 标记为 interrupted。
   - `template-draft.ts`：把候选包转换为 runtime store 接受的 canvas draft。
 - `apps/web/src/assistant-panel.tsx`
   - 面板改为消费可订阅的 `AssistantSnapshot`；有 `subscribeSnapshot` 时不再依赖 700ms 轮询。
@@ -38,8 +38,8 @@
 | `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、错误分类、`/system` 表单与浏览器 E2E 已过；E2E 断言 key 只在 IndexedDB、请求带 Bearer、页面/已加载 bundle 不含 key；尚无 key 清除按钮。 |
 | `REQ-ASSISTANT-003` 会话、流式与恢复 | 部分 | `Chat` + AI SDK 流式、IndexedDB 消息、停止、预算与 interrupted job 标记；未跑刷新/多标签 E2E。 |
 | `REQ-ASSISTANT-004` 上下文与隐私 | 部分 | 沿用现有 context chip 与本地批量解析；浏览器 client 未新增完整草稿外发。 |
-| `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates.preview`/`templates.save` 走 parse + preview + runtime store；未跑真实模型生成候选 E2E。 |
-| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` 配置、审批映射、确认/取消与 store 更新；`client.stream.test.ts` 已验证 tool call 停在 approval snapshot；未跑确认后写 store 与逐工具 E2E。 |
+| `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates.preview`/`templates.save` 走 parse + preview + runtime store；浏览器 E2E 已确认保存后出现在 `/templates`；确认前审批卡的预览 artifact 仍未接入。 |
+| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` + `sendAutomaticallyWhen`；浏览器 E2E 已覆盖模板保存、库存保存与打印审批门禁；`print.execute` 成功委派有单测；真实硬件打印未跑。 |
 | `REQ-ASSISTANT-007` 批量数据 | 通过（沿用） | 现有 `assistant-batch.test.ts` 与面板测试通过；解析仍在浏览器本地。 |
 | `REQ-ASSISTANT-008` 诊断与引用 | 部分 | 工具返回 ID/状态/链接；未跑真实模型引用 E2E。 |
 | `REQ-ASSISTANT-009` 工具、注入与浏览器安全 | 部分 | 无 shell/文件/归档工具；key 只在 IndexedDB；未做 CSP/静态包扫描与恶意工具输出 E2E。 |
@@ -54,7 +54,7 @@ Commands run in this worktree:
 
 ```sh
 cd apps/web && bunx vitest run
-# 51 files, 449 tests passed
+# 52 files, 450 tests passed
 
 cd apps/web && bunx vitest run src/assistant-browser/store.test.ts
 # 6 tests passed
@@ -65,8 +65,11 @@ cd apps/web && bunx vitest run src/assistant-browser/client.test.ts
 cd apps/web && bunx vitest run src/assistant-browser/client.stream.test.ts
 # 2 tests passed; SSE text stream + templates.save tool call paused at approval
 
+cd apps/web && bunx vitest run src/assistant-browser/tools.test.ts
+# 1 test passed; print.execute delegates to the active runtime print path
+
 cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test -c playwright.config.assistant-browser.ts
-# 2 passed; browser-static + CORS provider + IndexedDB key + stream; no-CORS classified
+# 5 passed; BYOK/CORS, template save, inventory save, print approval gate
 
 cd apps/web && bunx tsc --noEmit -p tsconfig.json
 # passed (with generated detonger-wasm status stub in this worktree)
@@ -88,7 +91,8 @@ cd apps/web && bunx vite build
 
 - 本地 CORS fake provider 的浏览器 E2E 已过；尚未用真实用户 BYOK provider 跑一次。
 - E2E 需要先构建 `browser-static` dist（`TUCKMARK_WEB_SURFACE=browser-static`），当前 worktree 还需 detonger 子模块或临时 wasm status stub。
-- 审批已验证“工具调用 → 审批 snapshot”；未跑“确认 → 工具执行 → 写 runtime store”的完整 E2E；库存/打印写工具同样未逐项跑。
+- 真实硬件 browser-direct 打印成功路径未跑；`print.execute` 成功委派有单测，浏览器 E2E 只验证审批门禁与无打印机失败。
+- 模板审批卡在确认前仍未展示 preview artifact；预览在工具执行时才生成。
 - `AssistantClient` 仍保留未使用的 `HttpAssistantClient` 与 `/api/assistant` 路径测试；应从 `apps/web` 删除。
 - AI SDK/provider/tools 尚未独立 lazy-load；需要记录 assistant chunk gzip 与初始 bundle 影响。
 - 未产出 `ui-visual-evidence` 截图；面板、`/system` 与审批卡的视觉验证未完成。

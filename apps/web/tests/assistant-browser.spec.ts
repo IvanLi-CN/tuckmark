@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test"
 
 import { startProvider } from "./fixtures/browser-assistant-provider.js"
+import { startToolProvider } from "./fixtures/browser-assistant-tool-provider.js"
 
 async function saveProvider(
   page: import("@playwright/test").Page,
@@ -67,6 +68,61 @@ test.describe("browser assistant BYOK and CORS", () => {
       await page.getByRole("button", { name: "测试连接" }).click()
       await expect(page.getByText("浏览器无法直连 provider。")).toBeVisible({ timeout: 10_000 })
       await expect(page.getByText(/CORS/u).first()).toBeVisible()
+    } finally {
+      await provider.close()
+    }
+  })
+})
+
+async function sendToAssistant(page: import("@playwright/test").Page, text: string): Promise<void> {
+  await page.getByRole("button", { name: "打开助手" }).click()
+  await page.getByLabel("助手消息").fill(text)
+  await page.getByRole("button", { name: "发送", exact: true }).click()
+}
+
+test.describe("browser assistant approvals", () => {
+  test("approves templates.save and writes the browser-local template", async ({ page }) => {
+    const provider = await startToolProvider("templates.save")
+    try {
+      await page.goto("/system")
+      await saveProvider(page, provider.baseUrl, "e2e-template-secret")
+      await sendToAssistant(page, "创建一个 E2E 标签")
+      await page.getByRole("button", { name: "批准并保存" }).click()
+      await expect(page.getByText("saved")).toBeVisible({ timeout: 15_000 })
+      await page.goto("/templates")
+      await expect(page.getByText("E2E Label").first()).toBeVisible({ timeout: 15_000 })
+    } finally {
+      await provider.close()
+    }
+  })
+
+  test("approves inventory.saveMaterial and writes the browser-local inventory", async ({
+    page,
+  }) => {
+    const provider = await startToolProvider("inventory.saveMaterial")
+    try {
+      await page.goto("/system")
+      await saveProvider(page, provider.baseUrl, "e2e-inventory-secret")
+      await sendToAssistant(page, "创建 E2E 物料")
+      await page.getByRole("button", { name: "批准并保存" }).click()
+      await expect(page.getByText("saved")).toBeVisible({ timeout: 15_000 })
+      await page.goto("/inventory")
+      await expect(page.getByText("E2E Material").first()).toBeVisible({ timeout: 15_000 })
+    } finally {
+      await provider.close()
+    }
+  })
+})
+
+test.describe("browser assistant print approval", () => {
+  test("pauses print.execute until approval and reports the missing printer", async ({ page }) => {
+    const provider = await startToolProvider("print.execute")
+    try {
+      await page.goto("/system")
+      await saveProvider(page, provider.baseUrl, "e2e-print-secret")
+      await sendToAssistant(page, "打印 E2E artifact")
+      await page.getByRole("button", { name: "批准并保存" }).click()
+      await expect(page.getByText("print.execute 失败")).toBeVisible({ timeout: 15_000 })
     } finally {
       await provider.close()
     }

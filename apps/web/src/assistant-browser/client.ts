@@ -16,7 +16,13 @@ import type {
   AssistantUsage,
   AssistantUsageBucket,
 } from "@tuckmark/assistant"
-import { getToolName, isToolUIPart, type ToolSet, type UIMessage } from "ai"
+import {
+  getToolName,
+  isToolUIPart,
+  lastAssistantMessageIsCompleteWithApprovalResponses,
+  type ToolSet,
+  type UIMessage,
+} from "ai"
 
 import type {
   AssistantApprovalDecision,
@@ -323,6 +329,7 @@ export class BrowserAssistantClient implements AssistantClient {
         id: conversationId,
         messages: history,
         transport: this.transport,
+        sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
         onFinish: ({ messages, isAbort, isError }) => {
           void this.persistFinished(conversationId, messages, isAbort, isError)
         },
