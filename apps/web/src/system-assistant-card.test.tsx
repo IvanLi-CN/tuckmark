@@ -194,12 +194,13 @@ describe("SystemAssistantCard", () => {
     await click(findButton("刷新模型"))
 
     await waitFor(() => {
-      expect(document.querySelectorAll("#assistant-model-options option")).toHaveLength(2)
       expect(client.calls.some((call) => call.method === "listModels")).toBe(true)
+      expect(document.body.textContent).toContain("已加载 2 个上游模型")
     })
     const input = document.querySelector("#assistant-model") as HTMLInputElement
-    expect(input.readOnly).toBe(false)
-    expect(input.list?.id).toBe("assistant-model-options")
+    expect(input.getAttribute("role")).toBe("combobox")
+    expect(input.getAttribute("aria-autocomplete")).toBe("list")
+
     await typeInto(input, "custom-model")
     expect(input.value).toBe("custom-model")
   })

@@ -32,6 +32,7 @@ import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
 import { Badge } from "./components/ui/badge.js"
 import { Button } from "./components/ui/button.js"
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card.js"
+import { Combobox } from "./components/ui/combobox.js"
 import { ConfirmDialog } from "./components/ui/dialog.js"
 import { Input } from "./components/ui/input.js"
 import { Label } from "./components/ui/label.js"
@@ -668,25 +669,25 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
                   <span>{modelsLoading ? "读取中…" : "刷新模型"}</span>
                 </Button>
               </div>
-              <Input
+              <Combobox
                 id="assistant-model"
-                list="assistant-model-options"
                 value={form.model}
+                options={modelOptions.map((model) => ({ label: model, value: model }))}
                 placeholder="选择或手动输入模型"
                 autoComplete="off"
                 spellCheck={false}
-                onChange={(event) => {
-                  const value = event.currentTarget.value
+                emptyText="没有匹配的上游模型"
+                expandLabel="展开模型选项"
+                collapseLabel="收起模型选项"
+                onValueChange={(value) => {
                   setForm((current) => ({ ...current, model: value }))
                   setFormError(null)
                   setSaveNotice(null)
                 }}
+                onValueCommit={(value) => {
+                  setForm((current) => ({ ...current, model: value }))
+                }}
               />
-              <datalist id="assistant-model-options">
-                {modelOptions.map((model) => (
-                  <option key={model} value={model} />
-                ))}
-              </datalist>
               {modelsError ? (
                 <p role="alert" className="text-xs text-destructive">
                   {modelsError}

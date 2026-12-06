@@ -10,7 +10,7 @@ async function saveProvider(
   model = "demo"
 ): Promise<void> {
   await page.getByLabel("baseUrl").fill(baseUrl)
-  await page.getByLabel("模型").fill(model)
+  await page.getByLabel("模型", { exact: true }).fill(model)
   await page.getByLabel("API Key").fill(apiKey)
   await page.getByRole("button", { name: "保存配置" }).click()
   await expect(page.getByText("已配置").first()).toBeVisible()
@@ -24,7 +24,9 @@ test.describe("browser assistant BYOK and CORS", () => {
       await page.goto("/system")
       await saveProvider(page, provider.baseUrl, "e2e-secret")
       await page.getByRole("button", { name: "刷新模型" }).click()
-      await expect(page.locator("#assistant-model-options option")).toHaveCount(2)
+      await expect(page.getByText("已加载 2 个上游模型")).toBeVisible()
+      await page.getByLabel("展开模型选项").click()
+      await expect(page.getByRole("option", { name: "demo-mini" })).toBeVisible()
       const stored = await page.evaluate(async () => {
         const database = await new Promise<IDBDatabase>((resolve, reject) => {
           const request = indexedDB.open("tuckmark-assistant")
