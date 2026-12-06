@@ -1,5 +1,6 @@
 import type { DirectCanvasDefinition, TemplateDefinition } from "../../../packages/core/src/web.js"
 import { buildSvg, presetTemplateData, wrapText } from "../../../packages/core/src/web.js"
+import { isRuntimeIndexedDbAvailable, resolveRuntimeIndexedDbName } from "./demo/runtime-storage.js"
 import type { ArtifactData, PreviewArtifact, RenderOptions, Template } from "./types.js"
 
 export type StoredArtifact = {
@@ -8,6 +9,7 @@ export type StoredArtifact = {
 }
 
 const DB_NAME = "tuckmark-browser-runtime"
+const DEMO_DB_NAME = "tuckmark-demo-browser-runtime"
 const DB_VERSION = 1
 const STORE_NAME = "artifacts"
 const CONTINUOUS_ROW_DENSITY_THRESHOLD = 320
@@ -270,10 +272,12 @@ class MemoryArtifactStore {
 class IndexedDbArtifactStore {
   private dbPromise: Promise<IDBDatabase> | null = null
 
+  constructor(private readonly dbName: string = DB_NAME) {}
+
   private open(): Promise<IDBDatabase> {
     if (!this.dbPromise) {
       this.dbPromise = new Promise((resolve, reject) => {
-        const request = indexedDB.open(DB_NAME, DB_VERSION)
+        const request = indexedDB.open(this.dbName, DB_VERSION)
         request.onupgradeneeded = () => {
           request.result.createObjectStore(STORE_NAME, { keyPath: "artifact.id" })
         }
@@ -322,11 +326,11 @@ let artifactStorePromise:
 async function resolveArtifactStore() {
   if (!artifactStorePromise) {
     artifactStorePromise = (async () => {
-      if (typeof indexedDB === "undefined") {
+      if (!isRuntimeIndexedDbAvailable()) {
         return new MemoryArtifactStore()
       }
       try {
-        const store = new IndexedDbArtifactStore()
+        const store = new IndexedDbArtifactStore(resolveRuntimeIndexedDbName(DB_NAME, DEMO_DB_NAME))
         await store.write({
           artifact: {
             id: "__ping__",

@@ -379,6 +379,8 @@ beforeEach(() => {
 
 describe("demo data directory isolation", () => {
   it("retains demo directory isolation after SPA navigation removes the query parameter", async () => {
+    // The installed runtime mode is the only source of truth: SPA navigation
+    // no longer re-parses `?demo` from the URL.
     setDataDirectoryRuntimeMode("demo")
     handleStoreMocks.loadStoredDataDirectoryHandle.mockResolvedValue(
       createDirectoryHandle("Real directory", {})
@@ -391,6 +393,7 @@ describe("demo data directory isolation", () => {
   })
 
   it("never opens the native directory picker in demo mode", async () => {
+    setDataDirectoryRuntimeMode("demo")
     window.history.replaceState({}, "", "/system?demo=true")
     const nativePicker = vi.fn(async () => {
       throw new Error("The real directory picker must not run in demo mode.")
@@ -412,6 +415,7 @@ describe("demo data directory isolation", () => {
   })
 
   it("keeps attachment and status entirely in memory in demo mode", async () => {
+    setDataDirectoryRuntimeMode("demo")
     window.history.replaceState({}, "", "/system?demo=true")
     const snapshot = createSnapshot({
       templateIds: ["demo-template"],

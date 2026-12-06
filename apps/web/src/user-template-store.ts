@@ -22,6 +22,7 @@ import {
   readRuntimeSnapshotFromDirectoryHandle,
   writeRuntimeSnapshotToDirectoryHandle,
 } from "./data-directory-service.js"
+import { isRuntimeIndexedDbAvailable } from "./demo/runtime-storage.js"
 import { HttpRuntimeStore, isServerHttpDataSurface } from "./devd-data-client.js"
 import { normalizeCanvasDraftDocumentUnits } from "./lib/canvas-units.js"
 import {
@@ -1574,20 +1575,20 @@ async function resolveConfiguredDirectoryStore(): Promise<RuntimeStore | null> {
 
 async function resolveStore() {
   if (isDemoRuntimeMode()) {
-    if (!demoStorePromise) {
-      demoStorePromise = (async () => {
-        if (!isIndexedDbAvailable()) {
-          return new MemoryUserTemplateStore()
-        }
-        try {
-          const store = new IndexedDbUserTemplateStore(DEMO_DB_NAME)
-          await store.listTemplates()
-          return store
-        } catch {
-          return new MemoryUserTemplateStore()
-        }
-      })()
-    }
+    // Demo keeps its own database: cross-tab draft handling behaves like the
+    // product, while runtime templates and drafts stay unreachable.
+    demoStorePromise ??= (async () => {
+      if (!isRuntimeIndexedDbAvailable()) {
+        return new MemoryUserTemplateStore()
+      }
+      try {
+        const store = new IndexedDbUserTemplateStore(DEMO_DB_NAME)
+        await store.listTemplates()
+        return store
+      } catch {
+        return new MemoryUserTemplateStore()
+      }
+    })()
     return await demoStorePromise
   }
   if (!storePromise) {

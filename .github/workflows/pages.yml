@@ -65,10 +65,15 @@ jobs:
           if [ -n "$tag_name" ]; then
             echo "TUCKMARK_APP_VERSION=${tag_name#v}" >> "$GITHUB_ENV"
           fi
-      - name: Build web demo
+      - name: Build web app (root)
         env:
           TUCKMARK_WEB_SURFACE: browser-static
         run: bun run build:web:pages
+      - name: Build web demo (/demo/)
+        env:
+          TUCKMARK_WEB_SURFACE: browser-static
+          TUCKMARK_WEB_DEMO: "1"
+        run: bun run build:web:demo
       - uses: actions/upload-pages-artifact@v3
         with:
           path: apps/web/dist

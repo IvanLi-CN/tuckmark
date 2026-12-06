@@ -21,7 +21,8 @@
     "test:e2e:storybook": "playwright test -c playwright.config.storybook.ts",
     "test:e2e:sync": "playwright test -c playwright.config.sync.ts",
     "pretypecheck": "bun run wasm:build:dev",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build:demo": "bun run typecheck && TUCKMARK_WEB_SURFACE=browser-static TUCKMARK_WEB_DEMO=1 TUCKMARK_WEB_BASE_PATH=/demo vite build"
   },
   "dependencies": {
     "@sqlite.org/sqlite-wasm": "^3.53.0-build1",

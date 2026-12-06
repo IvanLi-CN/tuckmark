@@ -380,4 +380,11 @@ export type AppContext = {
   mode: AppMode
   surface: AppSurface
   capabilities: AppCapabilities
+  /** Present only when the demo bootstrap gate accepted a demo request. */
+  demo?: {
+    sceneId: import("./demo/demo-types.js").DemoSceneId
+    /** `true` when `demo=<scene-id>` named the scene; `?demo=true` does not. */
+    explicitScene: boolean
+    share: import("./demo/demo-types.js").DemoShareState
+  } | null
 }

@@ -17,7 +17,7 @@ export default defineConfig({
   webServer: externalBaseURL
     ? undefined
     : {
-        command: `TUCKMARK_BUILD_REF=e499426 bun run build:pages && bun ../../scripts/serve-pages-preview.ts --root dist --base / --port ${previewPort}`,
+        command: `TUCKMARK_BUILD_REF=e499426 bun run build:pages && TUCKMARK_BUILD_REF=e499426 bun run build:demo && bun ../../scripts/serve-pages-preview.ts --root dist --base / --port ${previewPort}`,
         url: `${previewBaseURL}/`,
         timeout: 120_000,
         reuseExistingServer: false,

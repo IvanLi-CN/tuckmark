@@ -1,6 +1,7 @@
 import { useNavigate, useRouterState } from "@tanstack/react-router"
 import React from "react"
 
+import { withDemoSearch } from "./demo/demo-url-state.js"
 import { preloadWorkbenchRoute } from "./workbench-route-registry.js"
 
 type WorkbenchNavigateOptions = {
@@ -72,9 +73,17 @@ function primeWorkbenchBrowserLocation(
 
 export function useWorkbenchNavigate() {
   const navigate = useNavigate()
+  const href = useWorkbenchHref()
 
   return React.useCallback(
-    async (to: string, options?: WorkbenchNavigateOptions) => {
+    async (rawTarget: string, options?: WorkbenchNavigateOptions) => {
+      // Demo state is URL-first: every in-app navigation carries the scene and
+      // the share parameters, so a copied URL reproduces the same surface.
+      const to = withDemoSearch(
+        rawTarget,
+        new URL(href, "https://tuckmark.local").search,
+        typeof window === "undefined" ? undefined : window.location.origin
+      )
       void preloadWorkbenchRoute(to).catch(() => undefined)
       const primedLocation = primeWorkbenchBrowserLocation(to, options)
       try {
@@ -94,19 +103,19 @@ export function useWorkbenchNavigate() {
         throw error
       }
     },
-    [navigate]
+    [href, navigate]
   )
-}
-
-export function useWorkbenchPathname() {
-  return useRouterState({
-    select: (state) => state.location.pathname,
-  })
 }
 
 export function useWorkbenchHref() {
   return useRouterState({
     select: (state) => state.location.href,
+  })
+}
+
+export function useWorkbenchPathname() {
+  return useRouterState({
+    select: (state) => state.location.pathname,
   })
 }
 

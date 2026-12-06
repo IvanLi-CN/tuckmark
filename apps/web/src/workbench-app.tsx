@@ -105,6 +105,9 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "./components/ui/sh
 import { Textarea } from "./components/ui/textarea.js"
 import { DataDirectoryNudgeToast } from "./data-directory-nudge-toast.js"
 import { DataReplacementOverlay } from "./data-replacement-overlay.js"
+import { syncDemoSceneToPath } from "./demo/demo-bootstrap.js"
+import { DemoInspector } from "./demo/demo-inspector.js"
+import { DEMO_SCENE_ROUTES } from "./demo/demo-runtime.js"
 import { buildInputFromTemplate, defaultDraftRenderOptions } from "./demo-data.js"
 import { DraftProcessingLayout } from "./draft-processing-layout.js"
 import { DRAFT_PROCESSING_ROUTE_PATH, isDraftProcessingPath } from "./draft-processing-route.js"
@@ -1876,7 +1879,45 @@ function WorkbenchLayout({
 
   const surfaceLabel =
     controller.context.surface === "server-http" ? "Server HTTP" : "Browser static"
-  const modeLabel = controller.context.mode === "demo" ? "Demo mode" : "Runtime mode"
+  const demoPersona = controller.context.demo?.share.persona ?? null
+  const demoShare = controller.context.demo?.share ?? null
+  const modeLabel =
+    controller.context.mode === "demo"
+      ? `Demo mode${demoPersona ? ` · ${demoPersona}` : ""}`
+      : "Runtime mode"
+  // Every active simulated condition is listed: a single-slot banner hid the
+  // persona behind the data mode and made the Inspector look inert.
+  const demoStateNotices: Array<{ tone: "info" | "error"; title: string; detail: string }> = []
+  if (controller.context.mode === "demo" && demoShare) {
+    if (demoShare.network === "offline") {
+      demoStateNotices.push({
+        tone: "error",
+        title: "演示断网",
+        detail: "模拟请求已被拒绝，未发出真实网络请求；数据保持上一次成功结果。",
+      })
+    }
+    if (demoShare.network === "failing") {
+      demoStateNotices.push({
+        tone: "error",
+        title: "演示接口失败",
+        detail: "这是模拟的失败响应，真实后端未被调用。",
+      })
+    }
+    if (demoShare.data === "empty") {
+      demoStateNotices.push({
+        tone: "info",
+        title: "演示空数据",
+        detail: "当前场景不提供种子数据，列表应为空。",
+      })
+    }
+    if (demoShare.persona === "reviewer") {
+      demoStateNotices.push({
+        tone: "info",
+        title: "演示角色 Reviewer",
+        detail: "只读角色：可以浏览全部场景，打印、保存与导入会被告知为写操作而拒绝。",
+      })
+    }
+  }
   const normalizedPathname = normalizeWorkbenchRoutePath(pathname)
   const assistantRouteContext = React.useMemo<AssistantRouteContext>(() => {
     const templateId = searchParams.get("templateId")
@@ -2017,6 +2058,20 @@ function WorkbenchLayout({
         </div>
       </header>
 
+      {demoStateNotices.map((notice) => (
+        <div
+          key={notice.title}
+          className={cn("tm-demo-notice", `tm-demo-notice--${notice.tone}`)}
+          role="status"
+        >
+          <Info className="size-4" />
+          <div>
+            <strong>{notice.title}</strong>
+            <span>{notice.detail}</span>
+          </div>
+        </div>
+      ))}
+
       <main className={cn("tm-main", isCanvasRoute && "tm-main--canvas")}>
         {forcePendingContent ? <RouteLoadingPanel /> : <Outlet />}
       </main>
@@ -2086,6 +2141,13 @@ function WorkbenchLayout({
         open={drawerOpen}
         onOpenChange={handleDrawerOpenChange}
       />
+
+      {controller.context.mode === "demo" ? (
+        <DemoInspector
+          basePath={controller.context.basePath}
+          onNavigateScene={(scene) => void navigate(DEMO_SCENE_ROUTES[scene])}
+        />
+      ) : null}
     </div>
   )
 }
@@ -4703,6 +4765,13 @@ function WorkbenchRootRouteComponent() {
   } = useWorkbenchRenderContext()
   const pathname = useWorkbenchPathname()
   const isDraftProcessing = isDraftProcessingPath(pathname)
+
+  React.useEffect(() => {
+    if (controller.context.mode !== "demo") {
+      return
+    }
+    syncDemoSceneToPath(pathname)
+  }, [controller.context.mode, pathname])
 
   return (
     <>

@@ -8,14 +8,18 @@ export type DetongerWasmStatus = {
 const FALLBACK_UNAVAILABLE_MESSAGE =
   "浏览器直连打印依赖 detonger-wasm 当前不可用。恢复依赖后重新启动 dev/build。"
 
+/**
+ * The browser-direct path keeps its formal state in every mode: a demo surface
+ * reports the same `available` / `disabled` / `unavailable` truth as runtime so
+ * the owner-facing badge never lies about the build. Demo safety comes from the
+ * action layer, which intercepts device connection and prints as simulated
+ * operations instead of weakening the capability vocabulary.
+ */
 export function resolveConfiguredBrowserDirectPathState(
-  mode: AppMode,
+  _mode: AppMode,
   browserDirectEnabled: boolean,
   detongerWasmStatus: DetongerWasmStatus
 ): PrintPathState {
-  if (mode === "demo") {
-    return "mocked"
-  }
   if (!browserDirectEnabled) {
     return "disabled"
   }
@@ -24,12 +28,9 @@ export function resolveConfiguredBrowserDirectPathState(
 
 export function resolveEffectiveBrowserDirectPathState(
   state: PrintPathState,
-  mode: AppMode,
+  _mode: AppMode,
   browserPrintSupported: boolean
 ): PrintPathState {
-  if (mode === "demo") {
-    return "mocked"
-  }
   if (state !== "available") {
     return state
   }
@@ -49,7 +50,7 @@ export function getBrowserDirectPathStateMessage(
     case "disabled":
       return "浏览器直连打印链路已被产品开关关闭。"
     case "mocked":
-      return "Demo mode 不触发真实硬件连接。"
+      return "当前请求由演示模拟返回，不会触发真实硬件连接。"
     case "unsupported":
       return "当前浏览器不支持 Web Bluetooth，无法使用浏览器直连打印。"
     case "unavailable":

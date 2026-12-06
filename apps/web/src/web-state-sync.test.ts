@@ -79,7 +79,7 @@ describe("web-state-sync", () => {
     setRuntimeDataMode(null)
   })
 
-  it("keeps runtime sync and activity records unchanged in demo mode", () => {
+  it("keeps demo sync and activity out of the runtime storage keys", () => {
     window.localStorage.setItem("tuckmark.sync-state.v1", '{"runtime":true}')
     window.localStorage.setItem("tuckmark.recent-activity.v1", '{"runtime":true}')
     setRuntimeDataMode("demo")
@@ -98,8 +98,11 @@ describe("web-state-sync", () => {
     applySyncStateToBrowser(printState, ["shipping-wide"])
 
     expect(templateState.templateUsageRecords).toHaveLength(1)
+    expect(printState.recentPrintRecords).toHaveLength(1)
+    expect(printState.templateUsageRecords).toHaveLength(1)
     expect(window.localStorage.getItem("tuckmark.sync-state.v1")).toBe('{"runtime":true}')
     expect(window.localStorage.getItem("tuckmark.recent-activity.v1")).toBe('{"runtime":true}')
+    // Demo keeps its own namespace and never rewrites runtime records.
     expect(readJson("tuckmark.demo.sync-state.v1")).toMatchObject({
       templateUsageRecords: [expect.anything()],
       recentPrintRecords: [expect.anything()],

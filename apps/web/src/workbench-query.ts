@@ -12,7 +12,7 @@ import { listArchivedUserTemplates, listUserTemplates } from "./user-template-st
 const WORKBENCH_QUERY_GC_TIME_MS = 30 * 60 * 1000
 const WORKBENCH_QUERY_STALE_TIME_MS = 15 * 1000
 
-type WorkbenchCacheScope = Pick<AppContext, "mode" | "surface">
+type WorkbenchCacheScope = Pick<AppContext, "mode" | "surface" | "demo">
 
 export function createWorkbenchQueryClient(): QueryClient {
   return new QueryClient({
@@ -27,8 +27,26 @@ export function createWorkbenchQueryClient(): QueryClient {
   })
 }
 
+/**
+ * Demo share state is part of the cache identity: switching network or data in
+ * the Inspector must refetch instead of serving the previous scenario's cache.
+ */
+function getDemoCacheSignature(context: WorkbenchCacheScope): string {
+  const demo = context.demo
+  if (!demo) {
+    return ""
+  }
+  return `${demo.sceneId}:${demo.share.persona}:${demo.share.network}:${demo.share.data}`
+}
+
 function getWorkbenchScopeKey(context: WorkbenchCacheScope, runtimeDataGeneration = 0) {
-  return ["workbench", context.surface, context.mode, runtimeDataGeneration] as const
+  return [
+    "workbench",
+    context.surface,
+    context.mode,
+    runtimeDataGeneration,
+    getDemoCacheSignature(context),
+  ] as const
 }
 
 export function getUserTemplatesQueryKey(context: WorkbenchCacheScope, runtimeDataGeneration = 0) {

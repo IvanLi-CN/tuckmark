@@ -2,6 +2,7 @@ import {
   createDefaultRuntimeAppSettings,
   normalizeRuntimeAppSettings,
 } from "./runtime-app-settings.js"
+import { isDemoRuntimeMode } from "./runtime-data-mode.js"
 import type {
   RuntimeStore,
   RuntimeStoreAppSettings,
@@ -49,7 +50,14 @@ export class DevdDataConflictError extends Error {
   }
 }
 
+/**
+ * Demo runtime outranks the surface: a demo build served from `server-http` must
+ * never reach DEVD, `/api/**`, or the real data directory.
+ */
 export function isServerHttpDataSurface(): boolean {
+  if (isDemoRuntimeMode()) {
+    return false
+  }
   const configured = (import.meta.env as Record<string, string | undefined>).TUCKMARK_WEB_SURFACE
   if ((import.meta.env as Record<string, string | undefined>).MODE === "test") {
     return configured === "server-http"
