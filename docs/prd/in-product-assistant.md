@@ -83,7 +83,7 @@
 
 ### 4.6 审批与安全
 
-- `FR-AS-030` v1 写工具限定为 `templates.save`、`inventory.saveMaterial`、`inventory.applyAdjustment` 与 `print.execute`；删除、归档、数据目录、归档导入/替换、备份恢复与模板元数据写工具不得出现在工具列表。
+- `FR-AS-030` v1 写工具限定为 `templates_save`、`inventory_save_material`、`inventory_apply_adjustment` 与 `print_execute`；删除、归档、数据目录、归档导入/替换、备份恢复与模板元数据写工具不得出现在工具列表。
 - `FR-AS-031` 写工具必须由 AI SDK `toolApproval` 在执行前暂停；审批绑定会话、工具、输入摘要、目标存储与必要的 artifact/打印机信息，单次使用，10 分钟过期；重复确认返回已记录结果；取消或过期不改业务数据。
 - `FR-AS-032` 审批卡展示工具、输入摘要、目标存储、预览 artifact（无 artifact 时显示明确回退）与修订/基线信息（可用时）；确认后只执行该工具；后续写工具必须重新审批。
 - `FR-AS-033` 保存模板必须使用现有 runtime store 的 revision/冲突语义；浏览器本地写入标注为本地数据，`server-http` 写入标注为 DEVD 数据。冲突保留候选并显示可重试状态。

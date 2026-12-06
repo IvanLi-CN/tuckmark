@@ -69,7 +69,7 @@
 
 ### REQ-ASSISTANT-006 — 审批与写入边界
 
-- v1 写工具 MUST 限定为 `templates.save`、`inventory.saveMaterial`、`inventory.applyAdjustment` 与 `print.execute`；删除、归档、数据目录、归档导入/替换、备份恢复与模板元数据写工具 MUST NOT 出现在工具列表。
+- v1 写工具 MUST 限定为 `templates_save`、`inventory_save_material`、`inventory_apply_adjustment` 与 `print_execute`；删除、归档、数据目录、归档导入/替换、备份恢复与模板元数据写工具 MUST NOT 出现在工具列表。
 - 写工具 MUST 由 AI SDK `toolApproval` 在执行前暂停；审批 MUST 绑定会话、工具、输入摘要、目标存储与必要的 artifact/打印机信息，单次使用，10 分钟过期。
 - 审批卡 MUST 展示工具、输入摘要、目标存储、预览 artifact（无 artifact 时显示明确回退）与修订/基线信息（可用时）；确认后 MUST 只执行该工具；后续任何写工具 MUST 重新审批。
 - 重复确认 MUST 返回已记录结果；取消或过期 MUST NOT 改业务数据；审批状态 MUST 持久化，刷新后未决审批仍可见，但 MUST NOT 自动执行。

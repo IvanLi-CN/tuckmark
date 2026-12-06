@@ -3,10 +3,10 @@ import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 
 export type ToolMode =
-  | "templates.save"
-  | "inventory.saveMaterial"
-  | "print.execute"
-  | "templates.list"
+  | "templates_save"
+  | "inventory_save_material"
+  | "print_execute"
+  | "templates_list"
 
 export type ToolProvider = {
   baseUrl: string
@@ -70,7 +70,7 @@ export async function startToolProvider(mode: ToolMode): Promise<ToolProvider> {
       })
       if (chatCount === 1) {
         const args =
-          mode === "templates.save"
+          mode === "templates_save"
             ? { package: TEMPLATE_PACKAGE }
             : { fullName: "E2E Material", baseName: "E2E" }
         const chunk = {
@@ -111,7 +111,7 @@ export async function startToolProvider(mode: ToolMode): Promise<ToolProvider> {
               delta: {
                 role: "assistant",
                 content:
-                  mode === "templates.list"
+                  mode === "templates_list"
                     ? "引用：/templates?template=shipping-compact"
                     : "saved",
               },

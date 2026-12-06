@@ -75,7 +75,7 @@ export const AuditAndHistory: Story = {
         id: "audit-1",
         at: new Date(1_700_000_300_000).toISOString(),
         conversationId: "conversation-2",
-        tool: "templates.save",
+        tool: "templates_save",
         status: "approval_required",
         argumentsDigest: "digest",
         argumentsSummary: "配送标签 (shipping-compact)",
@@ -85,7 +85,7 @@ export const AuditAndHistory: Story = {
         id: "audit-2",
         at: new Date(1_700_000_100_000).toISOString(),
         conversationId: "conversation-1",
-        tool: "runtime.status",
+        tool: "runtime_status",
         status: "ok",
         argumentsDigest: "digest-2",
         argumentsSummary: "读取运行时状态",
@@ -95,7 +95,7 @@ export const AuditAndHistory: Story = {
   },
   play: async () => {
     await expect(await screen.findByText("模板诊断")).toBeVisible()
-    await expect(await screen.findByText("templates.save")).toBeVisible()
+    await expect(await screen.findByText("templates_save")).toBeVisible()
   },
 }
 

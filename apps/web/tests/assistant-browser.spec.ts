@@ -87,7 +87,7 @@ async function sendToAssistant(page: import("@playwright/test").Page, text: stri
 
 test.describe("browser assistant approvals", () => {
   test("approves templates.save and writes the browser-local template", async ({ page }) => {
-    const provider = await startToolProvider("templates.save")
+    const provider = await startToolProvider("templates_save")
     try {
       await page.goto("/system")
       await saveProvider(page, provider.baseUrl, "e2e-template-secret")
@@ -110,7 +110,7 @@ test.describe("browser assistant approvals", () => {
   test("approves inventory.saveMaterial and writes the browser-local inventory", async ({
     page,
   }) => {
-    const provider = await startToolProvider("inventory.saveMaterial")
+    const provider = await startToolProvider("inventory_save_material")
     try {
       await page.goto("/system")
       await saveProvider(page, provider.baseUrl, "e2e-inventory-secret")
@@ -127,13 +127,13 @@ test.describe("browser assistant approvals", () => {
 
 test.describe("browser assistant print approval", () => {
   test("pauses print.execute until approval and reports the missing printer", async ({ page }) => {
-    const provider = await startToolProvider("print.execute")
+    const provider = await startToolProvider("print_execute")
     try {
       await page.goto("/system")
       await saveProvider(page, provider.baseUrl, "e2e-print-secret")
       await sendToAssistant(page, "打印 E2E artifact")
       await page.getByRole("button", { name: "批准并保存" }).click()
-      await expect(page.getByText("print.execute 失败")).toBeVisible({ timeout: 15_000 })
+      await expect(page.getByText("print_execute 失败")).toBeVisible({ timeout: 15_000 })
     } finally {
       await provider.close()
     }
@@ -201,7 +201,7 @@ test.describe("browser assistant multi-tab recovery", () => {
 
 test.describe("browser assistant read tools", () => {
   test("runs templates.list without approval and renders the citation", async ({ page }) => {
-    const provider = await startToolProvider("templates.list")
+    const provider = await startToolProvider("templates_list")
     try {
       await page.goto("/system")
       await saveProvider(page, provider.baseUrl, "e2e-read-secret")

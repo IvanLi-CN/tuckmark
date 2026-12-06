@@ -39,10 +39,10 @@
 | `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、错误分类、`/system` 表单与浏览器 E2E 已过；模型字段支持上游 `/models` 选项和手动输入；E2E 断言 key 只在 IndexedDB、请求带 Bearer、页面/已加载 bundle 不含 key；有清除配置按钮与单测。 |
 | `REQ-ASSISTANT-003` 会话、流式与恢复 | 部分 | `Chat` + AI SDK 流式、IndexedDB 消息、停止、预算；刷新与多标签 E2E 已过，job 按 tab/page 作用域标记 interrupted。 |
 | `REQ-ASSISTANT-004` 上下文与隐私 | 部分 | 沿用现有 context chip 与本地批量解析；浏览器 client 未新增完整草稿外发。 |
-| `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates.preview`/`templates.save` 走 parse + preview + runtime store；浏览器 E2E 已确认审批卡在确认前显示 preview、保存后出现在 `/templates`；未跑真实模型生成候选。 |
-| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` + `sendAutomaticallyWhen`；浏览器 E2E 已覆盖模板保存、库存保存与打印审批门禁；`print.execute` 成功委派有单测；真实硬件打印未跑。 |
+| `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates_preview`/`templates_save` 走 parse + preview + runtime store；浏览器 E2E 已确认审批卡在确认前显示 preview、保存后出现在 `/templates`；未跑真实模型生成候选。 |
+| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` + `sendAutomaticallyWhen`；浏览器 E2E 已覆盖模板保存、库存保存与打印审批门禁；`print_execute` 成功委派有单测；真实硬件打印未跑。 |
 | `REQ-ASSISTANT-007` 批量数据 | 通过（沿用） | 现有 `assistant-batch.test.ts` 与面板测试通过；解析仍在浏览器本地。 |
-| `REQ-ASSISTANT-008` 诊断与引用 | 部分 | `templates.list` 读工具 E2E 已过并渲染引用文本；真实模型引用措辞未跑。 |
+| `REQ-ASSISTANT-008` 诊断与引用 | 部分 | `templates_list` 读工具 E2E 已过并渲染引用文本；真实模型引用措辞未跑。 |
 | `REQ-ASSISTANT-009` 工具、注入与浏览器安全 | 部分 | 无 shell/文件/归档工具；key 只在 IndexedDB；未做 CSP/静态包扫描与恶意工具输出 E2E。 |
 | `REQ-ASSISTANT-010` 用量、审计与保留 | 部分 | store 测试覆盖用量合并、审计清理与 prune；`storage-quota` 映射有单测；未跑真实配额耗尽的 UI E2E。 |
 | `REQ-ASSISTANT-011` 渲染与可访问性 | 部分 | 面板 Markdown/aria-live；键盘打开/Escape 与 reduced-motion E2E 已过；未做屏幕阅读器人工验证。 |
@@ -98,7 +98,7 @@ cd apps/web && bun run build:storybook
 
 - 本地 CORS fake provider 的浏览器 E2E 已过；真实用户 BYOK provider 的 opt-in 测试默认跳过，尚未实际运行。
 - E2E 需要先构建 `browser-static` dist（`TUCKMARK_WEB_SURFACE=browser-static`），当前 worktree 还需 detonger 子模块或临时 wasm status stub。
-- 真实硬件 browser-direct 打印成功路径未跑；`print.execute` 成功委派有单测，浏览器 E2E 只验证审批门禁与无打印机失败。
+- 真实硬件 browser-direct 打印成功路径未跑；`print_execute` 成功委派有单测，浏览器 E2E 只验证审批门禁与无打印机失败。
 - Storybook 没有自动 test-runner；build 通过，`ApprovalWithPreview` 的 play 已在 iframe 中手动执行并通过。
 - 旧 server assistant 的 `ai.json`、JSONL 会话、审批与审计不迁移；新 harness 不读取它们，用户需重新配置 provider。
 - CSP/静态包安全扫描与恶意工具输出 E2E 未做；屏幕阅读器人工验证未做。

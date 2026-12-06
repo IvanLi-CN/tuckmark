@@ -305,18 +305,18 @@ type AssistantApproval = {
 
 | 工具 | 类型 | 审批 | 底层 | 说明 |
 | --- | --- | --- | --- | --- |
-| `templates.list` | 读 | 否 | `ServerService.listTemplates` + DEVD 列表 | 含系统与用户模板摘要 |
-| `templates.get` | 读 | 否 | DEVD `template.json` + 版本 | 返回包与字段契约 |
-| `templates.preview` | 读 | 否 | `previewTemplate` / `previewCanvas` | 产出 artifact 供审批卡展示 |
-| `printers.list` | 读 | 否 | `listPrinters` | 不连接设备 |
-| `printers.probe` | 读 | 否 | `probePrinter` | 限流，不发送打印数据 |
+| `templates_list` | 读 | 否 | `ServerService.listTemplates` + DEVD 列表 | 含系统与用户模板摘要 |
+| `templates_get` | 读 | 否 | DEVD `template.json` + 版本 | 返回包与字段契约 |
+| `templates_preview` | 读 | 否 | `previewTemplate` / `previewCanvas` | 产出 artifact 供审批卡展示 |
+| `printers_list` | 读 | 否 | `listPrinters` | 不连接设备 |
+| `printers_probe` | 读 | 否 | `probePrinter` | 限流，不发送打印数据 |
 | `artifacts.list` / `get` | 读 | 否 | `listArtifacts` / `getArtifact` | 只返回摘要与 PNG 路径 |
-| `inventory.list` / `get` | 读 | 否 | 库存插件 + DEVD | 物料、调整、低库存 |
-| `runtime.status` | 读 | 否 | `/api/data/status` | 就绪状态与计数 |
-| `templates.save` | 写 | 是 | DEVD `mutateRuntime` | 先校验包、再预览、带 `expectedRevision` |
+| `inventory_list` / `get` | 读 | 否 | 库存插件 + DEVD | 物料、调整、低库存 |
+| `runtime_status` | 读 | 否 | `/api/data/status` | 就绪状态与计数 |
+| `templates_save` | 写 | 是 | DEVD `mutateRuntime` | 先校验包、再预览、带 `expectedRevision` |
 | `templates.updateMetadata` | 写 | 是 | DEVD | 名称、描述、推荐用途 |
 | `templates.archive` / `delete` | 写 | 是 | DEVD | 审批卡必须显示影响范围 |
-| `inventory.applyAdjustment` | 写 | 是 | Agent 导入会话确认 | 不新增旁路写接口 |
+| `inventory_apply_adjustment` | 写 | 是 | Agent 导入会话确认 | 不新增旁路写接口 |
 | `print.*` | 写 | 是 | `printBy*` | 必须先有预览 artifact |
 | `assistant.clearHistory` | 写 | 是 | 本地存储 | 仅清会话，不碰业务数据 |
 
@@ -324,7 +324,7 @@ type AssistantApproval = {
 
 明确不提供：数据目录配置、归档导入/替换、备份恢复、应用设置写入、任意文件系统或 shell 访问。不安装 harness 自带的 `CodingTools`。
 
-v1 只启用 `templates.save` 的审批路径；`templates.updateMetadata`、归档/删除、库存写入与打印随 v1.1/v1.2 启用。
+v1 只启用 `templates_save` 的审批路径；`templates.updateMetadata`、归档/删除、库存写入与打印随 v1.1/v1.2 启用。
 
 ## 9. 需求基线
 
@@ -337,7 +337,7 @@ v1 需求已拆分为独立基线：`docs/research/in-product-ai-requirements.md
 | 模板创作 | `TPL-01`–`TPL-07` | 是 |
 | 批量数据 | `BATCH-01`–`BATCH-05` | 是 |
 | 诊断与只读问答 | `DIAG-01`–`DIAG-05` | 是 |
-| 审批与写入 | `APPROVAL-01`–`APPROVAL-06` | 是（仅 `templates.save`） |
+| 审批与写入 | `APPROVAL-01`–`APPROVAL-06` | 是（仅 `templates_save`） |
 | 用量、审计与保留 | `USAGE-01`–`USAGE-05` | 是 |
 | 降级与演示 | `DEGRADE-01`–`DEGRADE-03` | 是 |
 | Harness 边界 | `HARNESS-01`–`HARNESS-05` | 是 |

@@ -8,10 +8,10 @@ const MAX_TOOL_CALLS = 12
 const MAX_WALL_CLOCK_MS = 5 * 60 * 1000
 
 const WRITE_TOOL_APPROVALS = {
-  "templates.save": "user-approval",
-  "inventory.saveMaterial": "user-approval",
-  "inventory.applyAdjustment": "user-approval",
-  "print.execute": "user-approval",
+  templates_save: "user-approval",
+  inventory_save_material: "user-approval",
+  inventory_apply_adjustment: "user-approval",
+  print_execute: "user-approval",
 } as const
 
 const SYSTEM_PROMPT = `你是 Tuckmark 工作台内的助手。默认用简体中文回答，代码、标识符和字段名保持原文。
@@ -27,6 +27,12 @@ export type BrowserTransportOptions = {
   getConfig: () => Promise<BrowserProviderConfig | null>
   onUsage?: (usage: { input: number; output: number; totalTokens: number; model: string }) => void
   onToolResults?: (step: StepResult<ToolSet>) => void
+  /**
+   * Provider failures arrive here as the raw `APICallError`. The Chat state
+   * only keeps `"An error occurred."`, so the client needs this hook to project
+   * status, body and a usable message into the snapshot.
+   */
+  onProviderError?: (error: unknown) => void
 }
 
 export type BrowserChatTransport = ChatTransport<UIMessage>
@@ -62,6 +68,7 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
         stopWhen: buildStopConditions(startedAt, config.maxTurnTokens),
         maxOutputTokens: config.maxTurnTokens ?? undefined,
         abortSignal,
+        onError: ({ error }) => options.onProviderError?.(error),
         onStepEnd: (step) => {
           const total = step.usage.totalTokens ?? 0
           options.onUsage?.({

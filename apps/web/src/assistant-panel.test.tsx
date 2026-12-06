@@ -273,6 +273,74 @@ describe("AssistantPanel", () => {
     })
   })
 
+  it("clears the composer as soon as the message is submitted", async () => {
+    const client = new FixtureAssistantClient()
+    client.deferNextSubmit()
+
+    await renderNode(
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+      />
+    )
+
+    await waitFor(() => {
+      const textarea = document.querySelector("textarea")
+      expect((textarea as HTMLTextAreaElement).disabled).toBe(false)
+    })
+    const textarea = document.querySelector("textarea") as HTMLTextAreaElement
+    await typeInto(textarea, "生成一个标签")
+    await click(findButton("发送"))
+
+    await waitFor(() => {
+      expect(client.calls.some((call) => call.method === "submitMessage")).toBe(true)
+    })
+    // The provider has not answered yet, but the text must already be gone.
+    expect((document.querySelector("textarea") as HTMLTextAreaElement).value).toBe("")
+
+    client.releaseSubmit()
+  })
+
+  it("shows a failed turn from the snapshot with a retry action", async () => {
+    const client = new FixtureAssistantClient()
+    client.snapshots.set(
+      "conversation-1",
+      createSnapshot({
+        messages: [createUserMessage("你能做什么？")],
+        turns: [
+          createTurn({
+            id: "turn-failed",
+            status: "failed",
+            assistantMessageIds: [],
+            error: {
+              code: "provider-invalid-response",
+              message: "Provider 返回 400：invalid_request",
+              retryable: true,
+            },
+          }),
+        ],
+      })
+    )
+
+    await renderNode(
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+      />
+    )
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("Provider 返回格式不兼容")
+    })
+    expect(document.body.textContent).toContain("Provider 返回 400")
+  })
+
   it("stops a running turn through the stop endpoint", async () => {
     const client = new FixtureAssistantClient()
     client.snapshots.set(

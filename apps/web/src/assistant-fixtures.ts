@@ -97,7 +97,7 @@ export function createPendingApproval(
     id: "approval-1",
     conversationId: "conversation-1",
     turnId: "turn-1",
-    tool: "templates.save",
+    tool: "templates_save",
     title: "保存模板候选",
     summary: "配送标签 · 100 × 50 mm · 3 个字段",
     inputDigest: "sha256:7f2a9c1d",

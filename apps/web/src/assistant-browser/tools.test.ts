@@ -15,7 +15,7 @@ describe("browser assistant tools", () => {
       printArtifact,
       getRuntimeStatus: async () => ({}),
     })
-    const execute = tools["print.execute"]?.execute as
+    const execute = tools["print_execute"]?.execute as
       | ((input: unknown) => Promise<unknown>)
       | undefined
     expect(execute).toBeTypeOf("function")

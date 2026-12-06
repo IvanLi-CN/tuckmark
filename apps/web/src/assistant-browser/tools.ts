@@ -37,7 +37,7 @@ function errorMessage(error: unknown): string {
 
 export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
   const tools: ToolSet = {
-    "templates.list": tool({
+    templates_list: tool({
       description:
         "List system templates and browser-local user templates. Read-only. Returns stable IDs, dimensions, fields and site links.",
       inputSchema: jsonSchema({ type: "object", properties: {}, additionalProperties: false }),
@@ -71,7 +71,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       },
     }),
 
-    "templates.get": tool({
+    templates_get: tool({
       description:
         "Get one template summary by ID. Read-only. Returns source, dimensions, fields and a site link.",
       inputSchema: jsonSchema({
@@ -116,7 +116,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       },
     }),
 
-    "templates.preview": tool({
+    templates_preview: tool({
       description:
         "Validate and preview a tuckmark.user-template-package.v1 candidate through the deterministic renderer. Read-only; no save.",
       inputSchema: jsonSchema({
@@ -142,7 +142,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       },
     }),
 
-    "templates.save": tool({
+    templates_save: tool({
       description:
         "Save a validated tuckmark.user-template-package.v1 candidate. Requires user approval before execution. Pass templateId only when updating an existing user template.",
       inputSchema: jsonSchema({
@@ -175,7 +175,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       },
     }),
 
-    "inventory.list": tool({
+    inventory_list: tool({
       description:
         "List inventory materials. Read-only. Returns stable IDs, stock, bindings and inventory links.",
       inputSchema: jsonSchema({
@@ -203,7 +203,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       },
     }),
 
-    "inventory.get": tool({
+    inventory_get: tool({
       description: "Get one inventory material by ID. Read-only.",
       inputSchema: jsonSchema({
         type: "object",
@@ -222,7 +222,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       },
     }),
 
-    "inventory.saveMaterial": tool({
+    inventory_save_material: tool({
       description:
         "Create or update an inventory material. Requires user approval before execution. Does not archive or delete.",
       inputSchema: jsonSchema({
@@ -251,7 +251,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       },
     }),
 
-    "inventory.applyAdjustment": tool({
+    inventory_apply_adjustment: tool({
       description:
         "Apply an inventory adjustment (in, out, or correction). Requires user approval before execution.",
       inputSchema: jsonSchema({
@@ -299,7 +299,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       },
     }),
 
-    "printers.list": tool({
+    printers_list: tool({
       description: "List printers known to the active runtime. Read-only.",
       inputSchema: jsonSchema({ type: "object", properties: {}, additionalProperties: false }),
       execute: async () => {
@@ -321,7 +321,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       },
     }),
 
-    "printers.probe": tool({
+    printers_probe: tool({
       description:
         "Probe one printer for readiness. Read-only; the same printer is rate-limited to once every 10 seconds by the UI.",
       inputSchema: jsonSchema({
@@ -344,14 +344,14 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       },
     }),
 
-    "runtime.status": tool({
+    runtime_status: tool({
       description:
         "Read the active runtime surface, data readiness and assistant provider state. Read-only.",
       inputSchema: jsonSchema({ type: "object", properties: {}, additionalProperties: false }),
       execute: async () => json(await runtime.getRuntimeStatus()),
     }),
 
-    "print.execute": tool({
+    print_execute: tool({
       description:
         "Print an existing preview artifact to a printer. Requires user approval before execution; never auto-prints.",
       inputSchema: jsonSchema({
@@ -377,7 +377,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
   }
 
   if (runtime.getArtifact) {
-    tools["artifacts.get"] = tool({
+    tools["artifacts_get"] = tool({
       description:
         "Get one preview artifact by ID, including PNG/SVG links and packet availability. Read-only.",
       inputSchema: jsonSchema({

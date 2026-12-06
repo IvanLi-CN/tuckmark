@@ -12,7 +12,7 @@ The reference blog-26 project uses `@earendil-works/pi-durable` as its agent har
 
 Adopt `@earendil-works/pi-durable@1.0.2` with `@earendil-works/pi-ai@1.0.2` and `@earendil-works/chord` as the assistant runtime, isolated behind a single `AssistantHarness` module in `packages/assistant`.
 
-Each assistant conversation gets its own `JsonlStorage` directory under `.tuckmark/assistant/conversations/<id>/harness/`. The harness owns turns, tool calls, task state, and usage. Tuckmark keeps ownership of approvals, audit, usage projection, and every business write; business writes still pass through DEVD and `expectedRevision`. Only business tools are registered, and the harness `CodingTools` (`read`, `write`, `edit`, `bash`) are never installed. v1 enables only `templates.save` as an approval-gated write.
+Each assistant conversation gets its own `JsonlStorage` directory under `.tuckmark/assistant/conversations/<id>/harness/`. The harness owns turns, tool calls, task state, and usage. Tuckmark keeps ownership of approvals, audit, usage projection, and every business write; business writes still pass through DEVD and `expectedRevision`. Only business tools are registered, and the harness `CodingTools` (`read`, `write`, `edit`, `bash`) are never installed. v1 enables only `templates_save` as an approval-gated write.
 
 ## Considered Options
 

@@ -16,7 +16,7 @@ function usage(overrides: Partial<BrowserUsage> = {}): BrowserUsage {
     totalTokens: 15,
     requests: 1,
     models: { "demo-model": 1 },
-    tools: { "templates.list": 1 },
+    tools: { templates_list: 1 },
     ...overrides,
   }
 }
@@ -26,7 +26,7 @@ function approval(id: string, conversationId: string): BrowserApproval {
     id,
     conversationId,
     toolCallId: `call-${id}`,
-    toolName: "templates.save",
+    toolName: "templates_save",
     inputDigest: "digest",
     title: "保存模板候选",
     summary: "演示标签",
@@ -43,7 +43,7 @@ function audit(id: string, createdAt: number): BrowserAuditEntry {
   return {
     id,
     conversationId: "conversation",
-    toolName: "templates.list",
+    toolName: "templates_list",
     inputDigest: "digest",
     status: "ok",
     surface: "browser-static",
@@ -151,14 +151,14 @@ describe("browser assistant store", () => {
         input: 2,
         totalTokens: 3,
         models: { "other-model": 1 },
-        tools: { "inventory.list": 2 },
+        tools: { inventory_list: 2 },
       })
     )
     expect(merged.input).toBe(12)
     expect(merged.totalTokens).toBe(18)
     expect(merged.requests).toBe(2)
     expect(merged.models).toEqual({ "demo-model": 1, "other-model": 1 })
-    expect(merged.tools).toEqual({ "templates.list": 1, "inventory.list": 2 })
+    expect(merged.tools).toEqual({ templates_list: 1, inventory_list: 2 })
   })
 
   it("prunes old conversations and audit entries but keeps usage", async () => {

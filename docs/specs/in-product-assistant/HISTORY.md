@@ -6,7 +6,7 @@
 
 - 主题最初以 `server-http` + `pi-durable` 的 server-only 方案落地；该方案已被 ADR 0003 取代，当前目标是 Web App 内的 browser harness。
 - `browser-static` 与 `server-http` 共用 browser harness；`browser-static` 使用 BYOK 真实 AI，不再显示“需要本地服务”。
-- v1 启用 `templates.save`、`inventory.saveMaterial`、`inventory.applyAdjustment` 与 `print.execute` 四类写工具；画布改写与完整草稿上下文留给 v1.1，模板元数据/归档留给 v1.2。
+- v1 启用 `templates_save`、`inventory_save_material`、`inventory_apply_adjustment` 与 `print_execute` 四类写工具；画布改写与完整草稿上下文留给 v1.1，模板元数据/归档留给 v1.2。
 - 整页刷新不能恢复 provider 流；未完成 turn 标记 interrupted 并可重试，写工具不自动重放。
 
 ## Replacements / Background

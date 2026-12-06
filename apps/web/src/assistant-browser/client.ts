@@ -7,6 +7,8 @@ import type {
   AssistantConfigTestResult,
   AssistantConfigView,
   AssistantConversationMeta,
+  AssistantError,
+  AssistantErrorCode,
   AssistantMessage,
   AssistantMessagePart,
   AssistantSnapshot,
@@ -52,10 +54,10 @@ import { type BrowserChatTransport, createBrowserChatTransport } from "./transpo
 
 const APPROVAL_TTL_MS = 10 * 60 * 1000
 const WRITE_TOOL_TITLES: Record<string, string> = {
-  "templates.save": "保存模板候选",
-  "inventory.saveMaterial": "保存物料",
-  "inventory.applyAdjustment": "库存调整",
-  "print.execute": "打印 artifact",
+  templates_save: "保存模板候选",
+  inventory_save_material: "保存物料",
+  inventory_apply_adjustment: "库存调整",
+  print_execute: "打印 artifact",
 }
 
 type Runtime = {
@@ -138,6 +140,68 @@ function digest(value: unknown): string {
   }
 }
 
+/**
+ * Maps a chat/runtime error into the projection contract so the panel can show
+ * it. Without this the browser runtime swallows every provider failure into
+ * `chat.error`, which no surface reads.
+ */
+function classifyRuntimeError(raw: unknown): AssistantError {
+  const error = raw instanceof Error ? raw : new Error(String(raw))
+  if (error instanceof AssistantProviderError) {
+    return { code: mapProviderCode(error.code), message: error.message, retryable: true }
+  }
+  const status = (error as { statusCode?: unknown }).statusCode
+  const body = (error as { responseBody?: unknown }).responseBody
+  const detail = typeof body === "string" && body.trim().length > 0 ? `：${body.slice(0, 240)}` : ""
+  if (typeof status === "number") {
+    if (status === 401 || status === 403) {
+      return { code: "provider-auth", message: `Provider 拒绝了凭据${detail}`, retryable: false }
+    }
+    if (status === 429) {
+      return { code: "provider-rate-limit", message: `Provider 限流${detail}`, retryable: true }
+    }
+    if (status >= 500) {
+      return {
+        code: "provider-invalid-response",
+        message: `Provider 返回 ${status}${detail}`,
+        retryable: true,
+      }
+    }
+    return {
+      code: "invalid-request",
+      message: `Provider 返回 ${status}${detail}`,
+      retryable: false,
+    }
+  }
+  const lower = error.message.toLowerCase()
+  if (error instanceof TypeError || lower.includes("failed to fetch") || lower.includes("cors")) {
+    return {
+      code: "provider-invalid-response",
+      message: "浏览器无法直连 provider。",
+      retryable: true,
+    }
+  }
+  if (lower.includes("timeout") || lower.includes("aborted")) {
+    return { code: "provider-timeout", message: "Provider 请求超时。", retryable: true }
+  }
+  return { code: "provider-invalid-response", message: error.message, retryable: true }
+}
+
+function mapProviderCode(code: string): AssistantErrorCode {
+  switch (code) {
+    case "provider-auth":
+    case "provider-rate-limit":
+    case "provider-timeout":
+    case "provider-invalid-response":
+    case "provider-unconfigured":
+      return code
+    case "model-not-found":
+      return "invalid-request"
+    default:
+      return "provider-invalid-response"
+  }
+}
+
 function throwStorageError(error: unknown): never {
   if (
     typeof DOMException !== "undefined" &&
@@ -159,7 +223,7 @@ function asObject(value: unknown): Record<string, unknown> {
 
 function summaryForTool(tool: string, input: unknown): string {
   const args = asObject(input)
-  if (tool === "templates.save") {
+  if (tool === "templates_save") {
     const pkg = asObject(args.package)
     const canvas = asObject(pkg.canvas)
     const fields = Array.isArray(pkg.fields) ? pkg.fields.length : 0
@@ -167,22 +231,22 @@ function summaryForTool(tool: string, input: unknown): string {
       canvas.height ?? "?"
     )} mm · ${fields} 个字段`
   }
-  if (tool === "inventory.saveMaterial") {
+  if (tool === "inventory_save_material") {
     return `${String(args.fullName ?? "物料")}${args.id ? ` · ${String(args.id)}` : ""}`
   }
-  if (tool === "inventory.applyAdjustment") {
+  if (tool === "inventory_apply_adjustment") {
     return `${String(args.kind ?? "调整")} · ${String(args.materialId ?? "物料")} · ${
       args.quantity ?? args.targetQuantity ?? "?"
     }`
   }
-  if (tool === "print.execute") {
+  if (tool === "print_execute") {
     return `artifact ${String(args.artifactId ?? "?")} → ${String(args.printerId ?? "?")}`
   }
   return digest(input)
 }
 
 function previewForTool(tool: string, input: unknown): AssistantApproval["preview"] {
-  if (tool !== "templates.save") return null
+  if (tool !== "templates_save") return null
   const pkg = asObject(asObject(input).package)
   const canvas = asObject(pkg.canvas)
   const fields = Array.isArray(pkg.fields) ? pkg.fields : []
@@ -199,7 +263,7 @@ function previewForTool(tool: string, input: unknown): AssistantApproval["previe
 }
 
 function targetForTool(tool: string, surface: AssistantSurface): string {
-  if (tool.startsWith("inventory.") || tool === "templates.save") {
+  if (tool.startsWith("inventory_") || tool === "templates_save") {
     return surface === "browser-static" ? "浏览器本地" : "DEVD"
   }
   return surface === "browser-static" ? "browser-direct" : "活动打印路径"
@@ -256,7 +320,7 @@ function mapMessage(message: UIMessage, index: number, running: boolean): Assist
   }
 }
 
-function mapTurns(messages: AssistantMessage[]): AssistantTurn[] {
+function mapTurns(messages: AssistantMessage[], chatError?: unknown): AssistantTurn[] {
   const turns: AssistantTurn[] = []
   for (let index = 0; index < messages.length; index += 1) {
     const assistant = messages[index]
@@ -297,6 +361,42 @@ function mapTurns(messages: AssistantMessage[]): AssistantTurn[] {
       updatedAt: now,
     })
   }
+  if (chatError) {
+    const error = classifyRuntimeError(chatError)
+    const lastMessage = messages[messages.length - 1]
+    // A provider failure before any assistant output leaves the user message
+    // last, so the turn projection would otherwise be empty and the panel
+    // showed nothing at all.
+    const pendingUser = lastMessage?.role === "user" ? lastMessage : null
+    if (pendingUser) {
+      // The provider failed before any assistant message existed, so the turn
+      // has no projection of its own. Synthesize one so the panel shows the
+      // failure with its retry action instead of a silent stuck composer.
+      const now = pendingUser.createdAt
+      turns.push({
+        id: `turn-pending-${pendingUser.id}`,
+        status: "failed",
+        userMessageId: pendingUser.id,
+        assistantMessageIds: [],
+        job: {
+          id: `job-pending-${pendingUser.id}`,
+          status: "failed",
+          modelSteps: 0,
+          toolCalls: 0,
+          startedAt: now,
+          settledAt: now,
+        },
+        createdAt: now,
+        updatedAt: now,
+        error,
+      })
+    } else {
+      const last = turns[turns.length - 1]
+      if (last) {
+        turns[turns.length - 1] = { ...last, status: "failed", error }
+      }
+    }
+  }
   return turns
 }
 
@@ -310,6 +410,8 @@ export class BrowserAssistantClient implements AssistantClient {
   private readonly runtimes = new Map<string, Promise<Runtime>>()
   private readonly subscribers = new Map<string, Set<() => void>>()
   private readonly approvalPreviews = new Map<string, AssistantApproval["preview"]>()
+  /** Last raw provider failure per conversation; cleared when a turn settles. */
+  private readonly providerErrors = new Map<string, unknown>()
 
   constructor(options: BrowserAssistantClientOptions) {
     this.store = options.store ?? createBrowserAssistantStore()
@@ -322,6 +424,11 @@ export class BrowserAssistantClient implements AssistantClient {
       surface: this.surface,
       tools: this.tools,
       getConfig: () => this.store.getProviderConfig(),
+      onProviderError: (error) => {
+        if (this.currentConversationId) {
+          this.providerErrors.set(this.currentConversationId, error)
+        }
+      },
       onUsage: (usage) => {
         void this.store.addUsage({
           input: usage.input,
@@ -407,6 +514,9 @@ export class BrowserAssistantClient implements AssistantClient {
     isAbort: boolean,
     isError: boolean
   ): Promise<void> {
+    if (!isError) {
+      this.providerErrors.delete(conversationId)
+    }
     await this.store.saveMessages(conversationId, messages)
     const jobs = await this.store.listJobs(conversationId)
     const running = jobs.find((job) => job.status === "running" || job.status === "queued")
@@ -448,7 +558,7 @@ export class BrowserAssistantClient implements AssistantClient {
         const previous = known.get(approvalId)
         const tool = getToolName(part)
         if (
-          tool === "templates.save" &&
+          tool === "templates_save" &&
           part.state === "approval-requested" &&
           !this.approvalPreviews.has(approvalId)
         ) {
@@ -541,7 +651,7 @@ export class BrowserAssistantClient implements AssistantClient {
       sequence: runtime.sequence,
       status: running ? "running" : "idle",
       title: runtime.conversation.title,
-      turns: mapTurns(messages),
+      turns: mapTurns(messages, this.providerErrors.get(conversationId) ?? runtime.chat.error),
       messages,
       approvals: this.collectApprovals(conversationId, approvals),
       usage: toAssistantUsage(usage),

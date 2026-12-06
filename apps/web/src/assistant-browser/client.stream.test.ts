@@ -86,7 +86,7 @@ function startFakeProvider(kind: "text" | "tool" = "text"): Promise<{
                         id: "call-1",
                         type: "function",
                         function: {
-                          name: "templates.save",
+                          name: "templates_save",
                           arguments: JSON.stringify({
                             package: {
                               schema: "tuckmark.user-template-package.v1",
@@ -113,6 +113,46 @@ function startFakeProvider(kind: "text" | "tool" = "text"): Promise<{
       response.write(`data: ${JSON.stringify(finish)}\n\n`)
       response.write("data: [DONE]\n\n")
       response.end()
+    })
+  })
+  return (async () => {
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    const address = server.address() as AddressInfo
+    return {
+      baseUrl: `http://127.0.0.1:${address.port}/v1`,
+      close: async () => {
+        server.close()
+        await once(server, "close")
+      },
+    }
+  })()
+}
+
+function startFailingProvider(
+  status: number,
+  body: string
+): Promise<{
+  baseUrl: string
+  close: () => Promise<void>
+}> {
+  const server = createServer((request, response) => {
+    if (request.method === "OPTIONS") {
+      response.writeHead(204, {
+        "access-control-allow-origin": "*",
+        "access-control-allow-headers": "*",
+        "access-control-allow-methods": "POST, OPTIONS",
+      })
+      response.end()
+      return
+    }
+    request.resume()
+    request.on("end", () => {
+      response.writeHead(status, {
+        "content-type": "application/json",
+        "access-control-allow-origin": "*",
+      })
+      response.end(body)
     })
   })
   return (async () => {
@@ -189,6 +229,59 @@ describe("browser assistant streaming", () => {
     expect(reply).toEqual({ role: "assistant", text: "pong" })
   })
 
+  it("projects a provider 400 into a failed turn with its message", async () => {
+    provider = await startFailingProvider(
+      400,
+      JSON.stringify({
+        error: {
+          message: "The model server refused the request as malformed.",
+          type: "invalid_request_error",
+        },
+      })
+    )
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-error-test-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    await client.saveConfig({
+      baseUrl: provider.baseUrl,
+      model: "demo",
+      apiKey: "test-key",
+      maxTurnTokens: null,
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
+    const failed = new Promise<AssistantSnapshot>((resolve, reject) => {
+      client?.subscribeSnapshot?.(
+        conversation.id,
+        (snapshot) => {
+          if (snapshot.turns.some((turn) => turn.status === "failed")) resolve(snapshot)
+        },
+        reject
+      )
+    })
+    await client.submitMessage(conversation.id, { requestId: "request-error", content: "ping" })
+    const snapshot = await failed
+    const turn = snapshot.turns.find((entry) => entry.status === "failed")
+    expect(turn?.error?.code).toBe("invalid-request")
+    expect(turn?.error?.message).toContain("400")
+  })
+
   it("pauses a write tool for approval", async () => {
     provider = await startFakeProvider("tool")
     const store = createBrowserAssistantStore({
@@ -230,7 +323,7 @@ describe("browser assistant streaming", () => {
     await client.submitMessage(conversation.id, { requestId: "request-tool", content: "保存" })
     const snapshot = await approval
     expect(snapshot.approvals[0]).toMatchObject({
-      tool: "templates.save",
+      tool: "templates_save",
       status: "pending",
     })
   })

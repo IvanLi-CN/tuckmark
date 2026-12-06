@@ -253,7 +253,7 @@ describe("SystemAssistantCard", () => {
         id: "audit-1",
         at: new Date(1_700_000_100_000).toISOString(),
         conversationId: "conversation-1",
-        tool: "templates.save",
+        tool: "templates_save",
         status: "approval_required",
         argumentsDigest: "digest",
         argumentsSummary: "保存模板候选",
@@ -268,7 +268,7 @@ describe("SystemAssistantCard", () => {
     })
     expect(document.body.textContent).toContain("失败")
     expect(document.body.textContent).toContain("本轮 token 超限。")
-    expect(document.body.textContent).toContain("templates.save")
+    expect(document.body.textContent).toContain("templates_save")
     expect(document.body.textContent).toContain("等待审批")
     expect(document.body.textContent).toContain("修订 3")
     expect(client.calls.some((call) => call.method === "getTasks")).toBe(true)

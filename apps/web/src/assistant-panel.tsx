@@ -210,10 +210,40 @@ function AssistantToolPart({ part }: { part: AssistantToolCallPart | AssistantTo
   )
 }
 
-function AssistantMessageBubble({ message }: { message: AssistantMessage }) {
+function TypingDots({ label }: { label: string }) {
+  return (
+    <span className="flex items-center gap-1.5" role="status" aria-label={label}>
+      <span className="sr-only">{label}</span>
+      {[0, 1, 2].map((index) => (
+        <span
+          key={index}
+          className="size-1.5 animate-bounce rounded-full bg-current motion-reduce:animate-none"
+          style={{ animationDelay: `${index * 140}ms`, animationDuration: "1s" }}
+        />
+      ))}
+    </span>
+  )
+}
+
+function AssistantMessageBubble({
+  message,
+  pending,
+}: {
+  message: AssistantMessage
+  pending?: boolean
+}) {
   if (message.role === "user") {
     return (
-      <div className="flex justify-end">
+      <div className="flex items-end justify-end gap-2">
+        {pending ? (
+          <span
+            data-assistant-sending="true"
+            className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground"
+          >
+            <span className="size-1.5 animate-pulse rounded-full bg-primary motion-reduce:animate-none" />
+            发送中
+          </span>
+        ) : null}
         <div
           data-assistant-role="user"
           className="max-w-[88%] rounded-2xl rounded-br-sm bg-primary px-4 py-2.5 text-sm leading-6 whitespace-pre-wrap text-primary-foreground"
@@ -260,8 +290,8 @@ function AssistantMessageBubble({ message }: { message: AssistantMessage }) {
         </div>
         {message.status === "streaming" ? (
           <p className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-            <span className="size-1.5 animate-pulse rounded-full bg-primary motion-reduce:animate-none" />
-            生成中…
+            <TypingDots label="助手正在生成" />
+            <span>{message.parts.length === 0 ? "思考中…" : "生成中…"}</span>
           </p>
         ) : null}
       </div>
@@ -548,9 +578,12 @@ function AssistantPanelBody({
       setSubmitting(true)
       setActionError(null)
       setLastSubmission({ requestId: nextRequestId, content: trimmed })
+      // Clear the composer immediately so the sent text leaves the input even
+      // when the provider call fails; the failed turn keeps its own banner and
+      // a retry path so nothing is lost.
+      setComposer("")
       try {
         await client.submitMessage(activeId, { requestId: nextRequestId, content: trimmed })
-        setComposer("")
         setAwaitingTurn(true)
         refresh()
       } catch (error) {
@@ -824,9 +857,22 @@ function AssistantPanelBody({
                 </div>
               ) : null}
 
-              {snapshot?.messages.map((message) => (
-                <AssistantMessageBubble key={message.id} message={message} />
-              ))}
+              {(() => {
+                const messages = snapshot?.messages ?? []
+                const lastIndex = messages.length - 1
+                const last = messages[lastIndex]
+                // While the provider has not produced any assistant output the
+                // newest user message is the one still in flight.
+                const sendingId =
+                  (submitting || awaitingTurn) && last?.role === "user" ? last.id : null
+                return messages.map((message, index) => (
+                  <AssistantMessageBubble
+                    key={message.id}
+                    message={message}
+                    pending={message.id === sendingId && index === lastIndex}
+                  />
+                ))
+              })()}
 
               {snapshot?.approvals.map((approval) => (
                 <AssistantApprovalCard
@@ -858,8 +904,8 @@ function AssistantPanelBody({
 
               {awaitingTurn ? (
                 <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <span className="size-1.5 animate-pulse rounded-full bg-primary motion-reduce:animate-none" />
-                  已提交，等待助手开始…
+                  <TypingDots label="等待助手开始" />
+                  <span>已提交，等待助手开始…</span>
                 </p>
               ) : null}
             </div>
