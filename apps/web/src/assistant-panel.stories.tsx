@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from "@storybook/react-vite"
 import { expect, fn, screen, userEvent } from "storybook/test"
-import { AssistantClientError } from "./assistant-client.js"
+import { AssistantClientError, createAssistantClient } from "./assistant-client.js"
 import type { AssistantRouteContext } from "./assistant-context-chip.js"
+import { ASSISTANT_DEMO_PRESETS } from "./assistant-demo-presets.js"
 import {
   createAssistantMessage,
   createAssistantStatus,
@@ -228,6 +229,25 @@ export const StreamingSnapshot: Story = {
   },
 }
 
+export const DemoProviderError: Story = {
+  name: "Demo · Provider 失败",
+  render: () => {
+    const client = createAssistantClient(
+      demoContext,
+      ASSISTANT_DEMO_PRESETS.find((preset) => preset.id === "provider-error") ?? null
+    )
+    return (
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={demoContext}
+        routeContext={routeContext}
+        client={client}
+      />
+    )
+  },
+}
+
 export const ErrorState: Story = {
   name: "Error",
   render: (args) => {
@@ -271,4 +291,50 @@ export const Demo: Story = {
   args: {
     context: demoContext,
   },
+}
+
+/**
+ * Every runtime demo preset, rendered through the real panel.
+ *
+ * These stories and `/demo/assistant?preset=<id>` read the same registry, so a
+ * state that looks right here is the state a reviewer reaches in the browser.
+ */
+export const DemoScenarios: Story = {
+  name: "Demo · 全部场景",
+  render: () => (
+    <div className="grid gap-4 p-4">
+      {ASSISTANT_DEMO_PRESETS.map((preset) => {
+        const client = createAssistantClient(demoContext, preset)
+        const routeContextForPreset: AssistantRouteContext = {
+          route: preset.route,
+          templateId: preset.route === "/templates" ? "shipping-compact" : null,
+          templateName: preset.route === "/templates" ? "配送标签" : null,
+          elementCount: preset.route === "/templates" ? 6 : null,
+          inventoryScope: preset.route === "/inventory" ? "全部物料" : null,
+        }
+        return (
+          <section key={preset.id} className="grid gap-2" data-demo-preset={preset.id}>
+            <header className="grid gap-1">
+              <h2 className="text-sm font-semibold">
+                {preset.title}
+                <code className="ml-2 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                  {preset.id}
+                </code>
+              </h2>
+              <p className="text-xs leading-5 text-muted-foreground">{preset.proves}</p>
+            </header>
+            <div className="h-[640px] overflow-hidden rounded-xl border border-border/70">
+              <AssistantPanel
+                open
+                onOpenChange={() => undefined}
+                context={demoContext}
+                routeContext={routeContextForPreset}
+                client={client}
+              />
+            </div>
+          </section>
+        )
+      })}
+    </div>
+  ),
 }

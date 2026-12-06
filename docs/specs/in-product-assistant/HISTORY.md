@@ -8,6 +8,8 @@
 - `browser-static` 与 `server-http` 共用 browser harness；`browser-static` 使用 BYOK 真实 AI，不再显示“需要本地服务”。
 - v1 启用 `templates_save`、`inventory_save_material`、`inventory_apply_adjustment` 与 `print_execute` 四类写工具；画布改写与完整草稿上下文留给 v1.1，模板元数据/归档留给 v1.2。
 - 整页刷新不能恢复 provider 流；未完成 turn 标记 interrupted 并可重试，写工具不自动重放。
+- 工具名曾使用 `templates.list` 这类带点号的名字；OpenAI-compatible 上游按 function name 规范拒绝为 malformed 400。现已统一改为 `templates_list` 等合法标识符。
+- `demo` 原先只有一个写死的脚本场景，丰富状态只存在于 Storybook。现由 `assistant-demo-presets.ts` 单一注册表驱动运行时 `/inspector?preset=<id>` 与 Storybook；预设固定单一状态，不再被脚本化回合推进。
 
 ## Replacements / Background
 

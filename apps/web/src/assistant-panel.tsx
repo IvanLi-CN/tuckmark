@@ -294,6 +294,12 @@ function AssistantMessageBubble({
             <span>{message.parts.length === 0 ? "思考中…" : "生成中…"}</span>
           </p>
         ) : null}
+        {message.status === "aborted" ? (
+          <p className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+            <Square className="size-3" />
+            <span>已中断，未生成完整回复。</span>
+          </p>
+        ) : null}
       </div>
       {message.error ? (
         <p className="text-xs text-destructive">

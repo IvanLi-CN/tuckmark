@@ -7,6 +7,7 @@ import {
 import { AgentImportPage } from "./agent-import-page.js"
 import type { ApiClient } from "./api-client.js"
 import { AppLaunchSplash } from "./app-launch-splash.js"
+import { AssistantDemoInspector } from "./assistant-demo-inspector.js"
 import {
   type DemoBootstrapResult,
   ensureDemoBootstrap,
@@ -90,6 +91,11 @@ export function App(props: AppProps = {}) {
     ? requestedPathname
     : resolveCanonicalDemoPath(requestedPathname, basePath, context)
 
+  // Depth-one route: the static build uses a relative asset base, so a nested
+  // path such as `/demo/assistant` would resolve `./assets` under `/demo/`.
+  if (pathname === "/inspector" || pathname === "/inspector/") {
+    return <AssistantDemoInspector />
+  }
   if (/^\/agent-import\/[^/]+/u.test(pathname)) {
     if (pathname === "/agent-import/demo" && context.mode === "demo") {
       return (

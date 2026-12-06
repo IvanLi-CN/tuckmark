@@ -10,6 +10,7 @@ import type {
   AssistantConfigView,
   AssistantConversationContext,
   AssistantConversationMeta,
+  AssistantError,
   AssistantErrorCode,
   AssistantMessage,
   AssistantSnapshot,
@@ -20,6 +21,7 @@ import type {
   AssistantUsageBucket,
 } from "@tuckmark/assistant"
 
+import type { AssistantDemoPreset } from "./assistant-demo-presets.js"
 import type { AppContext } from "./types.js"
 
 export type {
@@ -350,10 +352,16 @@ type DemoConversation = {
 export class DemoAssistantClient implements AssistantClient {
   readonly #now: () => number
   readonly #conversations = new Map<string, DemoConversation>()
+  readonly #preset: AssistantDemoPreset | null
   #seeded = false
 
-  constructor(_context?: Pick<AppContext, "apiBasePath" | "mode" | "surface">, now = Date.now) {
+  constructor(
+    _context?: Pick<AppContext, "apiBasePath" | "mode" | "surface">,
+    now = Date.now,
+    preset: AssistantDemoPreset | null = null
+  ) {
     this.#now = now
+    this.#preset = preset
   }
 
   #seed(): void {
@@ -361,6 +369,10 @@ export class DemoAssistantClient implements AssistantClient {
       return
     }
     this.#seeded = true
+    if (this.#preset) {
+      this.#seedFromPreset(this.#preset)
+      return
+    }
     const now = this.#now()
     const conversation: DemoConversation = {
       meta: {
@@ -420,6 +432,57 @@ export class DemoAssistantClient implements AssistantClient {
     this.#conversations.set(conversation.meta.id, conversation)
   }
 
+  #seedFromPreset(preset: AssistantDemoPreset): void {
+    for (const meta of preset.conversations) {
+      const snap = preset.snapshots[meta.id]
+      if (!snap) {
+        continue
+      }
+      this.#conversations.set(meta.id, {
+        meta,
+        messages: [...snap.messages],
+        turns: [...snap.turns],
+        approvals: [...snap.approvals],
+        sequence: snap.sequence,
+        updatedAt: snap.updatedAt,
+        runningSince: snap.status === "running" ? this.#now() : null,
+        requestIds: new Set(),
+      })
+    }
+  }
+
+  /** Preset metadata the inspector renders alongside the panel. */
+  getPresetMeta(): {
+    id: string
+    title: string
+    proves: string
+    notes: readonly string[]
+    route: string
+    composer?: string
+    focusApprovalId?: string
+  } | null {
+    if (!this.#preset) {
+      return null
+    }
+    return {
+      id: this.#preset.id,
+      title: this.#preset.title,
+      proves: this.#preset.proves,
+      notes: this.#preset.notes,
+      route: this.#preset.route,
+      composer: this.#preset.composer,
+      focusApprovalId: this.#preset.focusApprovalId,
+    }
+  }
+
+  #presetStatusError(): AssistantError | null {
+    return this.#preset?.statusError ?? null
+  }
+
+  #presetAgnostic<T>(fallback: T, pick: (preset: AssistantDemoPreset) => T): T {
+    return this.#preset ? pick(this.#preset) : fallback
+  }
+
   #snapshot(conversation: DemoConversation): AssistantSnapshot {
     return {
       conversationId: conversation.meta.id,
@@ -429,29 +492,36 @@ export class DemoAssistantClient implements AssistantClient {
       turns: conversation.turns,
       messages: conversation.messages,
       approvals: conversation.approvals,
-      usage: DEMO_USAGE,
+      usage: this.#presetAgnostic(DEMO_USAGE, (preset) => preset.usage),
       updatedAt: conversation.updatedAt,
     }
   }
 
   async getStatus(): Promise<AssistantStatus> {
-    return {
-      configured: true,
-      model: "demo-model",
-      providerHost: "demo.local",
-      capabilities: {
-        provider: "openai-completions",
-        streaming: true,
-        toolCalls: true,
-        vision: false,
-        webSearch: false,
-      },
-      available: true,
+    const statusError = this.#presetStatusError()
+    if (statusError) {
+      throw new AssistantClientError(statusError.code, statusError.message, statusError.retryable)
     }
+    return this.#presetAgnostic(
+      {
+        configured: true,
+        model: "demo-model",
+        providerHost: "demo.local",
+        capabilities: {
+          provider: "openai-completions" as const,
+          streaming: true,
+          toolCalls: true,
+          vision: false,
+          webSearch: false as const,
+        },
+        available: true,
+      },
+      (preset) => preset.status
+    )
   }
 
   async getConfig(): Promise<AssistantConfigView> {
-    return DEMO_CONFIG_VIEW
+    return this.#presetAgnostic(DEMO_CONFIG_VIEW, (preset) => preset.config)
   }
 
   async saveConfig(input: AssistantConfigInput): Promise<AssistantConfigView> {
@@ -524,7 +594,9 @@ export class DemoAssistantClient implements AssistantClient {
       throw new AssistantClientError("conversation-not-found", "会话不存在。", false, 404)
     }
 
-    if (conversation.runningSince !== null) {
+    // A preset pins one exact state, so it must not be advanced by the
+    // scripted default turn. Only the free-form demo auto-completes.
+    if (this.#preset === null && conversation.runningSince !== null) {
       const elapsed = this.#now() - conversation.runningSince
       if (elapsed >= 1_200) {
         this.#completeTurn(conversation)
@@ -725,11 +797,14 @@ export class DemoAssistantClient implements AssistantClient {
   }
 
   async getUsage(): Promise<AssistantUsage> {
-    return DEMO_USAGE
+    return this.#presetAgnostic(DEMO_USAGE, (preset) => preset.usage)
   }
 
   async getTasks(): Promise<AssistantTaskSummary[]> {
     this.#seed()
+    if (this.#preset) {
+      return [...this.#preset.tasks]
+    }
     const tasks: AssistantTaskSummary[] = []
     for (const conversation of this.#conversations.values()) {
       const turn = conversation.turns[conversation.turns.length - 1]
@@ -752,14 +827,17 @@ export class DemoAssistantClient implements AssistantClient {
   }
 
   async getAudit(): Promise<AssistantAuditEntry[]> {
-    return DEMO_AUDIT
+    return this.#presetAgnostic(DEMO_AUDIT, (preset) => [...preset.audit])
   }
 }
 
 /** `null` means the current surface has no assistant transport at all. */
-export function createAssistantClient(context: AppContext): AssistantClient | null {
+export function createAssistantClient(
+  context: AppContext,
+  demoPreset: AssistantDemoPreset | null = null
+): AssistantClient | null {
   if (context.mode === "demo") {
-    return new DemoAssistantClient(context)
+    return new DemoAssistantClient(context, Date.now, demoPreset)
   }
   return null
 }
