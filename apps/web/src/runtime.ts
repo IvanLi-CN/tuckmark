@@ -67,7 +67,6 @@ export function resolveSurface(
 
 export type ResolveAppContextOverrides = {
   detongerWasmStatus?: DetongerWasmStatus
-  demoScene?: DemoSceneId
   demoShare?: DemoShareState
 }
 
@@ -86,12 +85,14 @@ export function resolveAppContext(
   const parsed = parseDemoRequest(search)
   // The `/demo/` build is demo-only, so a bare deep link (`/demo/canvas`) must
   // resolve to its route's scene rather than the formal runtime.
+  // Route-derived scenes belong to the demo-only build. On the runtime build a
+  // formal route must stay runtime even though it also maps to a scene id.
   const demoRouteScene = isDemoBuildTarget() ? routeToDemoScene(locationLike?.pathname ?? "") : null
   const resolved =
-    parsed.kind === "runtime" && (isDemoBuildTarget() || overrides?.demoScene)
+    parsed.kind === "runtime" && isDemoBuildTarget()
       ? {
           kind: "demo" as const,
-          sceneId: overrides?.demoScene ?? demoRouteScene ?? ("workbench" as const),
+          sceneId: demoRouteScene ?? ("workbench" as const),
           sceneSource: "default" as const,
           share: DEFAULT_DEMO_SHARE_STATE,
         }
@@ -118,14 +119,12 @@ export function resolveAppContext(
     basePath,
     mode,
     surface,
-    // An explicit `?demo=<scene>` always wins over a route-derived or
-    // story-override scene.
+    // `?demo=<scene-id>` names the scene; `demo=true` leaves it to the route.
     demo:
       resolved.kind === "demo"
         ? {
-            sceneId:
-              parsed.kind === "demo" ? parsed.sceneId : (overrides?.demoScene ?? resolved.sceneId),
-            explicitScene: parsed.kind === "demo" && parsed.sceneSource === "param",
+            sceneId: resolved.sceneId,
+            explicitScene: resolved.sceneSource === "param",
             share: overrides?.demoShare ?? resolved.share,
           }
         : null,

@@ -23,13 +23,15 @@ export type DemoBootstrapResult =
   | { kind: "failed"; reason: string }
 
 /**
- * The `/demo/` build target is demo-only, so a deep link like `/demo/canvas`
- * arrives without `?demo=`. The declared scene for that route must become demo
- * runtime state instead of silently rendering the formal runtime.
+ * Only the demo-only `/demo/` build target may derive a scene from the route:
+ * it serves `/demo/canvas` without `?demo=`. The runtime build must never take
+ * this path, because every formal route also maps to a scene id and would
+ * silently flip runtime into demo.
  */
 export function readEntryDemoRequest(
   search: string,
-  pathname: string
+  pathname: string,
+  options?: { demoOnlyBuild?: boolean }
 ): {
   search: string
   sceneId: DemoSceneId
@@ -38,7 +40,7 @@ export function readEntryDemoRequest(
   if (parsed.kind === "demo") {
     return { search, sceneId: parsed.sceneId }
   }
-  if (parsed.kind !== "runtime") {
+  if (parsed.kind !== "runtime" || !options?.demoOnlyBuild) {
     return null
   }
   const scene = routeToDemoScene(pathname)
@@ -59,12 +61,16 @@ let uninstallTransportGuard: (() => void) | null = null
  * before any live data stream subscribes. When installation fails the App must
  * show the safe error surface instead of falling back to the real backend.
  */
-export function ensureDemoBootstrap(search: string, pathname: string): DemoBootstrapResult {
+export function ensureDemoBootstrap(
+  search: string,
+  pathname: string,
+  options?: { demoOnlyBuild?: boolean }
+): DemoBootstrapResult {
   if (bootstrapResult) {
     return bootstrapResult
   }
 
-  const entry = readEntryDemoRequest(search, pathname)
+  const entry = readEntryDemoRequest(search, pathname, options)
   const parsed = entry ? parseDemoRequest(entry.search) : parseDemoRequest(search)
   if (parsed.kind === "runtime") {
     clearDemoRuntime()

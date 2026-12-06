@@ -71,6 +71,15 @@ export function parseDemoRequest(search: string): ParsedDemoRequest {
   return { kind: "scene-not-found", requested: raw }
 }
 
+/**
+ * True when this entry asked for demo at all (`?demo=...` or the demo build).
+ * Runtime entries must stay runtime even though every formal route has a scene
+ * id, so scene derivation is gated on this.
+ */
+export function isDemoDemoRequest(search: string): boolean {
+  return parseDemoRequest(search).kind !== "runtime"
+}
+
 export function writeDemoSearchParams(
   params: URLSearchParams,
   demo: { sceneId: DemoSceneId; share: DemoShareState }

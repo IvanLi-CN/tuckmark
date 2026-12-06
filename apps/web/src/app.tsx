@@ -15,7 +15,7 @@ import {
 import { DemoFailureSurface } from "./demo/demo-failure-surface.js"
 import { DEMO_SCENE_ROUTES, routeToDemoScene } from "./demo/demo-runtime.js"
 import { withDemoSearch } from "./demo/demo-url-state.js"
-import { resolveAppContext, resolveBasePath } from "./runtime.js"
+import { isDemoBuildTarget, resolveAppContext, resolveBasePath } from "./runtime.js"
 import type { AppContext } from "./types.js"
 
 const LazyWorkbenchApp = React.lazy(async () => {
@@ -50,7 +50,7 @@ function resolveBootstrap(props: AppProps, pathname: string): DemoBootstrapResul
     return { kind: props.context.mode === "demo" ? "demo" : "runtime" }
   }
   const search = typeof window === "undefined" ? "" : window.location.search
-  return ensureDemoBootstrap(search, pathname)
+  return ensureDemoBootstrap(search, pathname, { demoOnlyBuild: isDemoBuildTarget() })
 }
 
 /**
@@ -85,16 +85,8 @@ export function App(props: AppProps = {}) {
     resolveBasePath(import.meta.env as Record<string, string | undefined>)
   const requestedPathname =
     typeof window === "undefined" ? "" : resolveAppRoutePathname(window.location.pathname, basePath)
-  // The pathname is already base-path-free here, so it is the reliable scene
-  // source for a bare `/demo/canvas` deep link.
-  const demoRouteScene = routeToDemoScene(requestedPathname)
   const context =
-    props.context ??
-    resolveAppContext(
-      import.meta.env as Record<string, string | undefined>,
-      undefined,
-      demoRouteScene ? { demoScene: demoRouteScene } : undefined
-    )
+    props.context ?? resolveAppContext(import.meta.env as Record<string, string | undefined>)
   const bootstrap = resolveBootstrap(props, requestedPathname)
 
   if (bootstrap.kind === "scene-not-found" || bootstrap.kind === "failed") {

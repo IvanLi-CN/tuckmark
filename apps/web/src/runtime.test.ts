@@ -185,6 +185,37 @@ describe("resolveAppContext", () => {
   })
 })
 
+describe("runtime entries never become demo", () => {
+  const availableWasm = { available: true, reason: null }
+
+  it("keeps a formal route in runtime mode without a demo request", () => {
+    // Every formal route also maps to a demo scene id, so a route-derived scene
+    // must never flip the runtime build into demo.
+    for (const route of ["/system", "/templates", "/canvas", "/inventory"]) {
+      const context = resolveAppContext(
+        { TUCKMARK_WEB_SURFACE: "server-http", TUCKMARK_ENABLE_SERVER_SIDE_PRINT: "1" },
+        { search: "", pathname: route },
+        { detongerWasmStatus: availableWasm }
+      )
+
+      expect(context.mode).toBe("runtime")
+      expect(context.apiBasePath).toBe("/api")
+      expect(context.demo ?? null).toBeNull()
+    }
+  })
+
+  it("only derives a scene from the route when a demo request is present", () => {
+    const context = resolveAppContext(
+      { TUCKMARK_WEB_SURFACE: "server-http" },
+      { search: "?demo=true", pathname: "/templates" },
+      { detongerWasmStatus: availableWasm }
+    )
+
+    expect(context.mode).toBe("demo")
+    expect(context.demo?.explicitScene).toBe(false)
+  })
+})
+
 describe("resolveSurface", () => {
   it("accepts explicit browser-static configuration", () => {
     expect(resolveSurface({ TUCKMARK_WEB_SURFACE: "browser-static" }, "server-http")).toBe(
