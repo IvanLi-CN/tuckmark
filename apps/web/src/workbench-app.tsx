@@ -73,7 +73,9 @@ import { AppLaunchSplash } from "./app-launch-splash.js"
 import type { AssistantBatchApplyPayload, AssistantBatchTemplate } from "./assistant-batch.js"
 import { requestAssistantBatchApply } from "./assistant-batch.js"
 import { LazyBrowserAssistantClient } from "./assistant-browser/lazy-client.js"
+import { createAssistantClient } from "./assistant-client.js"
 import type { AssistantRouteContext } from "./assistant-context-chip.js"
+import { ASSISTANT_DEMO_PRESETS, resolveAssistantDemoPreset } from "./assistant-demo-presets.js"
 import { WorkbenchAssistant } from "./assistant-panel.js"
 import { formatPrintPathStateLabel, getPrintPathStateTone } from "./browser-direct-path.js"
 import type { BrowserPrintSource } from "./browser-print-payload.js"
@@ -1970,6 +1972,18 @@ function WorkbenchLayout({
   )
   const assistantControllerRef = React.useRef(controller)
   assistantControllerRef.current = controller
+  const isDemoMode = controller.context.mode === "demo"
+  const demoPresetId = isDemoMode ? searchParams.get("preset") : null
+  const demoPreset = React.useMemo(
+    () => (isDemoMode ? resolveAssistantDemoPreset(demoPresetId) : null),
+    [isDemoMode, demoPresetId]
+  )
+  // Demo mode runs the scripted client on the selected preset so the real Web
+  // demo page can reach every panel state, not just the one hard-coded scene.
+  const assistantDemoClient = React.useMemo(
+    () => (demoPreset ? createAssistantClient(controller.context, demoPreset) : null),
+    [controller.context, demoPreset]
+  )
   const assistantBrowserClient = React.useMemo(() => {
     if (controller.context.mode === "demo") return null
     const surface = controller.context.surface
@@ -2106,10 +2120,48 @@ function WorkbenchLayout({
               {modeLabel}
             </Badge>
           </div>
+          {isDemoMode ? (
+            // Demo scenes are discoverable from the page itself; a hidden query
+            // parameter is not an entry point.
+            <div className="tm-demo-scene" data-demo-scene-switcher>
+              <Select
+                value={demoPreset?.id ?? ASSISTANT_DEMO_PRESETS[0].id}
+                onValueChange={(value) => {
+                  void navigate(`${pathname}?demo=true&preset=${encodeURIComponent(value)}`, {
+                    replace: true,
+                  })
+                }}
+              >
+                <SelectTrigger aria-label="选择演示场景" className="h-8 min-w-[13rem] text-xs">
+                  <SelectValue placeholder="演示场景" />
+                </SelectTrigger>
+                <SelectContent>
+                  {ASSISTANT_DEMO_PRESETS.map((preset) => (
+                    <SelectItem key={preset.id} value={preset.id}>
+                      {preset.title}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs"
+                onClick={() => {
+                  void navigate(
+                    `/inspector?preset=${encodeURIComponent(demoPreset?.id ?? ASSISTANT_DEMO_PRESETS[0].id)}`
+                  )
+                }}
+              >
+                场景说明
+              </Button>
+            </div>
+          ) : null}
           <WorkbenchAssistant
             context={controller.context}
             routeContext={assistantRouteContext}
-            client={assistantBrowserClient ?? undefined}
+            client={assistantBrowserClient ?? assistantDemoClient ?? undefined}
             batchTemplates={assistantBatchTemplates}
             onApplyBatchRows={applyAssistantBatchRows}
             onOpenSystem={() => {

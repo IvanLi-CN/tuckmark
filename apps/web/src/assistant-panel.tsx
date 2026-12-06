@@ -521,13 +521,24 @@ function AssistantPanelBody({
         return
       }
       setConversations(nextConversations)
-      const stored = readStoredConversationId()
+      // A scripted scene pins the conversation it means to show; otherwise the
+      // last-used conversation from localStorage wins.
+      const preferred = client.getPreferredConversationId?.() ?? null
+      const stored = preferred ?? readStoredConversationId()
       const nextActive =
         nextConversations.find((conversation) => conversation.id === stored) ??
         nextConversations[0] ??
         null
       setActiveId(nextActive?.id ?? null)
       storeConversationId(nextActive?.id ?? null)
+      const initialComposer = client.getInitialComposer?.() ?? null
+      if (initialComposer !== null) {
+        setComposer(initialComposer)
+      }
+      const initialMode = client.getInitialMode?.() ?? null
+      if (initialMode !== null) {
+        setMode(initialMode)
+      }
     }
     void load()
     return () => {

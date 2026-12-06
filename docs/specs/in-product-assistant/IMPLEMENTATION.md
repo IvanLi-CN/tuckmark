@@ -35,7 +35,7 @@
 
 | Requirement | Status | Evidence |
 | --- | --- | --- |
-| `REQ-ASSISTANT-001` 运行面与降级 | 部分 | `browser-static`、`server-http` 均通过显式 browser client 进入面板；server runtime 已删除；本地 CORS 浏览器 E2E 已过；真实用户 provider 未跑。`/inspector?preset=<id>` 提供 11 个可切换场景，覆盖就绪/生成中/中断/provider 400/状态失败/待审批/无预览/已确认/未配置/用量/批量，与 Storybook 共用 `assistant-demo-presets.ts` 注册表。 |
+| `REQ-ASSISTANT-001` 运行面与降级 | 部分 | `browser-static`、`server-http` 均通过显式 browser client 进入面板；server runtime 已删除；本地 CORS 浏览器 E2E 已过；真实用户 provider 未跑。`/inspector?preset=<id>` 与 `?demo=true&preset=<id>`（header 场景选择器）提供 11 个可切换场景，覆盖就绪/生成中/中断/provider 400/状态失败/待审批/无预览/已确认/未配置/用量/批量，与 Storybook 共用 `assistant-demo-presets.ts` 注册表。 |
 | `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、错误分类、`/system` 表单与浏览器 E2E 已过；模型字段支持上游 `/models` 选项和手动输入；E2E 断言 key 只在 IndexedDB、请求带 Bearer、页面/已加载 bundle 不含 key；有清除配置按钮与单测。 |
 | `REQ-ASSISTANT-003` 会话、流式与恢复 | 部分 | `Chat` + AI SDK 流式、IndexedDB 消息、停止、预算；刷新与多标签 E2E 已过，job 按 tab/page 作用域标记 interrupted。 |
 | `REQ-ASSISTANT-004` 上下文与隐私 | 部分 | 沿用现有 context chip 与本地批量解析；浏览器 client 未新增完整草稿外发。 |

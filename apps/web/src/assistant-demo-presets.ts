@@ -43,6 +43,8 @@ export type AssistantDemoPreset = {
   readonly route: string
   /** Seeded composer text, when the scenario is about composing. */
   readonly composer?: string
+  /** Panel tab to open first, when the scenario is not about chatting. */
+  readonly initialMode?: "chat" | "batch"
   /** Pending or scripted approval to focus, when the scenario has one. */
   readonly focusApprovalId?: string
   /** Error surfaced by the status call, for provider-down scenarios. */
@@ -974,8 +976,9 @@ export const ASSISTANT_DEMO_PRESETS: readonly AssistantDemoPreset[] = [
     id: "batch",
     title: "批量 · 数据整理",
     proves: "批量入口把自由文本整理成可校验的表格行，再交回模板工作区。",
+    initialMode: "batch",
     notes: [
-      "面板切到「批量」标签",
+      "面板打开即是「批量」标签",
       "选择模板、粘贴文本、查看问题统计与预览表",
       "可「应用到模板表格」",
     ],

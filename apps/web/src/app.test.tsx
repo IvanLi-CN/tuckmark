@@ -3089,6 +3089,27 @@ describe("web workbench app", () => {
     expect(document.body.textContent).toContain("先选择一个 service-api 打印机。")
   })
 
+  it("renders the demo assistant scene from the selected preset", async () => {
+    await renderApp(demoContext, undefined, "/?demo=true&preset=approval")
+
+    // The scene switcher must be reachable from the page itself; a hidden query
+    // parameter is not an entry point.
+    expect(document.querySelector("[data-demo-scene-switcher]")).not.toBeNull()
+
+    // Opening the assistant must show the pinned preset scene.
+    await act(async () => {
+      const trigger = Array.from(document.querySelectorAll("button")).find(
+        (button) => button.getAttribute("aria-label") === "打开助手"
+      )
+      trigger?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      await flush(6)
+    })
+    await settleWorkbenchUi()
+
+    expect(document.body.textContent).toContain("保存模板候选")
+    expect(document.body.textContent).toContain("等待确认")
+  })
+
   it("keeps demo mode on the formal app surface without touching hardware APIs", async () => {
     const demoClient: ApiClient = {
       async listTemplates() {

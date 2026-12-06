@@ -10,6 +10,7 @@
 - 整页刷新不能恢复 provider 流；未完成 turn 标记 interrupted 并可重试，写工具不自动重放。
 - 工具名曾使用 `templates.list` 这类带点号的名字；OpenAI-compatible 上游按 function name 规范拒绝为 malformed 400。现已统一改为 `templates_list` 等合法标识符。
 - `demo` 原先只有一个写死的脚本场景，丰富状态只存在于 Storybook。现由 `assistant-demo-presets.ts` 单一注册表驱动运行时 `/inspector?preset=<id>` 与 Storybook；预设固定单一状态，不再被脚本化回合推进。
+- 首次落地时预设只挂在独立 `/inspector` 路由且 demo 页面无入口，`?demo=true` 仍走写死的单场景；现已把预设接入真实 Web demo 页面：header 场景选择器 + `preset` query 同步，面板首次打开按预设固定会话与标签页。
 
 ## Replacements / Background
 

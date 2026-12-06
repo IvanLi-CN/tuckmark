@@ -80,6 +80,15 @@ export interface AssistantClient {
   getAudit(): Promise<AssistantAuditEntry[]>
   clearConfig?(): Promise<void>
   listModels?(input?: AssistantConfigInput): Promise<string[]>
+  /**
+   * Conversation to open first. Demo scenes pin one exact state, so the stored
+   * conversation id from localStorage must not override the scene.
+   */
+  getPreferredConversationId?(): string | null
+  /** Text seeded into the composer when a scene is about composing. */
+  getInitialComposer?(): string | null
+  /** Panel tab a scene opens on. */
+  getInitialMode?(): "chat" | "batch" | null
   /** Optional push-based snapshot update; falls back to polling when absent. */
   subscribeSnapshot?(
     conversationId: string,
@@ -477,6 +486,18 @@ export class DemoAssistantClient implements AssistantClient {
 
   #presetStatusError(): AssistantError | null {
     return this.#preset?.statusError ?? null
+  }
+
+  getPreferredConversationId(): string | null {
+    return this.#preset?.activeConversationId ?? null
+  }
+
+  getInitialComposer(): string | null {
+    return this.#preset?.composer ?? null
+  }
+
+  getInitialMode(): "chat" | "batch" | null {
+    return this.#preset?.initialMode ?? null
   }
 
   #presetAgnostic<T>(fallback: T, pick: (preset: AssistantDemoPreset) => T): T {

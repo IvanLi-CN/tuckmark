@@ -30,7 +30,8 @@
 - `server-http` MUST 复用同一 harness；工具经现有 runtime store 访问 DEVD；MUST NOT 启动 server assistant runtime 或读取 `ai.json`。
 - `demo` MUST 使用脚本化 Mock 回复、工具卡与审批结果；MUST NOT 读取真实配置、密钥或数据目录，MUST NOT 发起网络请求。
 - `demo` MUST 提供可切换的场景预设，覆盖运行态（就绪/生成中/中断）、错误态（provider 400/状态读取失败）、门禁态（待审批/无预览/已确认）、未配置、用量预算与批量整理；每个预设 MUST 说明它证明的界面契约。
-- 场景预设 MUST 由一份共享注册表驱动，`/inspector?preset=<id>` 运行时入口与 Storybook 必须读取同一份数据；预设 MUST 固定单一状态，MUST NOT 被自由 demo 的脚本化回合推进。
+- 场景预设 MUST 由一份共享注册表驱动，`/inspector?preset=<id>`、`?demo=true&preset=<id>` 与 Storybook 必须读取同一份数据；预设 MUST 固定单一状态，MUST NOT 被自由 demo 的脚本化回合推进。
+- `?demo=true` 页面 MUST 自身暴露场景入口（header 场景选择器与「场景说明」），MUST NOT 只依赖手写 query 参数才能看到其它场景。
 - provider 不可用、CORS 被拒绝或配置无效时，历史会话 MUST 仍可读，提交 MUST 禁用，并 MUST 给出分类错误与修复入口。
 
 ### REQ-ASSISTANT-002 — 配置与密钥
