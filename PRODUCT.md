@@ -103,7 +103,7 @@ Mode selection is explicit and URL-first:
 
 - `?demo=<scene-id>`: enter `demo` at that scene
   (`workbench`, `templates`, `canvas`, `inventory`, `system`, `agent-import`)
-- `?demo=true`: enter `demo` at the workbench scene
+- `?demo=true`: enter `demo` on the current route (the workbench at `/`)
 - `?demo=false`, no query parameter: stay on `runtime`
 - `d_persona`, `d_network`, `d_data`: demo-only share state, never product parameters
 
