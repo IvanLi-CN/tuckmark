@@ -204,7 +204,7 @@ describe("runtime entries never become demo", () => {
     }
   })
 
-  it("only derives a scene from the route when a demo request is present", () => {
+  it("treats ?demo=true as demo without an explicit scene", () => {
     const context = resolveAppContext(
       { TUCKMARK_WEB_SURFACE: "server-http" },
       { search: "?demo=true", pathname: "/templates" },

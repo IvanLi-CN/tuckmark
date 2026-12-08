@@ -1,6 +1,6 @@
 import { isDemoRuntimeMode } from "../runtime-data-mode.js"
 
-type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">
+type StorageLike = Pick<Storage, "length" | "key" | "getItem" | "setItem" | "removeItem">
 
 const DEMO_KEY_PREFIX = "tuckmark.demo."
 
@@ -26,8 +26,11 @@ export function runtimeStorageKey(key: string): string {
   if (key.startsWith("tuckmark.demo.") || key.startsWith("tuckmark.demo:")) {
     return key
   }
-  if (key.startsWith("tuckmark.") || key.startsWith("tuckmark:")) {
+  if (key.startsWith("tuckmark.")) {
     return `${DEMO_KEY_PREFIX}${key.slice("tuckmark.".length)}`
+  }
+  if (key.startsWith("tuckmark:")) {
+    return `tuckmark.demo:${key.slice("tuckmark:".length)}`
   }
   return `${DEMO_KEY_PREFIX}${key}`
 }

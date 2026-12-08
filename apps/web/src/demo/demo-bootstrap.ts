@@ -1,3 +1,4 @@
+import { setRuntimeDataMode } from "../runtime-data-mode.js"
 import type { AppContext } from "../types.js"
 import {
   clearDemoRuntime,
@@ -14,7 +15,13 @@ import {
   type DemoSceneId,
   type DemoShareState,
 } from "./demo-types.js"
-import { DEMO_PARAM, parseDemoRequest, writeDemoSearchParams } from "./demo-url-state.js"
+import {
+  DEMO_PARAM,
+  DEMO_SCENE_FALLBACK,
+  joinDemoPath,
+  parseDemoRequest,
+  writeDemoSearchParams,
+} from "./demo-url-state.js"
 
 export type DemoBootstrapResult =
   | { kind: "runtime" }
@@ -43,10 +50,10 @@ export function readEntryDemoRequest(
   if (parsed.kind !== "runtime" || !options?.demoOnlyBuild) {
     return null
   }
-  const scene = routeToDemoScene(pathname)
-  if (!scene) {
-    return null
-  }
+  // The demo-only entry is demo everywhere: a path that has no scene mapping
+  // yet must still boot the demo runtime instead of silently falling back to
+  // the real one, which would drop the transport guard.
+  const scene = routeToDemoScene(pathname) ?? DEMO_SCENE_FALLBACK
   const params = new URLSearchParams(search)
   params.set(DEMO_PARAM, scene)
   return { search: `?${params.toString()}`, sceneId: scene }
@@ -74,6 +81,7 @@ export function ensureDemoBootstrap(
   const parsed = entry ? parseDemoRequest(entry.search) : parseDemoRequest(search)
   if (parsed.kind === "runtime") {
     clearDemoRuntime()
+    setRuntimeDataMode(null)
     bootstrapResult = { kind: "runtime" }
     return bootstrapResult
   }
@@ -94,11 +102,13 @@ export function ensureDemoBootstrap(
       explicitScene: parsed.sceneSource === "param",
       share: parsed.share,
     })
+    setRuntimeDataMode("demo")
     bootstrapResult = { kind: "demo" }
   } catch (error) {
     uninstallTransportGuard?.()
     uninstallTransportGuard = null
     clearDemoRuntime()
+    setRuntimeDataMode(null)
     bootstrapResult = {
       kind: "failed",
       reason: error instanceof Error ? error.message : String(error),
@@ -112,7 +122,7 @@ export function getDemoBootstrapResult(): DemoBootstrapResult | null {
 }
 
 /** Keeps the URL canonical (`demo=<scene-id>`) and mirrors the active scene. */
-export function syncDemoSceneToPath(pathname: string): void {
+export function syncDemoSceneToPath(pathname: string, basePath = ""): void {
   const scene = routeToDemoScene(pathname)
   if (!scene) {
     return
@@ -128,7 +138,7 @@ export function syncDemoSceneToPath(pathname: string): void {
     window.history.replaceState(
       window.history.state,
       "",
-      `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`
+      `${joinDemoPath(basePath, pathname)}${query ? `?${query}` : ""}${window.location.hash}`
     )
   }
 }
@@ -165,6 +175,7 @@ export function resetDemoBootstrapForTest(): void {
   uninstallTransportGuard?.()
   uninstallTransportGuard = null
   clearDemoRuntime()
+  setRuntimeDataMode(null)
   bootstrapResult = null
 }
 

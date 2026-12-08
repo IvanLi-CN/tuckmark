@@ -18,11 +18,6 @@ export type DemoShareState = {
   data: DemoDataMode
 }
 
-export type DemoRuntimeContext = {
-  sceneId: DemoSceneId
-  share: DemoShareState
-}
-
 export type DemoMutationRecord = {
   id: string
   kind: "print" | "preview" | "sync" | "data-directory" | "assistant" | "reset"

@@ -36,10 +36,15 @@ function readStoredDrafts(): Map<string, EphemeralCanvasDraft> {
 
 function writeStoredDrafts(drafts: Map<string, EphemeralCanvasDraft>): void {
   fallbackDrafts = new Map(drafts)
-  resolveRuntimeStorage()?.setItem(
-    runtimeStorageKey(STORAGE_KEY),
-    JSON.stringify(Object.fromEntries(drafts))
-  )
+  try {
+    resolveRuntimeStorage()?.setItem(
+      runtimeStorageKey(STORAGE_KEY),
+      JSON.stringify(Object.fromEntries(drafts))
+    )
+  } catch {
+    // Storage quota or a denied origin must not break canvas autosave; the
+    // in-memory fallback still serves the current session.
+  }
 }
 
 export function recordEphemeralCanvasDraft(

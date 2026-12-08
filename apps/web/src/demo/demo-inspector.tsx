@@ -19,7 +19,7 @@ import {
   subscribeDemoRuntime,
 } from "./demo-runtime.js"
 import type { DemoDataMode, DemoNetworkMode, DemoPersona, DemoSceneId } from "./demo-types.js"
-import { writeDemoSearchParams } from "./demo-url-state.js"
+import { joinDemoPath, writeDemoSearchParams } from "./demo-url-state.js"
 
 const SCENE_LABELS: Record<DemoSceneId, string> = {
   workbench: "工作台",
@@ -69,7 +69,7 @@ function useDemoRuntimeState(): DemoRuntimeState | null {
 }
 
 function buildShareUrl(state: DemoRuntimeState, basePath: string): string {
-  const path = `${basePath}${DEMO_SCENE_ROUTES[state.sceneId]}`
+  const path = joinDemoPath(basePath, DEMO_SCENE_ROUTES[state.sceneId])
   const params = writeDemoSearchParams(new URLSearchParams(), {
     sceneId: state.sceneId,
     share: state.share,
@@ -315,17 +315,19 @@ export function DemoInspector({ basePath, onNavigateScene }: DemoInspectorProps)
         ) : null}
       </aside>
 
-      <button
-        type="button"
-        className="tm-demo-inspector__bubble"
-        aria-label="打开 Demo Inspector"
-        onClick={() => setCompactOpen(true)}
-      >
-        <SlidersHorizontal className="size-4" />
-      </button>
+      {compactOpen ? null : (
+        <button
+          type="button"
+          className="tm-demo-inspector__bubble"
+          aria-label="打开 Demo Inspector"
+          onClick={() => setCompactOpen(true)}
+        >
+          <SlidersHorizontal className="size-4" />
+        </button>
+      )}
 
       <Sheet open={compactOpen} onOpenChange={setCompactOpen}>
-        <SheetContent side="bottom" aria-describedby={undefined}>
+        <SheetContent side="bottom" className="tm-demo-inspector__sheet">
           <SheetHeader>
             <SheetTitle>Demo Inspector</SheetTitle>
             <SheetDescription>

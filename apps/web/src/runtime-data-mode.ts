@@ -18,8 +18,3 @@ export function isDemoRuntimeMode(): boolean {
 export function getRuntimeDataMode(): AppMode | null {
   return runtimeDataMode
 }
-
-/** Test seam: forget the installed mode without touching storage. */
-export function resetRuntimeDataModeForTest(): void {
-  runtimeDataMode = null
-}

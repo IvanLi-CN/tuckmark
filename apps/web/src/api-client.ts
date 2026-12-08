@@ -302,26 +302,30 @@ function readDemoShare(): { network: DemoNetworkMode; data: DemoDataMode } {
   }
 }
 
+/**
+ * Module-level so `Object.create`-derived story clients keep working: a private
+ * `#method` would fail its brand check on a prototype clone.
+ */
+function assertSimulatedNetwork(): void {
+  const { network } = readDemoShare()
+  if (network === "offline") {
+    throw new Error("演示断网：本次请求在模拟层被拒绝，未发出真实网络请求。")
+  }
+  if (network === "failing") {
+    throw new Error("演示接口失败：这是模拟的失败响应，真实后端未被调用。")
+  }
+}
+
 export class DemoApiClient implements ApiClient {
   constructor(readonly context: AppContext) {}
 
-  #assertSimulatedNetwork(): void {
-    const { network } = readDemoShare()
-    if (network === "offline") {
-      throw new Error("演示断网：本次请求在模拟层被拒绝，未发出真实网络请求。")
-    }
-    if (network === "failing") {
-      throw new Error("演示接口失败：这是模拟的失败响应，真实后端未被调用。")
-    }
-  }
-
   async listTemplates(): Promise<Template[]> {
-    this.#assertSimulatedNetwork()
+    assertSimulatedNetwork()
     return readDemoShare().data === "empty" ? [] : fallbackTemplates
   }
 
   async listPrinters(): Promise<Printer[]> {
-    this.#assertSimulatedNetwork()
+    assertSimulatedNetwork()
     return readDemoShare().data === "empty" ? [] : seededPrinters
   }
 
@@ -329,7 +333,7 @@ export class DemoApiClient implements ApiClient {
     printerId: string
     printerName?: string
   }): Promise<PrinterProbeResult> {
-    this.#assertSimulatedNetwork()
+    assertSimulatedNetwork()
     await sleep(360)
     return {
       ok: true,
@@ -356,27 +360,27 @@ export class DemoApiClient implements ApiClient {
   }
 
   async previewTemplate(input: PreviewTemplateInput): Promise<PreviewResult> {
-    this.#assertSimulatedNetwork()
+    assertSimulatedNetwork()
     await sleep(420)
     recordDemoMutation({ kind: "preview", label: `模拟预览模板 ${input.templateId}` })
     return previewTemplateInBrowser(input)
   }
 
   async previewCanvas(input: PreviewCanvasInput): Promise<PreviewResult> {
-    this.#assertSimulatedNetwork()
+    assertSimulatedNetwork()
     await sleep(420)
     return previewCanvasInBrowser(input)
   }
 
   async previewSafeText(input: PreviewSafeTextInput): Promise<PreviewResult> {
-    this.#assertSimulatedNetwork()
+    assertSimulatedNetwork()
     await sleep(360)
     return previewSafeTextInBrowser(input)
   }
 
   async printArtifact(input: PrintArtifactInput): Promise<PrintResult> {
     assertDemoWriteAllowed()
-    this.#assertSimulatedNetwork()
+    assertSimulatedNetwork()
     await sleep(980)
     recordDemoMutation({
       kind: "print",
@@ -390,7 +394,7 @@ export class DemoApiClient implements ApiClient {
 
   async printTemplate(input: PrintTemplateInput): Promise<PrintResult> {
     assertDemoWriteAllowed()
-    this.#assertSimulatedNetwork()
+    assertSimulatedNetwork()
     const preview = await this.previewTemplate(input)
     await sleep(980)
     recordDemoMutation({ kind: "print", label: `模拟打印模板 ${input.templateId}` })
@@ -407,7 +411,7 @@ export class DemoApiClient implements ApiClient {
 
   async printCanvas(input: PrintCanvasInput): Promise<PrintResult> {
     assertDemoWriteAllowed()
-    this.#assertSimulatedNetwork()
+    assertSimulatedNetwork()
     const preview = await this.previewCanvas(input)
     await sleep(980)
     recordDemoMutation({ kind: "print", label: `模拟打印画布 ${input.canvas.id}` })
@@ -424,7 +428,7 @@ export class DemoApiClient implements ApiClient {
 
   async printSafeText(input: PrintSafeTextInput): Promise<PrintResult> {
     assertDemoWriteAllowed()
-    this.#assertSimulatedNetwork()
+    assertSimulatedNetwork()
     const preview = await this.previewSafeText(input)
     await sleep(980)
     recordDemoMutation({ kind: "print", label: `模拟打印文本 ${input.title}` })

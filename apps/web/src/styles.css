@@ -4951,7 +4951,15 @@
   cursor: pointer;
 }
 
+/* The drawer has a fixed height, so only the body scrolls. */
+.tm-demo-inspector__sheet {
+  display: flex;
+  flex-direction: column;
+}
+
 .tm-demo-inspector__sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
   padding: 0 24px 24px;
 }
@@ -4964,10 +4972,6 @@
 
   .tm-demo-inspector__bubble {
     display: inline-flex;
-  }
-
-  .tm-demo-inspector__sheet-body .tm-demo-inspector__bubble {
-    display: none;
   }
 }
 

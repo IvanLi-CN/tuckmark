@@ -87,3 +87,16 @@ test("server-http canvas restores the DEVD working copy and ignores browser draf
 
   await expect(page.getByText("当前草稿：DEVD Shipping Draft")).toBeVisible()
 })
+
+test("server-http demo entries stay demo and never build a protocol-relative URL", async ({
+  page,
+}) => {
+  const pageErrors: string[] = []
+  page.on("pageerror", (error) => pageErrors.push(error.message))
+
+  await page.goto("/?demo=canvas")
+
+  await expect(page.getByText("Demo mode", { exact: false }).first()).toBeVisible()
+  await expect(page).toHaveURL(/\/canvas\?demo=canvas$/u)
+  expect(pageErrors).toEqual([])
+})

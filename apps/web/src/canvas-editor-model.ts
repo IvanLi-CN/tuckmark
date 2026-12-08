@@ -1230,16 +1230,38 @@ export function listStoredDraftDocuments(): Array<{
   presetId: string
   draft: CanvasDraftDocument
 }> {
+  const storage = resolveRuntimeStorage()
+  if (!storage) {
+    return []
+  }
+  // Draft keys are keyed by preset id, and system-template drafts use the
+  // template id, which is not part of CANVAS_PRESETS. Enumerate the storage
+  // namespace so cleanup and migration see every saved draft.
+  const prefix = runtimeStorageKey(DRAFT_STORAGE_PREFIX)
+  const presetIds: string[] = []
+  const seen = new Set<string>()
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index)
+    if (!key?.startsWith(prefix)) {
+      continue
+    }
+    const presetId = key.slice(prefix.length)
+    if (!presetId || seen.has(presetId)) {
+      continue
+    }
+    seen.add(presetId)
+    presetIds.push(presetId)
+  }
   const items: Array<{
     presetId: string
     draft: CanvasDraftDocument
   }> = []
-  for (const preset of CANVAS_PRESETS) {
-    const draft = loadStoredDraftDocument(preset.id)
+  for (const presetId of presetIds) {
+    const draft = loadStoredDraftDocument(presetId)
     if (!draft) {
       continue
     }
-    items.push({ presetId: preset.id, draft })
+    items.push({ presetId, draft })
   }
   return items
 }

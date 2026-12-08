@@ -1,5 +1,6 @@
 import { Button } from "../components/ui/button.js"
 import type { DemoBootstrapResult } from "./demo-bootstrap.js"
+import { resolveRuntimeEntryPath } from "./demo-url-state.js"
 
 const STATUS_BY_KIND: Record<"scene-not-found" | "failed", { title: string; detail: string }> = {
   "scene-not-found": {
@@ -47,7 +48,7 @@ export function DemoFailureSurface({ result, basePath }: DemoFailureSurfaceProps
             type="button"
             variant="outline"
             onClick={() => {
-              window.location.assign(`${basePath}/`)
+              window.location.assign(resolveRuntimeEntryPath(basePath))
             }}
           >
             进入正式运行时

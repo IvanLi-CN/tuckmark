@@ -107,7 +107,9 @@ import { DataDirectoryNudgeToast } from "./data-directory-nudge-toast.js"
 import { DataReplacementOverlay } from "./data-replacement-overlay.js"
 import { syncDemoSceneToPath } from "./demo/demo-bootstrap.js"
 import { DemoInspector } from "./demo/demo-inspector.js"
-import { DEMO_SCENE_ROUTES } from "./demo/demo-runtime.js"
+import { DEMO_SCENE_ROUTES, getDemoRuntime } from "./demo/demo-runtime.js"
+import { DEFAULT_DEMO_SHARE_STATE } from "./demo/demo-types.js"
+import { joinDemoPath, writeDemoSearchParams } from "./demo/demo-url-state.js"
 import { buildInputFromTemplate, defaultDraftRenderOptions } from "./demo-data.js"
 import { DraftProcessingLayout } from "./draft-processing-layout.js"
 import { DRAFT_PROCESSING_ROUTE_PATH, isDraftProcessingPath } from "./draft-processing-route.js"
@@ -2145,7 +2147,22 @@ function WorkbenchLayout({
       {controller.context.mode === "demo" ? (
         <DemoInspector
           basePath={controller.context.basePath}
-          onNavigateScene={(scene) => void navigate(DEMO_SCENE_ROUTES[scene])}
+          onNavigateScene={(scene) => {
+            const route = DEMO_SCENE_ROUTES[scene]
+            if (scene !== "agent-import") {
+              void navigate(route)
+              return
+            }
+            // Agent Import is its own top-level entry rendered outside the
+            // workbench router, so it cannot be reached by a router push.
+            const params = writeDemoSearchParams(new URLSearchParams(), {
+              sceneId: scene,
+              share: getDemoRuntime()?.share ?? DEFAULT_DEMO_SHARE_STATE,
+            })
+            window.location.assign(
+              `${joinDemoPath(controller.context.basePath, route)}?${params.toString()}`
+            )
+          }}
         />
       ) : null}
     </div>
@@ -4766,12 +4783,14 @@ function WorkbenchRootRouteComponent() {
   const pathname = useWorkbenchPathname()
   const isDraftProcessing = isDraftProcessingPath(pathname)
 
+  const { basePath, mode: runtimeMode } = controller.context
+
   React.useEffect(() => {
-    if (controller.context.mode !== "demo") {
+    if (runtimeMode !== "demo") {
       return
     }
-    syncDemoSceneToPath(pathname)
-  }, [controller.context.mode, pathname])
+    syncDemoSceneToPath(pathname, basePath)
+  }, [basePath, pathname, runtimeMode])
 
   return (
     <>

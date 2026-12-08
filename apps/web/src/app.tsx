@@ -14,9 +14,16 @@ import {
 } from "./demo/demo-bootstrap.js"
 import { DemoFailureSurface } from "./demo/demo-failure-surface.js"
 import { DEMO_SCENE_ROUTES, routeToDemoScene } from "./demo/demo-runtime.js"
-import { withDemoSearch } from "./demo/demo-url-state.js"
-import { isDemoBuildTarget, resolveAppContext, resolveBasePath } from "./runtime.js"
+import { joinDemoPath } from "./demo/demo-url-state.js"
+import {
+  isDemoBuildTarget,
+  resolveAppContext,
+  resolveAppRoutePathname,
+  resolveBasePath,
+} from "./runtime.js"
 import type { AppContext } from "./types.js"
+
+export { resolveAppRoutePathname } from "./runtime.js"
 
 const LazyWorkbenchApp = React.lazy(async () => {
   const module = await import("./workbench-app.js")
@@ -31,17 +38,6 @@ export type AppProps = {
   client?: ApiClient
   context?: AppContext
   bootstrapState?: AppBootstrapState
-}
-
-export function resolveAppRoutePathname(pathname: string, basePath = ""): string {
-  const normalizedBasePath = basePath.replace(/\/+$/u, "")
-  if (
-    normalizedBasePath &&
-    (pathname === normalizedBasePath || pathname.startsWith(`${normalizedBasePath}/`))
-  ) {
-    return pathname.slice(normalizedBasePath.length) || "/"
-  }
-  return pathname
 }
 
 function resolveBootstrap(props: AppProps, pathname: string): DemoBootstrapResult {
@@ -68,7 +64,7 @@ function resolveCanonicalDemoPath(pathname: string, basePath: string, context: A
   if (routeToDemoScene(pathname) === scene) {
     return pathname
   }
-  const nextPath = `${basePath}${route}`
+  const nextPath = joinDemoPath(basePath, route)
   if (typeof window !== "undefined") {
     window.history.replaceState(
       window.history.state,
@@ -76,7 +72,9 @@ function resolveCanonicalDemoPath(pathname: string, basePath: string, context: A
       `${nextPath}${window.location.search}${window.location.hash}`
     )
   }
-  return nextPath
+  // Callers test app-relative paths, so the rewrite result must not carry the
+  // entry base; the history entry above already keeps it.
+  return route
 }
 
 export function App(props: AppProps = {}) {

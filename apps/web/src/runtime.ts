@@ -3,7 +3,7 @@ import {
   resolveConfiguredBrowserDirectPathState,
 } from "./browser-direct-path.js"
 import { routeToDemoScene } from "./demo/demo-runtime.js"
-import type { DemoSceneId, DemoShareState } from "./demo/demo-types.js"
+import type { DemoShareState } from "./demo/demo-types.js"
 import { DEFAULT_DEMO_SHARE_STATE } from "./demo/demo-types.js"
 import { parseDemoRequest } from "./demo/demo-url-state.js"
 import type { AppContext, AppMode, AppSurface, PrintPathState } from "./types.js"
@@ -54,6 +54,18 @@ export function resolveBasePath(env: Record<string, string | undefined>): string
   return base ? normalizeBasePath(base) : ""
 }
 
+/** Strips an entry base so route tables always see app-relative paths. */
+export function resolveAppRoutePathname(pathname: string, basePath = ""): string {
+  const normalizedBasePath = basePath.replace(/\/+$/u, "")
+  if (
+    normalizedBasePath &&
+    (pathname === normalizedBasePath || pathname.startsWith(`${normalizedBasePath}/`))
+  ) {
+    return pathname.slice(normalizedBasePath.length) || "/"
+  }
+  return pathname
+}
+
 export function resolveSurface(
   env: Record<string, string | undefined>,
   fallback: AppSurface = resolveInjectedSurfaceFallback()
@@ -83,11 +95,14 @@ export function resolveAppContext(
   const surface = resolveSurface(env)
   const search = locationLike?.search ?? ""
   const parsed = parseDemoRequest(search)
+  const basePath = resolveBasePath(env)
   // The `/demo/` build is demo-only, so a bare deep link (`/demo/canvas`) must
   // resolve to its route's scene rather than the formal runtime.
   // Route-derived scenes belong to the demo-only build. On the runtime build a
   // formal route must stay runtime even though it also maps to a scene id.
-  const demoRouteScene = isDemoBuildTarget() ? routeToDemoScene(locationLike?.pathname ?? "") : null
+  const demoRouteScene = isDemoBuildTarget()
+    ? routeToDemoScene(resolveAppRoutePathname(locationLike?.pathname ?? "", basePath))
+    : null
   const resolved =
     parsed.kind === "runtime" && isDemoBuildTarget()
       ? {
@@ -100,7 +115,6 @@ export function resolveAppContext(
   // A demo request never degrades into runtime: an unknown scene stays a demo
   // request and is rejected by the bootstrap gate instead of leaking live data.
   const mode: AppMode = resolved.kind === "runtime" ? "runtime" : "demo"
-  const basePath = resolveBasePath(env)
   const browserDirectEnabled = envFlagEnabled(env, "TUCKMARK_ENABLE_BROWSER_DIRECT_PRINT", true)
   const serviceApiEnabled = envFlagEnabled(env, "TUCKMARK_ENABLE_SERVER_SIDE_PRINT", false)
   const resolvedDetongerWasmStatus = overrides?.detongerWasmStatus ?? detongerWasmStatus

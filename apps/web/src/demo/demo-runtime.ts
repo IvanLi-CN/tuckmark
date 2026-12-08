@@ -5,7 +5,7 @@ import {
   type DemoSceneId,
   type DemoShareState,
 } from "./demo-types.js"
-import { writeDemoSearchParams } from "./demo-url-state.js"
+import { parseDemoRequest, writeDemoSearchParams } from "./demo-url-state.js"
 
 const MAX_MUTATIONS = 20
 const MAX_VIOLATIONS = 20
@@ -23,6 +23,7 @@ type Listener = () => void
 
 let state: DemoRuntimeState | null = null
 const listeners = new Set<Listener>()
+let popStateInstalled = false
 
 function emit(): void {
   for (const listener of listeners) {
@@ -30,40 +31,27 @@ function emit(): void {
   }
 }
 
+/**
+ * Share state is URL-first, so back/forward must adopt the entry it landed on.
+ * `setDemoShareState` replaces the current entry and therefore never fires this.
+ */
+function handlePopState(): void {
+  if (!state || typeof window === "undefined") {
+    return
+  }
+  const parsed = parseDemoRequest(window.location.search)
+  if (parsed.kind !== "demo") {
+    return
+  }
+  state = { ...state, share: { ...DEFAULT_DEMO_SHARE_STATE, ...parsed.share } }
+  emit()
+}
+
 function createId(prefix: string): string {
   return `${prefix}-${crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`}`
 }
 
-export const DEMO_SCENE_ROUTES: Record<DemoSceneId, string> = {
-  workbench: "/",
-  templates: "/templates",
-  canvas: "/canvas",
-  inventory: "/inventory",
-  system: "/system",
-  "agent-import": "/agent-import/demo",
-}
-
-export function routeToDemoScene(pathname: string): DemoSceneId | null {
-  if (/^\/agent-import\//u.test(pathname)) {
-    return "agent-import"
-  }
-  const normalized = pathname.replace(/\/+$/u, "") || "/"
-  switch (normalized) {
-    case "/":
-      return "workbench"
-    case "/templates":
-      return "templates"
-    case "/canvas":
-    case "/canvas/draft-processing":
-      return "canvas"
-    case "/inventory":
-      return "inventory"
-    case "/system":
-      return "system"
-    default:
-      return null
-  }
-}
+export { DEMO_SCENE_ROUTES, routeToDemoScene } from "./demo-url-state.js"
 
 export function installDemoRuntime(args: {
   sceneId: DemoSceneId
@@ -77,20 +65,24 @@ export function installDemoRuntime(args: {
     mutations: [],
     violations: [],
   }
+  if (typeof window !== "undefined" && !popStateInstalled) {
+    window.addEventListener("popstate", handlePopState)
+    popStateInstalled = true
+  }
   emit()
 }
 
 export function clearDemoRuntime(): void {
+  if (typeof window !== "undefined" && popStateInstalled) {
+    window.removeEventListener("popstate", handlePopState)
+    popStateInstalled = false
+  }
   state = null
   emit()
 }
 
 export function getDemoRuntime(): DemoRuntimeState | null {
   return state
-}
-
-export function isDemoRuntime(): boolean {
-  return state !== null
 }
 
 export function isDemoRuntimeInstalled(): boolean {
