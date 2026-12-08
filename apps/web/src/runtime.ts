@@ -2,7 +2,9 @@ import {
   type DetongerWasmStatus,
   resolveConfiguredBrowserDirectPathState,
 } from "./browser-direct-path.js"
-import type { AppContext, AppSurface } from "./types.js"
+import type { DemoShareState } from "./demo/demo-types.js"
+import { parseDemoRequest } from "./demo/demo-url-state.js"
+import type { AppContext, AppMode, AppSurface, PrintPathState } from "./types.js"
 import detongerWasmStatus from "./wasm/pkg/detonger_wasm_status.js"
 
 declare const __TUCKMARK_WEB_SURFACE__: AppSurface
@@ -20,11 +22,6 @@ function normalizeBasePath(value: string): string {
     return ""
   }
   return trimTrailingSlash(value)
-}
-
-function parseDemoParam(search: string): AppContext["mode"] {
-  const params = new URLSearchParams(search)
-  return params.get("demo") === "true" ? "demo" : "runtime"
 }
 
 function envFlagEnabled(
@@ -49,6 +46,18 @@ export function resolveBasePath(env: Record<string, string | undefined>): string
   return base ? normalizeBasePath(base) : ""
 }
 
+/** Strips an entry base so route tables always see app-relative paths. */
+export function resolveAppRoutePathname(pathname: string, basePath = ""): string {
+  const normalizedBasePath = basePath.replace(/\/+$/u, "")
+  if (
+    normalizedBasePath &&
+    (pathname === normalizedBasePath || pathname.startsWith(`${normalizedBasePath}/`))
+  ) {
+    return pathname.slice(normalizedBasePath.length) || "/"
+  }
+  return pathname
+}
+
 export function resolveSurface(
   env: Record<string, string | undefined>,
   fallback: AppSurface = resolveInjectedSurfaceFallback()
@@ -60,43 +69,66 @@ export function resolveSurface(
   return fallback
 }
 
+export type ResolveAppContextOverrides = {
+  detongerWasmStatus?: DetongerWasmStatus
+  demoShare?: DemoShareState
+}
+
 export function resolveAppContext(
   env: Record<string, string | undefined>,
   locationLike:
     | {
         search: string
+        pathname?: string
       }
     | undefined = typeof window !== "undefined" ? window.location : undefined,
-  overrides?: {
-    detongerWasmStatus?: DetongerWasmStatus
-  }
+  overrides?: ResolveAppContextOverrides
 ): AppContext {
   const surface = resolveSurface(env)
-  const mode = parseDemoParam(locationLike?.search ?? "")
+  const search = locationLike?.search ?? ""
+  const parsed = parseDemoRequest(search)
   const basePath = resolveBasePath(env)
+  // Demo is only ever entered through an explicit URL request. Every formal
+  // route also maps to a scene id, so deriving a scene from the route would
+  // silently flip the runtime surface into demo.
+  const resolved = parsed
+  // A demo request never degrades into runtime: an unknown scene stays a demo
+  // request and is rejected by the bootstrap gate instead of leaking live data.
+  const mode: AppMode = resolved.kind === "runtime" ? "runtime" : "demo"
   const browserDirectEnabled = envFlagEnabled(env, "TUCKMARK_ENABLE_BROWSER_DIRECT_PRINT", true)
   const serviceApiEnabled = envFlagEnabled(env, "TUCKMARK_ENABLE_SERVER_SIDE_PRINT", false)
   const resolvedDetongerWasmStatus = overrides?.detongerWasmStatus ?? detongerWasmStatus
+  const serviceApiPrintPath: PrintPathState =
+    mode === "demo"
+      ? "mocked"
+      : surface === "server-http"
+        ? serviceApiEnabled
+          ? "available"
+          : "disabled"
+        : "disabled"
 
   return {
-    apiBasePath: surface === "server-http" ? "/api" : "",
+    // Demo surfaces never address a real API origin, whatever the build surface.
+    apiBasePath: surface === "server-http" && mode === "runtime" ? "/api" : "",
     basePath,
     mode,
     surface,
+    // `?demo=<scene-id>` names the scene; `demo=true` leaves it to the route.
+    demo:
+      resolved.kind === "demo"
+        ? {
+            sceneId: resolved.sceneId,
+            explicitScene: resolved.sceneSource === "param",
+            share: overrides?.demoShare ?? resolved.share,
+          }
+        : null,
     capabilities: {
       browserDirectPrintPath: resolveConfiguredBrowserDirectPathState(
         mode,
         browserDirectEnabled,
         resolvedDetongerWasmStatus
       ),
-      serviceApiPrintPath:
-        mode === "demo"
-          ? "mocked"
-          : surface === "server-http"
-            ? serviceApiEnabled
-              ? "available"
-              : "disabled"
-            : "disabled",
+      serviceApiPrintPath,
     },
   }
 }

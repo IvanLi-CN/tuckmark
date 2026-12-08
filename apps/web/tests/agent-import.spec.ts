@@ -3,8 +3,10 @@ import { expect, test } from "@playwright/test"
 test.describe("agent-assisted inventory intake", () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 1000 })
-    await page.goto(`/?__tuckmark_redirect__=${encodeURIComponent("/agent-import/demo?ui_demo=1")}`)
-    await expect(page).toHaveURL(/\/agent-import\/demo\?ui_demo=1/u)
+    await page.goto(
+      `/?__tuckmark_redirect__=${encodeURIComponent("/agent-import/demo?demo=agent-import")}`
+    )
+    await expect(page).toHaveURL(/\/agent-import\/demo\?demo=agent-import/u)
   })
 
   test("separates new and restock items while keeping attention non-blocking", async ({ page }) => {

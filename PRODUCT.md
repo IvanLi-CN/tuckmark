@@ -97,19 +97,35 @@ The product exposes two explicit Web surfaces:
 The product exposes two explicit Web modes:
 
 - `runtime`: the formal product path
-- `demo`: Mock API behavior with real hardware capability disabled
+- `demo`: a controlled subset of the same app surface, backed by mock transport
 
-Mode selection is explicit:
+Mode selection is explicit and URL-first:
 
-- `?demo=true`: enter `demo`
-- `?demo=false`: stay on `runtime`
-- no query parameter: stay on `runtime`
+- `?demo=<scene-id>`: enter `demo` at that scene
+  (`workbench`, `templates`, `canvas`, `inventory`, `system`, `agent-import`)
+- `?demo=true`: enter `demo` on the current route (the workbench at `/`)
+- `?demo=false`, no query parameter: stay on `runtime`
+- `d_persona`, `d_network`, `d_data`: demo-only share state, never product parameters
+
+The demo runtime is a bootstrap precondition, not a flag on the live app:
+
+- demo runtime state and the transport guard install before authentication,
+  initial data requests, and live stream subscriptions
+- the transport guard blocks `/api/**`, `/health`, and cross-origin requests, so
+  a demo session cannot reach a real backend, even on the `server-http` build
+- an unknown scene or a failed install stops at the demo error surface; the app
+  never degrades into `runtime`
 
 `browser-static` and `server-http` keep the same formal route structure. Demo
-behavior must never fork into a separate demo-only page tree.
+behavior must never fork into a separate demo-only page tree; the demo mode
+shares this app tree, route tree, and transport contract.
 
 Static deployments keep browser history routing semantics and must ship a
-`404.html` fallback for deep-link recovery.
+`404.html` fallback for deep-link recovery, so a copied demo link recovers into
+the demo entry instead of the docs or runtime entry.
+
+The Pages artifact contains the single `browser-static` app at `/`, including
+the PWA contract. Demo is a mode on that entry, not a second build target.
 
 `browser-static` is a Progressive Web App after the first successful online
 load. It precaches the workbench app shell and static runtime assets so the

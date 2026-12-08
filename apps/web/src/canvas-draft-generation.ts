@@ -1,8 +1,7 @@
-import { isDemoRuntimeMode } from "./runtime-data-mode.js"
+import { resolveRuntimeStorage, runtimeStorageKey } from "./demo/runtime-storage.js"
 import type { CanvasDraftSource } from "./types.js"
 
 const STORAGE_KEY = "tuckmark.canvas-draft-generation.v1"
-const DEMO_STORAGE_KEY = "tuckmark.demo.canvas-draft-generation.v1"
 
 let memoryGenerations: Record<string, number> = {}
 
@@ -17,18 +16,13 @@ function getSourceKey(source: CanvasDraftSource): string {
   }
 }
 
-function getStorageKey(): string {
-  return isDemoRuntimeMode() ? DEMO_STORAGE_KEY : STORAGE_KEY
-}
-
 function readGenerations(): Record<string, number> {
-  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
+  const raw = resolveRuntimeStorage()?.getItem(runtimeStorageKey(STORAGE_KEY))
+  if (!raw) {
     return memoryGenerations
   }
-
   try {
-    const raw = window.localStorage.getItem(getStorageKey())
-    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+    const parsed = JSON.parse(raw) as Record<string, unknown>
     return Object.fromEntries(
       Object.entries(parsed).filter(
         ([, value]) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0
@@ -41,10 +35,7 @@ function readGenerations(): Record<string, number> {
 
 function writeGenerations(generations: Record<string, number>): void {
   memoryGenerations = generations
-  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
-    return
-  }
-  window.localStorage.setItem(getStorageKey(), JSON.stringify(generations))
+  resolveRuntimeStorage()?.setItem(runtimeStorageKey(STORAGE_KEY), JSON.stringify(generations))
 }
 
 export class CanvasDraftGenerationChangedError extends Error {
@@ -77,9 +68,5 @@ export function advanceCanvasDraftGeneration(source: CanvasDraftSource): number 
 
 export function resetCanvasDraftGenerationsForTest(): void {
   memoryGenerations = {}
-  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
-    return
-  }
-  window.localStorage.removeItem(STORAGE_KEY)
-  window.localStorage.removeItem(DEMO_STORAGE_KEY)
+  resolveRuntimeStorage()?.removeItem(runtimeStorageKey(STORAGE_KEY))
 }

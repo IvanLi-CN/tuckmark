@@ -528,7 +528,7 @@ export function resolvePublicBase(
 }
 
 export default defineConfig(({ command, mode }) => {
-  const env = loadEnv(mode, process.cwd(), "")
+  const env = { ...loadEnv(mode, process.cwd(), ""), ...process.env } as Record<string, string>
   const surface = resolveBuildSurface(env)
   const runtimeBuildMetadata = resolveRuntimeBuildMetadata(env)
   const appVersion = runtimeBuildMetadata.appVersion

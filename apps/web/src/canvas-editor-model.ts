@@ -16,6 +16,7 @@ import {
 } from "../../../packages/core/src/web.js"
 
 import type { BrowserPrintSource } from "./browser-print-payload.js"
+import { resolveRuntimeStorage, runtimeStorageKey } from "./demo/runtime-storage.js"
 import {
   DEFAULT_CANVAS_GRID_SIZE,
   DEFAULT_CANVAS_SNAP_STEP,
@@ -29,7 +30,6 @@ import {
   normalizeCanvasDraftDocumentUnits,
   scaleTemplateElementGeometry,
 } from "./lib/canvas-units.js"
-import { isDemoRuntimeMode } from "./runtime-data-mode.js"
 import type {
   CanvasDocumentPreset,
   CanvasDraftDocument,
@@ -82,7 +82,6 @@ export const DEFAULT_CANVAS_TEXT_FONT_SIZE_MILLIMETERS = 5
 
 const DRAFT_STORAGE_VERSION = 1
 const DRAFT_STORAGE_PREFIX = `tuckmark:canvas-draft:v${DRAFT_STORAGE_VERSION}:`
-const DEMO_DRAFT_STORAGE_PREFIX = `tuckmark.demo:canvas-draft:v${DRAFT_STORAGE_VERSION}:`
 const MONO_FILL = "none"
 const MONO_STROKE = "#111111"
 const MONO_SOLID_FILL = "#111111"
@@ -1196,16 +1195,17 @@ export function updateBoundElementValue(
 }
 
 export function getDraftStorageKey(presetId: string): string {
-  return `${isDemoRuntimeMode() ? DEMO_DRAFT_STORAGE_PREFIX : DRAFT_STORAGE_PREFIX}${presetId}`
+  return runtimeStorageKey(`${DRAFT_STORAGE_PREFIX}${presetId}`)
 }
 
 export function loadStoredDraftDocument(presetId: string): CanvasDraftDocument | null {
-  if (typeof window === "undefined") {
+  const storage = resolveRuntimeStorage()
+  if (!storage) {
     return null
   }
 
   try {
-    const raw = window.localStorage.getItem(getDraftStorageKey(presetId))
+    const raw = storage.getItem(getDraftStorageKey(presetId))
     if (!raw) {
       return null
     }
@@ -1217,7 +1217,7 @@ export function loadStoredDraftDocument(presetId: string): CanvasDraftDocument |
 
     const normalized = normalizeDraftDocument(parsed)
     if (JSON.stringify(parsed) !== JSON.stringify(normalized)) {
-      window.localStorage.setItem(getDraftStorageKey(presetId), JSON.stringify(normalized))
+      storage.setItem(getDraftStorageKey(presetId), JSON.stringify(normalized))
     }
 
     return normalized
@@ -1230,21 +1230,33 @@ export function listStoredDraftDocuments(): Array<{
   presetId: string
   draft: CanvasDraftDocument
 }> {
-  if (typeof window === "undefined") {
+  const storage = resolveRuntimeStorage()
+  if (!storage) {
     return []
   }
-
+  // Draft keys are keyed by preset id, and system-template drafts use the
+  // template id, which is not part of CANVAS_PRESETS. Enumerate the storage
+  // namespace so cleanup and migration see every saved draft.
+  const prefix = runtimeStorageKey(DRAFT_STORAGE_PREFIX)
+  const presetIds: string[] = []
+  const seen = new Set<string>()
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index)
+    if (!key?.startsWith(prefix)) {
+      continue
+    }
+    const presetId = key.slice(prefix.length)
+    if (!presetId || seen.has(presetId)) {
+      continue
+    }
+    seen.add(presetId)
+    presetIds.push(presetId)
+  }
   const items: Array<{
     presetId: string
     draft: CanvasDraftDocument
   }> = []
-  const storagePrefix = isDemoRuntimeMode() ? DEMO_DRAFT_STORAGE_PREFIX : DRAFT_STORAGE_PREFIX
-  for (let index = 0; index < window.localStorage.length; index += 1) {
-    const key = window.localStorage.key(index)
-    if (!key?.startsWith(storagePrefix)) {
-      continue
-    }
-    const presetId = key.slice(storagePrefix.length)
+  for (const presetId of presetIds) {
     const draft = loadStoredDraftDocument(presetId)
     if (!draft) {
       continue
@@ -1255,22 +1267,14 @@ export function listStoredDraftDocuments(): Array<{
 }
 
 export function persistDraftDocument(document: CanvasDraftDocument): void {
-  if (typeof window === "undefined") {
-    return
-  }
-
-  window.localStorage.setItem(
+  resolveRuntimeStorage()?.setItem(
     getDraftStorageKey(document.presetId),
     JSON.stringify(normalizeDraftDocument(document))
   )
 }
 
 export function clearStoredDraftDocument(presetId: string): void {
-  if (typeof window === "undefined") {
-    return
-  }
-
-  window.localStorage.removeItem(getDraftStorageKey(presetId))
+  resolveRuntimeStorage()?.removeItem(getDraftStorageKey(presetId))
 }
 
 export function clearStoredDraftDocuments(): void {
@@ -1283,11 +1287,7 @@ export function persistDraftDocumentToStorage(
   presetId: string,
   rawDocument: CanvasDraftDocument
 ): void {
-  if (typeof window === "undefined") {
-    return
-  }
-
-  window.localStorage.setItem(
+  resolveRuntimeStorage()?.setItem(
     getDraftStorageKey(presetId),
     JSON.stringify(normalizeDraftDocument(rawDocument))
   )

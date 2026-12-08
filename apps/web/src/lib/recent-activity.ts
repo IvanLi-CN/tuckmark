@@ -1,4 +1,4 @@
-import { isDemoRuntimeMode } from "../runtime-data-mode.js"
+import { resolveRuntimeStorage, runtimeStorageKey } from "../demo/runtime-storage.js"
 
 export type RecentTemplateEntry = {
   id: string
@@ -21,12 +21,7 @@ export type RecentActivityState = {
 }
 
 const STORAGE_KEY = "tuckmark.recent-activity.v1"
-const DEMO_STORAGE_KEY = "tuckmark.demo.recent-activity.v1"
 const MAX_ITEMS = 6
-
-function getStorageKey(): string {
-  return isDemoRuntimeMode() ? DEMO_STORAGE_KEY : STORAGE_KEY
-}
 
 function emptyState(): RecentActivityState {
   return {
@@ -40,7 +35,7 @@ export function emptyRecentActivityState(): RecentActivityState {
 }
 
 function canUseStorage(): boolean {
-  return typeof window !== "undefined" && typeof window.localStorage !== "undefined"
+  return resolveRuntimeStorage() !== null
 }
 
 function dedupeById<T extends { id: string }>(items: T[]): T[] {
@@ -60,7 +55,7 @@ export function loadRecentActivity(): RecentActivityState {
   }
 
   try {
-    const raw = window.localStorage.getItem(getStorageKey())
+    const raw = resolveRuntimeStorage()?.getItem(runtimeStorageKey(STORAGE_KEY))
     if (!raw) {
       return emptyState()
     }
@@ -80,7 +75,7 @@ function writeRecentActivity(next: RecentActivityState): RecentActivityState {
     return next
   }
 
-  window.localStorage.setItem(getStorageKey(), JSON.stringify(next))
+  resolveRuntimeStorage()?.setItem(runtimeStorageKey(STORAGE_KEY), JSON.stringify(next))
   return next
 }
 

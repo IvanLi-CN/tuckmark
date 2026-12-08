@@ -32,7 +32,7 @@ import {
   writeBrowserLocalInventorySnapshot,
 } from "./inventory-browser-storage.js"
 import { normalizeRuntimeAppSettings } from "./runtime-app-settings.js"
-import { getRuntimeDataMode, isDemoRuntimeMode, setRuntimeDataMode } from "./runtime-data-mode.js"
+import { isDemoRuntimeMode, setRuntimeDataMode } from "./runtime-data-mode.js"
 import type { RuntimeStoreSnapshot } from "./runtime-store-contract.js"
 import type {
   AppMode,
@@ -121,13 +121,7 @@ export function setDataDirectoryRuntimeMode(mode: AppMode | null): void {
 }
 
 function isDemoDataDirectoryMode(): boolean {
-  if (getRuntimeDataMode() !== null) {
-    return isDemoRuntimeMode()
-  }
-  return (
-    typeof window !== "undefined" &&
-    new URLSearchParams(window.location.search).get("demo") === "true"
-  )
+  return isDemoRuntimeMode()
 }
 
 function discardLocalRuntimeDrafts(): void {

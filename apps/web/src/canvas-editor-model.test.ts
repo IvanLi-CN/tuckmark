@@ -19,6 +19,7 @@ import {
   getElementSelectionBounds,
   getPresetById,
   getSystemTemplateById,
+  listStoredDraftDocuments,
   loadStoredDraftDocument,
   normalizeDraftDocument,
   persistDraftDocument,
@@ -281,6 +282,19 @@ describe("canvas-editor-model monochrome contract", () => {
     persistDraftDocument(draft)
 
     expect(loadStoredDraftDocument(preset.id)?.editor.gridSize).toBe(5)
+  })
+
+  it("enumerates drafts saved for system templates outside the preset list", () => {
+    const preset = getPresetById("shipping-wide")
+    const systemTemplate = getSystemTemplateById("cable-tag")
+
+    persistDraftDocument(createDraftFromPreset(preset))
+    persistDraftDocument(createDraftFromSystemTemplate(systemTemplate))
+
+    const presetIds = listStoredDraftDocuments().map((item) => item.presetId)
+
+    expect(presetIds).toContain(preset.id)
+    expect(presetIds).toContain(systemTemplate.id)
   })
 
   it("migrates legacy baseline text into top-left text containers", () => {

@@ -21,6 +21,7 @@ import {
   resolveDirectoryHandleFromDirectoryHandle,
   writeTextFileToDirectoryHandle,
 } from "./data-directory-service.js"
+import { assertDemoWriteAllowed } from "./demo/demo-runtime.js"
 import { devdDataClient, isServerHttpDataSurface } from "./devd-data-client.js"
 import {
   readBrowserLocalInventorySnapshot,
@@ -607,18 +608,22 @@ export async function listInventoryAdjustments(
 export async function saveInventoryMaterial(
   args: InventoryMaterialSaveArgs
 ): Promise<InventoryMaterial> {
+  assertDemoWriteAllowed()
   return await runInventoryAccess(async () => await saveInventoryMaterialInternal(args))
 }
 
 export async function archiveInventoryMaterial(materialId: string): Promise<InventoryMaterial> {
+  assertDemoWriteAllowed()
   return await runInventoryAccess(async () => await archiveInventoryMaterialInternal(materialId))
 }
 
 export async function restoreInventoryMaterial(materialId: string): Promise<InventoryMaterial> {
+  assertDemoWriteAllowed()
   return await runInventoryAccess(async () => await restoreInventoryMaterialInternal(materialId))
 }
 
 export async function deleteInventoryMaterial(materialId: string): Promise<void> {
+  assertDemoWriteAllowed()
   await runInventoryAccess(async () => await deleteInventoryMaterialInternal(materialId))
 }
 
@@ -629,6 +634,7 @@ export async function applyInventoryMaterialAdjustment(args: {
   material: InventoryMaterial
   adjustment: InventoryAdjustment
 }> {
+  assertDemoWriteAllowed()
   return await runInventoryAccess(async () => await applyInventoryMaterialAdjustmentInternal(args))
 }
 

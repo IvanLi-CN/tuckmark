@@ -19,6 +19,7 @@ import {
   loadStoredDraftDocument,
   persistDraftDocumentToStorage,
 } from "./canvas-editor-model.js"
+import { resolveRuntimeStorage, runtimeStorageKey } from "./demo/runtime-storage.js"
 import { isServerHttpDataSurface } from "./devd-data-client.js"
 import {
   emptyRecentActivityState,
@@ -28,17 +29,11 @@ import {
   type RecentPrintEntry,
   type RecentTemplateEntry,
 } from "./lib/recent-activity.js"
-import { isDemoRuntimeMode } from "./runtime-data-mode.js"
 import type { CanvasDraftDocument } from "./types.js"
 
 const SYNC_STORAGE_KEY = "tuckmark.sync-state.v1"
-const DEMO_SYNC_STORAGE_KEY = "tuckmark.demo.sync-state.v1"
 const MAX_ITEMS = 6
 const SYNCABLE_PRESET_IDS = new Set(CANVAS_PRESETS.map((preset) => preset.id))
-
-function getSyncStorageKey(): string {
-  return isDemoRuntimeMode() ? DEMO_SYNC_STORAGE_KEY : SYNC_STORAGE_KEY
-}
 
 export type SyncApiClient = {
   getSyncState(): Promise<SyncState>
@@ -79,10 +74,6 @@ function recentRecordSeed<
     vectorClock: record.vectorClock,
     conflicts: record.conflicts,
   }
-}
-
-function canUseStorage(): boolean {
-  return typeof window !== "undefined" && typeof window.localStorage !== "undefined"
 }
 
 function cloneDraftRecordWithLocalDraft(
@@ -163,7 +154,7 @@ function mergeRecentActivity(state: SyncState, baseline: RecentActivityState): R
 }
 
 function buildLegacySyncSnapshot(stored: SyncState): SyncState {
-  const recentActivity = canUseStorage() ? loadRecentActivity() : emptyRecentActivityState()
+  const recentActivity = loadRecentActivity()
 
   let state = emptySyncState()
   for (const entry of recentActivity.templates) {
@@ -217,13 +208,14 @@ function buildLegacySyncSnapshot(stored: SyncState): SyncState {
 }
 
 export function loadLocalSyncState(): SyncState {
-  if (isServerHttpDataSurface() || !canUseStorage()) {
+  const storage = resolveRuntimeStorage()
+  if (isServerHttpDataSurface() || !storage) {
     return emptySyncState()
   }
 
   let stored = emptySyncState()
   try {
-    const raw = window.localStorage.getItem(getSyncStorageKey())
+    const raw = storage.getItem(runtimeStorageKey(SYNC_STORAGE_KEY))
     stored = raw ? parseSyncState(JSON.parse(raw)) : emptySyncState()
   } catch {
     stored = emptySyncState()
@@ -237,10 +229,11 @@ export function loadLocalSyncState(): SyncState {
 }
 
 export function persistLocalSyncState(state: SyncState): SyncState {
-  if (isServerHttpDataSurface() || !canUseStorage()) {
+  const storage = resolveRuntimeStorage()
+  if (isServerHttpDataSurface() || !storage) {
     return state
   }
-  window.localStorage.setItem(getSyncStorageKey(), JSON.stringify(state))
+  storage.setItem(runtimeStorageKey(SYNC_STORAGE_KEY), JSON.stringify(state))
   return state
 }
 

@@ -7214,62 +7214,74 @@ export function CanvasWorkspace({
 
   const saveNamedTemplate = React.useCallback(
     async (mode: "save" | "save-as", nextName: string) => {
-      const baseDraft =
-        readOnly && state.readOnlyVersion ? state.readOnlyVersion.document : state.liveDraft
-      const existingTemplateId =
-        mode === "save" && !readOnly ? state.liveDraft.templateId : undefined
+      try {
+        const baseDraft =
+          readOnly && state.readOnlyVersion ? state.readOnlyVersion.document : state.liveDraft
+        const existingTemplateId =
+          mode === "save" && !readOnly ? state.liveDraft.templateId : undefined
 
-      if (!nextName) {
-        return
-      }
+        if (!nextName) {
+          return
+        }
 
-      const documentForSave =
-        mode === "save" && existingTemplateId
-          ? {
-              ...draftWithCurrentRenderOptions(baseDraft),
-              name: nextName,
-            }
-          : duplicateDraftAsTemplate(draftWithCurrentRenderOptions(baseDraft), nextName)
+        const documentForSave =
+          mode === "save" && existingTemplateId
+            ? {
+                ...draftWithCurrentRenderOptions(baseDraft),
+                name: nextName,
+              }
+            : duplicateDraftAsTemplate(draftWithCurrentRenderOptions(baseDraft), nextName)
 
-      const result = await saveUserTemplate({
-        name: nextName,
-        document: documentForSave,
-        templateId: existingTemplateId,
-        sourceVersionId:
-          mode === "save" && !readOnly ? state.liveDraft.baseVersionId : state.readOnlyVersion?.id,
-      })
-
-      if (!existingTemplateId && state.routeSource.kind !== "user-template") {
-        await clearWorkingCopy(state.routeSource)
-      }
-      await clearTemplateAutosaves(result.template.id)
-      controller.recordCanvasDimension({
-        width: result.workingCopy.draft.width,
-        height: result.workingCopy.draft.height,
-      })
-      await controller.refreshUserTemplates()
-      await controller.handleImportantUserDataSaved()
-
-      const history = await readUserTemplateHistory(result.template.id)
-      const savedStatus = mode === "save" && existingTemplateId ? "saved" : "created"
-      navigate(
-        draftProcessing
-          ? getDraftProcessingPath(
-              { kind: "user-template", templateId: result.template.id },
-              { panel: "versions", status: savedStatus }
-            )
-          : `/canvas?source=user-template&templateId=${result.template.id}&panel=versions&status=${savedStatus}`,
-        { replace: true }
-      )
-      setState(
-        createCanvasStateFromDraft(result.workingCopy.draft, {
-          versionHistory: history,
-          focus: "center-right",
-          versionsOpen: true,
-          outputStatus:
-            mode === "save" && existingTemplateId ? "已保存新版本。" : "已保存为用户模板。",
+        const result = await saveUserTemplate({
+          name: nextName,
+          document: documentForSave,
+          templateId: existingTemplateId,
+          sourceVersionId:
+            mode === "save" && !readOnly
+              ? state.liveDraft.baseVersionId
+              : state.readOnlyVersion?.id,
         })
-      )
+
+        if (!existingTemplateId && state.routeSource.kind !== "user-template") {
+          await clearWorkingCopy(state.routeSource)
+        }
+        await clearTemplateAutosaves(result.template.id)
+        controller.recordCanvasDimension({
+          width: result.workingCopy.draft.width,
+          height: result.workingCopy.draft.height,
+        })
+        await controller.refreshUserTemplates()
+        await controller.handleImportantUserDataSaved()
+
+        const history = await readUserTemplateHistory(result.template.id)
+        const savedStatus = mode === "save" && existingTemplateId ? "saved" : "created"
+        navigate(
+          draftProcessing
+            ? getDraftProcessingPath(
+                { kind: "user-template", templateId: result.template.id },
+                { panel: "versions", status: savedStatus }
+              )
+            : `/canvas?source=user-template&templateId=${result.template.id}&panel=versions&status=${savedStatus}`,
+          { replace: true }
+        )
+        setState(
+          createCanvasStateFromDraft(result.workingCopy.draft, {
+            versionHistory: history,
+            focus: "center-right",
+            versionsOpen: true,
+            outputStatus:
+              mode === "save" && existingTemplateId ? "已保存新版本。" : "已保存为用户模板。",
+          })
+        )
+      } catch (cause) {
+        if (cause instanceof RuntimeDataSourceChangedError) {
+          return
+        }
+        setState((current) => ({
+          ...current,
+          outputStatus: cause instanceof Error ? cause.message : "保存模板失败。",
+        }))
+      }
     },
     [
       controller.handleImportantUserDataSaved,

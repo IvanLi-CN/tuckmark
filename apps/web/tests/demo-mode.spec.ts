@@ -65,7 +65,7 @@ test("demo mode uses a virtual data directory instead of the native picker", asy
   await expect(page.getByRole("button", { name: "导入演示数据" })).toBeVisible()
 })
 
-test("demo directory isolation survives SPA navigation without the demo query parameter", async ({
+test("demo directory isolation survives SPA navigation and keeps the demo parameters", async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -77,11 +77,11 @@ test("demo directory isolation survives SPA navigation without the demo query pa
     })
   })
 
-  await page.goto("/system?demo=true")
+  await page.goto("/system?demo=system")
   await page.getByRole("link", { name: "模板" }).click()
-  await expect(page).toHaveURL("/templates")
+  await expect(page).toHaveURL("/templates?demo=templates")
   await page.getByRole("link", { name: "系统" }).click()
-  await expect(page).toHaveURL("/system")
+  await expect(page).toHaveURL("/system?demo=system")
   await expect(page.getByText("Demo mode", { exact: false }).first()).toBeVisible()
 
   await page.getByRole("button", { name: "接入演示目录" }).click()
@@ -98,10 +98,10 @@ test("system tab processes another tab's pending draft without returning to the 
   await expect(canvasLayers).toHaveCount(5)
 
   const systemPage = await context.newPage()
-  await systemPage.goto("/templates?demo=true")
+  await systemPage.goto("/templates?demo=templates")
   await expect(systemPage.getByRole("heading", { name: "模板列表" })).toBeVisible()
   await systemPage.getByRole("link", { name: "系统" }).click()
-  await expect(systemPage).toHaveURL("/system")
+  await expect(systemPage).toHaveURL("/system?demo=system")
   await expect(systemPage.getByRole("button", { name: "接入演示目录" })).toBeVisible()
   const workingCopyPersisted = systemPage.evaluate(
     () =>
@@ -150,8 +150,9 @@ test("system tab processes another tab's pending draft without returning to the 
   await systemPage.getByRole("button", { name: "重新检查并继续" }).click()
   await expect(systemPage.getByText("Demo data directory", { exact: true })).toBeVisible()
   await expect(systemPage.getByRole("heading", { name: "请先处理未保存草稿" })).toHaveCount(0)
+  // Entering via `demo=true` canonicalizes to the canvas scene id.
   await expect(canvasPage).toHaveURL(
-    /\/canvas\?source=preset-template&templateId=cable-tag&demo=true/
+    /\/canvas\?source=preset-template&templateId=cable-tag&demo=canvas/
   )
   await expect(canvasLayers).toHaveCount(5)
 })

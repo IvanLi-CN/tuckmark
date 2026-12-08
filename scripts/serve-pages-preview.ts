@@ -60,12 +60,12 @@ async function sendFile(
 const root = path.resolve(parseFlag("--root", "apps/web/dist"))
 const basePath = normalizeBasePath(parseFlag("--base", "/"))
 const port = Number.parseInt(parseFlag("--port", "4173"), 10)
-const indexPath = path.join(root, "index.html")
+const rootIndexPath = path.join(root, "index.html")
 
-function resolveStaticPath(relativePath: string): string | null {
+function resolveStaticPath(entryRoot: string, relativePath: string): string | null {
   const normalized = relativePath || "index.html"
-  const candidate = path.resolve(root, normalized)
-  const relativeToRoot = path.relative(root, candidate)
+  const candidate = path.resolve(entryRoot, normalized)
+  const relativeToRoot = path.relative(entryRoot, candidate)
   if (relativeToRoot.startsWith("..") || path.isAbsolute(relativeToRoot)) {
     return null
   }
@@ -90,7 +90,7 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
-    const staticPath = resolveStaticPath(relativePath)
+    const staticPath = resolveStaticPath(root, relativePath)
     if (staticPath) {
       try {
         const assetStat = await fs.stat(staticPath)
@@ -108,7 +108,11 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    await sendFile(res, indexPath)
+    const fallback404 = path.join(root, "404.html")
+    await sendFile(
+      res,
+      (await fs.stat(fallback404).catch(() => null)) ? fallback404 : rootIndexPath
+    )
   } catch (error) {
     res.writeHead(500, { "content-type": "text/plain; charset=utf-8" })
     res.end(error instanceof Error ? error.message : String(error))

@@ -7,6 +7,7 @@ import {
   isServerHttpDataSurface,
 } from "./devd-data-client.js"
 import { createDefaultRuntimeAppSettings } from "./runtime-app-settings.js"
+import { setRuntimeDataMode } from "./runtime-data-mode.js"
 import type {
   RuntimeStoreAppSettings,
   RuntimeStoreSaveWorkingCopyArgs,
@@ -53,6 +54,16 @@ describe("DevdDataClient", () => {
   it("detects the server-http data surface", () => {
     vi.stubEnv("TUCKMARK_WEB_SURFACE", "server-http")
     expect(isServerHttpDataSurface()).toBe(true)
+  })
+
+  it("never reports a server-http data surface inside demo", () => {
+    vi.stubEnv("TUCKMARK_WEB_SURFACE", "server-http")
+    setRuntimeDataMode("demo")
+    try {
+      expect(isServerHttpDataSurface()).toBe(false)
+    } finally {
+      setRuntimeDataMode(null)
+    }
   })
 
   it("keeps the authoritative revision after a conflict", async () => {

@@ -43,6 +43,8 @@ import type {
   DataDirectoryBackupEntry,
   DataDirectoryStatus,
 } from "./data-directory-types.js"
+import { useDemoRuntimeSnapshot } from "./demo/demo-react.js"
+import { recordDemoMutation } from "./demo/demo-runtime.js"
 import { buildInputFromTemplate, fallbackTemplates } from "./demo-data.js"
 import { subscribeDevdDataEvents } from "./devd-data-client.js"
 import {
@@ -418,11 +420,28 @@ export function useWorkbenchController({
   initialRoutePath?: string
   storyStateOverrides?: WorkbenchStoryStateOverrides
 } = {}) {
-  const context = React.useMemo(
+  const demoRuntime = useDemoRuntimeSnapshot()
+  const baseContext = React.useMemo(
     () =>
       providedContext ?? resolveAppContext(import.meta.env as Record<string, string | undefined>),
     [providedContext]
   )
+  // The Inspector mutates demo share state after mount. Folding it into the
+  // context keeps the API client, capability badges and query cache in step
+  // with what the reviewer selected.
+  const context = React.useMemo<AppContext>(() => {
+    if (baseContext.mode !== "demo" || !demoRuntime) {
+      return baseContext
+    }
+    return {
+      ...baseContext,
+      demo: {
+        sceneId: demoRuntime.sceneId,
+        explicitScene: demoRuntime.explicitScene,
+        share: demoRuntime.share,
+      },
+    }
+  }, [baseContext, demoRuntime])
   setDataDirectoryRuntimeMode(context.mode)
   const client = React.useMemo(
     () => providedClient ?? createApiClient(context),
@@ -816,7 +835,9 @@ export function useWorkbenchController({
             selectedPrinterReason: "none" as const,
           }
 
-      if (nextTemplates.length > 0) {
+      // Demo data mode is an explicit scenario, including the empty one, so the
+      // mock result is authoritative instead of keeping the previous list.
+      if (nextTemplates.length > 0 || context.mode === "demo") {
         setTemplates(nextTemplates)
       }
 
@@ -846,7 +867,7 @@ export function useWorkbenchController({
         selectedPrinter: nextSelectedPrinter,
       }
     },
-    [client, serviceApiUsable]
+    [client, context.mode, serviceApiUsable]
   )
 
   const refreshUserTemplates = React.useCallback(async () => {
@@ -923,6 +944,31 @@ export function useWorkbenchController({
     }
     return settings
   }, [storyStateOverrides])
+
+  // Demo share changes are a scenario switch: refetch setup and templates so the
+  // visible surface reflects the selection instead of stale state.
+  const demoScenarioSignature =
+    context.mode === "demo" && context.demo
+      ? `${context.demo.sceneId}:${context.demo.share.persona}:${context.demo.share.network}:${context.demo.share.data}`
+      : null
+  const previousDemoScenarioRef = React.useRef(demoScenarioSignature)
+  React.useEffect(() => {
+    if (previousDemoScenarioRef.current === demoScenarioSignature) {
+      return
+    }
+    previousDemoScenarioRef.current = demoScenarioSignature
+    if (!demoScenarioSignature) {
+      return
+    }
+    // A simulated failure is a demo outcome the reviewer must see, so it is
+    // surfaced in the product error surface instead of being swallowed.
+    setError(null)
+    void refreshSetup().catch((cause: unknown) => {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    })
+    void refreshUserTemplates().catch(() => undefined)
+    void refreshArchivedUserTemplates().catch(() => undefined)
+  }, [demoScenarioSignature, refreshArchivedUserTemplates, refreshSetup, refreshUserTemplates])
 
   React.useEffect(() => {
     if ("runtimeDataReplacementActive" in (storyStateOverrides ?? {})) {
@@ -1732,12 +1778,17 @@ export function useWorkbenchController({
       return
     }
     if (context.mode === "demo") {
+      // Browser-direct stays a formal path in demo surfaces; the session is
+      // simulated in memory and never opens a real device connection.
+      const simulated = { deviceId: "demo-browser-printer", name: "Demo Browser P2" }
+      setBrowserPrinter(simulated)
+      recordDemoMutation({ kind: "print", label: "模拟连接浏览器直连打印机" })
       setDeviceDrawerFeedback({
         section: "browser-direct",
         action: "connect-browser-printer",
-        tone: "error",
-        title: "连接失败",
-        message: "Demo mode 不触发真实硬件连接。",
+        tone: "info",
+        title: "已连接模拟设备",
+        message: "演示设备连接已建立，后续打印只在演示运行时内模拟。",
       })
       return
     }

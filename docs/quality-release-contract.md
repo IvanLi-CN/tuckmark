@@ -28,10 +28,12 @@ GitHub Pages deploys from `main` through GitHub Actions.
 
 The published site:
 
-- uses relative asset URLs for the static `browser-static` build
+- uses relative asset URLs for the static `browser-static` build at `/`
 - reuses the formal Web app route tree
-- defaults to `runtime` when no query parameter is present
-- supports `?demo=true` and `?demo=false` on the same app surface
+- defaults `/` to `runtime` when no query parameter is present
+- resolves `?demo=<scene-id>` (and `?demo=true` on the current route) with
+  `d_persona` / `d_network` / `d_data` share state
+- recovers deep links through the site-root `404.html`
 
 Pages is independent from GitHub Release publication. Mainline pushes produce
 the default owner-facing Pages deployment, while release publication dispatches
