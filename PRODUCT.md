@@ -117,17 +117,15 @@ The demo runtime is a bootstrap precondition, not a flag on the live app:
   never degrades into `runtime`
 
 `browser-static` and `server-http` keep the same formal route structure. Demo
-behavior must never fork into a separate demo-only page tree; the demo sub-app
+behavior must never fork into a separate demo-only page tree; the demo mode
 shares this app tree, route tree, and transport contract.
 
 Static deployments keep browser history routing semantics and must ship a
-`404.html` fallback for deep-link recovery, including `/demo/**`, whose copied
-deep links recover into the demo entry instead of the docs or runtime entry.
+`404.html` fallback for deep-link recovery, so a copied demo link recovers into
+the demo entry instead of the docs or runtime entry.
 
-The Pages artifact contains two build targets from one source tree:
-
-- `/`: the formal `browser-static` app, including the PWA contract
-- `/demo/`: the demo sub-app, built without a service worker or manifest
+The Pages artifact contains the single `browser-static` app at `/`, including
+the PWA contract. Demo is a mode on that entry, not a second build target.
 
 `browser-static` is a Progressive Web App after the first successful online
 load. It precaches the workbench app shell and static runtime assets so the

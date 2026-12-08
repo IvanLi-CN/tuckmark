@@ -2,15 +2,12 @@ import {
   type DetongerWasmStatus,
   resolveConfiguredBrowserDirectPathState,
 } from "./browser-direct-path.js"
-import { routeToDemoScene } from "./demo/demo-runtime.js"
 import type { DemoShareState } from "./demo/demo-types.js"
-import { DEFAULT_DEMO_SHARE_STATE } from "./demo/demo-types.js"
 import { parseDemoRequest } from "./demo/demo-url-state.js"
 import type { AppContext, AppMode, AppSurface, PrintPathState } from "./types.js"
 import detongerWasmStatus from "./wasm/pkg/detonger_wasm_status.js"
 
 declare const __TUCKMARK_WEB_SURFACE__: AppSurface
-declare const __TUCKMARK_WEB_DEMO__: boolean | undefined
 
 function resolveInjectedSurfaceFallback(): AppSurface {
   return typeof __TUCKMARK_WEB_SURFACE__ !== "undefined" ? __TUCKMARK_WEB_SURFACE__ : "server-http"
@@ -25,11 +22,6 @@ function normalizeBasePath(value: string): string {
     return ""
   }
   return trimTrailingSlash(value)
-}
-
-/** True for the dedicated `/demo/` build target, where demo is the only runtime. */
-export function isDemoBuildTarget(): boolean {
-  return typeof __TUCKMARK_WEB_DEMO__ !== "undefined" && __TUCKMARK_WEB_DEMO__ === true
 }
 
 function envFlagEnabled(
@@ -96,22 +88,10 @@ export function resolveAppContext(
   const search = locationLike?.search ?? ""
   const parsed = parseDemoRequest(search)
   const basePath = resolveBasePath(env)
-  // The `/demo/` build is demo-only, so a bare deep link (`/demo/canvas`) must
-  // resolve to its route's scene rather than the formal runtime.
-  // Route-derived scenes belong to the demo-only build. On the runtime build a
-  // formal route must stay runtime even though it also maps to a scene id.
-  const demoRouteScene = isDemoBuildTarget()
-    ? routeToDemoScene(resolveAppRoutePathname(locationLike?.pathname ?? "", basePath))
-    : null
-  const resolved =
-    parsed.kind === "runtime" && isDemoBuildTarget()
-      ? {
-          kind: "demo" as const,
-          sceneId: demoRouteScene ?? ("workbench" as const),
-          sceneSource: "default" as const,
-          share: DEFAULT_DEMO_SHARE_STATE,
-        }
-      : parsed
+  // Demo is only ever entered through an explicit URL request. Every formal
+  // route also maps to a scene id, so deriving a scene from the route would
+  // silently flip the runtime surface into demo.
+  const resolved = parsed
   // A demo request never degrades into runtime: an unknown scene stays a demo
   // request and is rejected by the bootstrap gate instead of leaking live data.
   const mode: AppMode = resolved.kind === "runtime" ? "runtime" : "demo"

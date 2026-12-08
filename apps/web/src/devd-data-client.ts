@@ -51,8 +51,8 @@ export class DevdDataConflictError extends Error {
 }
 
 /**
- * Demo runtime outranks the surface: a demo build served from `server-http` must
- * never reach DEVD, `/api/**`, or the real data directory.
+ * Demo runtime outranks the surface: a demo session on the `server-http` surface
+ * must never reach DEVD, `/api/**`, or the real data directory.
  */
 export function isServerHttpDataSurface(): boolean {
   if (isDemoRuntimeMode()) {

@@ -141,17 +141,10 @@ export function joinDemoPath(basePath: string, route: string): string {
   return `${normalizedBase}${route.startsWith("/") ? route : `/${route}`}`
 }
 
-/**
- * The runtime entry is the sibling of a `/demo/` mount: `/demo` leaves `/`,
- * and a project-site mount such as `/tuckmark/demo` leaves `/tuckmark/`.
- */
+/** The runtime entry is the deployed entry root, with its base path intact. */
 export function resolveRuntimeEntryPath(basePath: string): string {
   const normalizedBase = basePath.replace(/\/+$/u, "")
-  if (normalizedBase.endsWith("/demo")) {
-    const parent = normalizedBase.slice(0, -"/demo".length)
-    return parent === "" ? "/" : `${parent}/`
-  }
-  return "/"
+  return normalizedBase === "" ? "/" : `${normalizedBase}/`
 }
 
 /**

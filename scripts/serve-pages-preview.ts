@@ -60,10 +60,7 @@ async function sendFile(
 const root = path.resolve(parseFlag("--root", "apps/web/dist"))
 const basePath = normalizeBasePath(parseFlag("--base", "/"))
 const port = Number.parseInt(parseFlag("--port", "4173"), 10)
-const demoMountPath = "demo"
-const demoRoot = path.join(root, demoMountPath)
 const rootIndexPath = path.join(root, "index.html")
-const demoIndexPath = path.join(demoRoot, "index.html")
 
 function resolveStaticPath(entryRoot: string, relativePath: string): string | null {
   const normalized = relativePath || "index.html"
@@ -93,14 +90,7 @@ const server = http.createServer(async (req, res) => {
       return
     }
 
-    // `/demo/**` is its own sub-app with its own deep-link recovery entry.
-    const demoRelativePath = relativePath.replace(new RegExp(`^${demoMountPath}/?`), "")
-    const isDemoRequest =
-      relativePath === demoMountPath || relativePath.startsWith(`${demoMountPath}/`)
-    const entryRoot = isDemoRequest ? demoRoot : root
-    const entryIndexPath = isDemoRequest ? demoIndexPath : rootIndexPath
-
-    const staticPath = resolveStaticPath(entryRoot, isDemoRequest ? demoRelativePath : relativePath)
+    const staticPath = resolveStaticPath(root, relativePath)
     if (staticPath) {
       try {
         const assetStat = await fs.stat(staticPath)
@@ -118,10 +108,10 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    const fallback404 = path.join(entryRoot, "404.html")
+    const fallback404 = path.join(root, "404.html")
     await sendFile(
       res,
-      (await fs.stat(fallback404).catch(() => null)) ? fallback404 : entryIndexPath
+      (await fs.stat(fallback404).catch(() => null)) ? fallback404 : rootIndexPath
     )
   } catch (error) {
     res.writeHead(500, { "content-type": "text/plain; charset=utf-8" })

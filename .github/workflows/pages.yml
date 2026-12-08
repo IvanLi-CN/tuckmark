@@ -69,13 +69,6 @@ jobs:
         env:
           TUCKMARK_WEB_SURFACE: browser-static
         run: bun run build:web:pages
-      - name: Build web demo (/demo/)
-        env:
-          TUCKMARK_WEB_SURFACE: browser-static
-          TUCKMARK_WEB_DEMO: "1"
-        run: bun run build:web:demo
-      - name: Check demo build contract
-        run: node scripts/check-demo-build.mjs
       - uses: actions/upload-pages-artifact@v3
         with:
           path: apps/web/dist

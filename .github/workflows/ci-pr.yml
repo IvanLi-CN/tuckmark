@@ -54,13 +54,6 @@ jobs:
         env:
           TUCKMARK_WEB_SURFACE: browser-static
         run: bun run build:web:pages
-      - name: Build Pages demo sub-app
-        env:
-          TUCKMARK_WEB_SURFACE: browser-static
-          TUCKMARK_WEB_DEMO: "1"
-        run: bun run build:web:demo
-      - name: Verify demo deep-link recovery
-        run: node scripts/check-demo-build.mjs
       - name: Build Storybook
         run: bun run --filter @tuckmark/web build:storybook
       - name: Install Playwright browser

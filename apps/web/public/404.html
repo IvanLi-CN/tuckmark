@@ -6,14 +6,8 @@
     <title>Tuckmark</title>
     <script>
       (() => {
-        // Static deep-link recovery for the root app and the `/demo/` sub-app.
-        // Each entry restores its own base path so a copied demo link never
-        // falls back into the formal runtime.
-        var DEMO_PREFIX = "/demo/"
         var redirect = window.location.pathname + window.location.search + window.location.hash
-        var isDemo = redirect.indexOf(DEMO_PREFIX) === 0
-        var entry = isDemo ? DEMO_PREFIX : "/"
-        var url = new URL(entry, window.location.origin)
+        var url = new URL("/", window.location.origin)
         url.searchParams.set("__tuckmark_redirect__", encodeURIComponent(redirect))
         window.location.replace(url.toString())
       })()

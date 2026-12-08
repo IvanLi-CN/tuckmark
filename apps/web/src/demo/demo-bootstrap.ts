@@ -12,52 +12,15 @@ import { installDemoTransportGuard } from "./demo-transport-guard.js"
 import {
   DEFAULT_DEMO_SHARE_STATE,
   type DemoNetworkMode,
-  type DemoSceneId,
   type DemoShareState,
 } from "./demo-types.js"
-import {
-  DEMO_PARAM,
-  DEMO_SCENE_FALLBACK,
-  joinDemoPath,
-  parseDemoRequest,
-  writeDemoSearchParams,
-} from "./demo-url-state.js"
+import { joinDemoPath, parseDemoRequest, writeDemoSearchParams } from "./demo-url-state.js"
 
 export type DemoBootstrapResult =
   | { kind: "runtime" }
   | { kind: "demo" }
   | { kind: "scene-not-found"; requested: string }
   | { kind: "failed"; reason: string }
-
-/**
- * Only the demo-only `/demo/` build target may derive a scene from the route:
- * it serves `/demo/canvas` without `?demo=`. The runtime build must never take
- * this path, because every formal route also maps to a scene id and would
- * silently flip runtime into demo.
- */
-export function readEntryDemoRequest(
-  search: string,
-  pathname: string,
-  options?: { demoOnlyBuild?: boolean }
-): {
-  search: string
-  sceneId: DemoSceneId
-} | null {
-  const parsed = parseDemoRequest(search)
-  if (parsed.kind === "demo") {
-    return { search, sceneId: parsed.sceneId }
-  }
-  if (parsed.kind !== "runtime" || !options?.demoOnlyBuild) {
-    return null
-  }
-  // The demo-only entry is demo everywhere: a path that has no scene mapping
-  // yet must still boot the demo runtime instead of silently falling back to
-  // the real one, which would drop the transport guard.
-  const scene = routeToDemoScene(pathname) ?? DEMO_SCENE_FALLBACK
-  const params = new URLSearchParams(search)
-  params.set(DEMO_PARAM, scene)
-  return { search: `?${params.toString()}`, sceneId: scene }
-}
 
 let bootstrapResult: DemoBootstrapResult | null = null
 let uninstallTransportGuard: (() => void) | null = null
@@ -68,17 +31,12 @@ let uninstallTransportGuard: (() => void) | null = null
  * before any live data stream subscribes. When installation fails the App must
  * show the safe error surface instead of falling back to the real backend.
  */
-export function ensureDemoBootstrap(
-  search: string,
-  pathname: string,
-  options?: { demoOnlyBuild?: boolean }
-): DemoBootstrapResult {
+export function ensureDemoBootstrap(search: string, pathname: string): DemoBootstrapResult {
   if (bootstrapResult) {
     return bootstrapResult
   }
 
-  const entry = readEntryDemoRequest(search, pathname, options)
-  const parsed = entry ? parseDemoRequest(entry.search) : parseDemoRequest(search)
+  const parsed = parseDemoRequest(search)
   if (parsed.kind === "runtime") {
     clearDemoRuntime()
     setRuntimeDataMode(null)

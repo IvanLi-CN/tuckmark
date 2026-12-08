@@ -15,12 +15,7 @@ import {
 import { DemoFailureSurface } from "./demo/demo-failure-surface.js"
 import { DEMO_SCENE_ROUTES, routeToDemoScene } from "./demo/demo-runtime.js"
 import { joinDemoPath } from "./demo/demo-url-state.js"
-import {
-  isDemoBuildTarget,
-  resolveAppContext,
-  resolveAppRoutePathname,
-  resolveBasePath,
-} from "./runtime.js"
+import { resolveAppContext, resolveAppRoutePathname, resolveBasePath } from "./runtime.js"
 import type { AppContext } from "./types.js"
 
 export { resolveAppRoutePathname } from "./runtime.js"
@@ -46,14 +41,14 @@ function resolveBootstrap(props: AppProps, pathname: string): DemoBootstrapResul
     return { kind: props.context.mode === "demo" ? "demo" : "runtime" }
   }
   const search = typeof window === "undefined" ? "" : window.location.search
-  return ensureDemoBootstrap(search, pathname, { demoOnlyBuild: isDemoBuildTarget() })
+  return ensureDemoBootstrap(search, pathname)
 }
 
 /**
  * `demo=<scene-id>` selects the scene, and the formal route is the canonical
  * address for it. Rewriting history before the router mounts keeps the SPA in
- * one document and preserves the build base path, so `/demo/templates` stays
- * inside the sub-app instead of escaping to the root entry.
+ * one document and preserves the entry base path, so a scene link never
+ * escapes the deployed entry.
  */
 function resolveCanonicalDemoPath(pathname: string, basePath: string, context: AppContext): string {
   const scene = context.demo?.sceneId

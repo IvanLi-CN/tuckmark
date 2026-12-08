@@ -89,7 +89,7 @@ test.describe("demo runtime contract", () => {
   })
 
   test("data mode changes what the app shows", async ({ page }) => {
-    await page.goto("/demo/?demo=templates")
+    await page.goto("/?demo=templates")
     await expect(page.getByRole("heading", { name: "模板列表" })).toBeVisible()
     await expect(page.getByText("Compact Shipping Label")).toBeVisible()
 
@@ -101,7 +101,7 @@ test.describe("demo runtime contract", () => {
   })
 
   test("network mode changes what the app shows", async ({ page }) => {
-    await page.goto("/demo/?demo=templates")
+    await page.goto("/?demo=templates")
     await expect(page.getByText("Compact Shipping Label")).toBeVisible()
 
     await page.getByRole("button", { name: "展开 Demo Inspector" }).click()
@@ -112,7 +112,7 @@ test.describe("demo runtime contract", () => {
   })
 
   test("persona is reflected in the shell and blocks writes", async ({ page }) => {
-    await page.goto("/demo/?demo=templates")
+    await page.goto("/?demo=templates")
     await expect(page.getByText("Demo mode · owner", { exact: false }).first()).toBeVisible()
 
     await page.getByRole("button", { name: "展开 Demo Inspector" }).click()
@@ -127,30 +127,30 @@ test.describe("demo runtime contract", () => {
   })
 
   test("every active condition is reported at once", async ({ page }) => {
-    await page.goto("/demo/?demo=templates&d_persona=reviewer&d_data=empty")
+    await page.goto("/?demo=templates&d_persona=reviewer&d_data=empty")
     await expect(page.getByText("演示角色 Reviewer")).toBeVisible()
     await expect(page.getByText("演示空数据")).toBeVisible()
   })
 
   test("the Inspector share link stays inside the mounted entry", async ({ page }) => {
-    await page.goto("/demo/?demo=workbench")
+    await page.goto("/?demo=workbench")
     await page.getByRole("button", { name: "展开 Demo Inspector" }).click()
-    await expect(page.getByLabel("演示分享链接")).toHaveValue(/\/demo\/\?demo=workbench$/u)
+    await expect(page.getByLabel("演示分享链接")).toHaveValue(/\/\?demo=workbench$/u)
   })
 
-  test("the /demo/ sub-app serves its own deep links", async ({ page }) => {
-    await page.goto("/demo/canvas")
-    await expect(page).toHaveURL(/\/demo\/canvas/u)
+  test("static deep links recover through the 404 entry", async ({ page }) => {
+    await page.goto("/canvas?demo=canvas")
+    await expect(page).toHaveURL(/\/canvas\?demo=canvas/u)
     await expect(page.getByText("Demo mode", { exact: false }).first()).toBeVisible()
 
     await page.reload()
-    await expect(page).toHaveURL(/\/demo\/canvas/u)
+    await expect(page).toHaveURL(/\/canvas\?demo=canvas/u)
     await expect(page.getByText("Demo mode", { exact: false }).first()).toBeVisible()
   })
 
   test("the compact drawer scrolls and drives the scene", async ({ page }) => {
     await page.setViewportSize({ width: 393, height: 852 })
-    await page.goto("/demo/?demo=templates")
+    await page.goto("/?demo=templates")
     await page.getByRole("button", { name: "打开 Demo Inspector" }).click()
 
     const dialog = page.getByRole("dialog", { name: "Demo Inspector" })
@@ -170,9 +170,7 @@ test.describe("demo runtime contract", () => {
   })
 
   test("reviewer persona blocks an explicit template save with feedback", async ({ page }) => {
-    await page.goto(
-      "/demo/?demo=canvas&source=preset-template&templateId=cable-tag&d_persona=reviewer"
-    )
+    await page.goto("/?demo=canvas&source=preset-template&templateId=cable-tag&d_persona=reviewer")
     await expect(page.getByText("系统模板：Cable Tag")).toBeVisible()
     await page.getByRole("button", { name: "保存", exact: true }).click()
 

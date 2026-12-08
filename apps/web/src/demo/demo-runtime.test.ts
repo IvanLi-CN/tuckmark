@@ -16,13 +16,13 @@ describe("demo path joining", () => {
   it("treats the server-http root base as empty", () => {
     expect(joinDemoPath("/", "/canvas")).toBe("/canvas")
     expect(joinDemoPath("", "/canvas")).toBe("/canvas")
-    expect(joinDemoPath("/demo", "/canvas")).toBe("/demo/canvas")
+    expect(joinDemoPath("/tuckmark", "/canvas")).toBe("/tuckmark/canvas")
   })
 
-  it("resolves the runtime entry as the demo mount sibling", () => {
-    expect(resolveRuntimeEntryPath("/demo")).toBe("/")
-    expect(resolveRuntimeEntryPath("/tuckmark/demo")).toBe("/tuckmark/")
+  it("resolves the runtime entry as the deployed entry root", () => {
     expect(resolveRuntimeEntryPath("")).toBe("/")
+    expect(resolveRuntimeEntryPath("/")).toBe("/")
+    expect(resolveRuntimeEntryPath("/tuckmark")).toBe("/tuckmark/")
   })
 })
 
@@ -58,16 +58,12 @@ describe("demo bootstrap scene selection", () => {
     resetDemoBootstrapForTest()
   })
 
-  it("keeps a formal route in runtime mode on the runtime entry", () => {
-    expect(ensureDemoBootstrap("", "/system", { demoOnlyBuild: false })).toEqual({
-      kind: "runtime",
-    })
+  it("keeps a formal route in runtime mode without a demo request", () => {
+    expect(ensureDemoBootstrap("", "/system")).toEqual({ kind: "runtime" })
   })
 
-  it("boots demo on the demo entry even for an unmapped path", () => {
-    expect(ensureDemoBootstrap("", "/unmapped/deep", { demoOnlyBuild: true })).toEqual({
-      kind: "demo",
-    })
+  it("boots demo when the entry names a scene", () => {
+    expect(ensureDemoBootstrap("?demo=canvas", "/canvas")).toEqual({ kind: "demo" })
   })
 })
 

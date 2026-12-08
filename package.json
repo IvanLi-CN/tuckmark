@@ -15,7 +15,6 @@
     "build:host-tools": "node scripts/build-host-tools.mjs",
     "build:web": "bun run --filter @tuckmark/web build",
     "build:web:pages": "bun run --filter @tuckmark/web build:pages",
-    "build:web:demo": "bun run --filter @tuckmark/web build:demo",
     "check": "bun run lint && bun run format:check && bun run typecheck && bun run test && bun run build",
     "dev:cli": "bun run --filter @tuckmark/cli dev",
     "dev:mcp": "bun run --filter @tuckmark/mcp dev",

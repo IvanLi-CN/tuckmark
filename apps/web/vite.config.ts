@@ -338,14 +338,6 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(fetch(request))
     return
   }
-  // The demo entry is a separate document on the same origin. Answering its
-  // navigations with the cached root shell would hand the demo URL a bundle
-  // whose relative assets 404, so let the network and the 404 recovery page
-  // answer instead.
-  if (requestUrl.pathname === "/demo" || requestUrl.pathname.startsWith("/demo/")) {
-    event.respondWith(fetch(request))
-    return
-  }
   if (request.mode === "navigate") {
     event.respondWith(respondToNavigation(request))
     return
@@ -518,25 +510,12 @@ export function resolveBuildSurface(
   return env.TUCKMARK_WEB_SURFACE === "browser-static" ? "browser-static" : "server-http"
 }
 
-/**
- * The demo surface ships as its own build target under `/demo/`. It reuses the
- * same App tree, routes and transport contract; only the entry path, base URL
- * and demo default differ, so the formal root deployment keeps its own bundle.
- */
-export function resolveDemoBuild(env: Record<string, string | undefined>): boolean {
-  const raw = env.TUCKMARK_WEB_DEMO?.trim().toLowerCase()
-  return raw === "1" || raw === "true"
-}
-
 export function resolveServeBase(
   env: Record<string, string | undefined>,
   command: "serve" | "build"
 ): string {
   if (command === "serve") {
     return "/"
-  }
-  if (resolveDemoBuild(env)) {
-    return "/demo/"
   }
   return resolveBuildSurface(env) === "browser-static" ? "./" : "/"
 }
@@ -551,7 +530,6 @@ export function resolvePublicBase(
 export default defineConfig(({ command, mode }) => {
   const env = { ...loadEnv(mode, process.cwd(), ""), ...process.env } as Record<string, string>
   const surface = resolveBuildSurface(env)
-  const isDemoBuild = resolveDemoBuild(env)
   const runtimeBuildMetadata = resolveRuntimeBuildMetadata(env)
   const appVersion = runtimeBuildMetadata.appVersion
   const buildRef = runtimeBuildMetadata.buildRef
@@ -566,7 +544,6 @@ export default defineConfig(({ command, mode }) => {
       __TUCKMARK_REPOSITORY_URL__: JSON.stringify(repositoryUrl),
       __TUCKMARK_RIGHTS_URL__: JSON.stringify(rightsUrl),
       __TUCKMARK_WEB_SURFACE__: JSON.stringify(surface),
-      __TUCKMARK_WEB_DEMO__: JSON.stringify(isDemoBuild),
       "import.meta.env.TUCKMARK_API_ORIGIN": JSON.stringify(env.TUCKMARK_API_ORIGIN ?? ""),
       "import.meta.env.TUCKMARK_SERVER_PORT": JSON.stringify(env.TUCKMARK_SERVER_PORT ?? ""),
       "import.meta.env.TUCKMARK_WEB_PORT": JSON.stringify(env.TUCKMARK_WEB_PORT ?? ""),
@@ -578,15 +555,8 @@ export default defineConfig(({ command, mode }) => {
         env.TUCKMARK_ENABLE_SERVER_SIDE_PRINT ?? ""
       ),
     },
-    plugins: [
-      react(),
-      tailwindcss(),
-      // The PWA contract belongs to `browser-static` only; the `/demo/` sub-app
-      // must not register a service worker or claim the root scope.
-      ...(isDemoBuild ? [] : [tuckmarkPwaPlugin(surface, runtimeBuildMetadata)]),
-    ],
+    plugins: [react(), tailwindcss(), tuckmarkPwaPlugin(surface, runtimeBuildMetadata)],
     build: {
-      ...(isDemoBuild ? { outDir: "dist/demo" } : {}),
       rollupOptions: {
         output: {
           manualChunks(id) {

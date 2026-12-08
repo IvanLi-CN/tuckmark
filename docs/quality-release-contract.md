@@ -29,17 +29,11 @@ GitHub Pages deploys from `main` through GitHub Actions.
 The published site:
 
 - uses relative asset URLs for the static `browser-static` build at `/`
-- ships the demo sub-app at `/demo/`, built from the same source tree
-- reuses the formal Web app route tree in both entries
+- reuses the formal Web app route tree
 - defaults `/` to `runtime` when no query parameter is present
-- resolves `?demo=<scene-id>` (and `?demo=true` on the current route) on
-  either entry, with `d_persona` / `d_network` / `d_data` share state
-- recovers deep links for `/` and `/demo/**` through the site-root `404.html`,
-  which detects the `/demo/` prefix and restores the demo entry
-
-`node scripts/check-demo-build.mjs` verifies the artifact contract after both
-builds: the demo entry addresses `/demo/` assets, keeps its own 404 copy for the
-preview server, and never registers the PWA service worker or manifest.
+- resolves `?demo=<scene-id>` (and `?demo=true` on the current route) with
+  `d_persona` / `d_network` / `d_data` share state
+- recovers deep links through the site-root `404.html`
 
 Pages is independent from GitHub Release publication. Mainline pushes produce
 the default owner-facing Pages deployment, while release publication dispatches

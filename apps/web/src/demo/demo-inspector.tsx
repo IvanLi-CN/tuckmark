@@ -252,7 +252,7 @@ function InspectorBody({
 }
 
 export type DemoInspectorProps = {
-  /** Mounted entry base, so `/demo/` links stay inside the demo sub-app. */
+  /** Mounted entry base, so a copied link keeps the deployed base path. */
   basePath: string
   onNavigateScene: (scene: DemoSceneId) => void
 }
