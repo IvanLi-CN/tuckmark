@@ -22,6 +22,7 @@ import {
   readRuntimeSnapshotFromDirectoryHandle,
   writeRuntimeSnapshotToDirectoryHandle,
 } from "./data-directory-service.js"
+import { assertDemoWriteAllowed } from "./demo/demo-runtime.js"
 import { isRuntimeIndexedDbAvailable } from "./demo/runtime-storage.js"
 import { HttpRuntimeStore, isServerHttpDataSurface } from "./devd-data-client.js"
 import { normalizeCanvasDraftDocumentUnits } from "./lib/canvas-units.js"
@@ -1664,6 +1665,7 @@ export async function saveUserTemplate(args: {
   templateId?: string
   sourceVersionId?: string
 }) {
+  assertDemoWriteAllowed()
   const result = await withRuntimeStore(async (store) => await store.saveTemplate(args))
   emitRuntimeStoreMutation("template-saved", {
     source: { kind: "user-template", templateId: result.template.id },
@@ -1675,6 +1677,7 @@ export async function renameUserTemplate(
   templateId: string,
   name: string
 ): Promise<UserTemplateSummary | null> {
+  assertDemoWriteAllowed()
   const result = await withRuntimeStore(
     async (store) => await store.renameTemplate(templateId, name)
   )
@@ -1687,6 +1690,7 @@ export async function renameUserTemplate(
 }
 
 export async function archiveUserTemplate(templateId: string): Promise<UserTemplateSummary | null> {
+  assertDemoWriteAllowed()
   const result = await withRuntimeStore(async (store) => await store.archiveTemplate(templateId))
   if (result) {
     emitRuntimeStoreMutation("template-archived", {
@@ -1697,6 +1701,7 @@ export async function archiveUserTemplate(templateId: string): Promise<UserTempl
 }
 
 export async function restoreUserTemplate(templateId: string): Promise<UserTemplateSummary | null> {
+  assertDemoWriteAllowed()
   const result = await withRuntimeStore(async (store) => await store.restoreTemplate(templateId))
   if (result) {
     emitRuntimeStoreMutation("template-restored", {
@@ -1707,6 +1712,7 @@ export async function restoreUserTemplate(templateId: string): Promise<UserTempl
 }
 
 export async function purgeUserTemplate(templateId: string): Promise<void> {
+  assertDemoWriteAllowed()
   await withRuntimeStore(async (store) => await store.purgeTemplate(templateId))
   emitRuntimeStoreMutation("template-purged", {
     source: { kind: "user-template", templateId },
