@@ -46,11 +46,16 @@ if (demoIndex && /rel="manifest"/u.test(demoIndex)) {
 if (demoIndex && /<meta[^>]+name="tuckmark-service-worker"/u.test(demoIndex)) {
   fail("demo index.html must not inject the PWA service worker meta tag")
 }
-if (!root404) fail("missing apps/web/dist/404.html")
+if (!root404) {
+  fail("missing apps/web/dist/404.html")
+} else if (!root404.includes('var DEMO_PREFIX = "/demo/"')) {
+  // GitHub Pages serves only the site-root 404.html, so this is the artifact
+  // that actually restores `/demo/**` deep links in production.
+  fail("root 404.html must detect /demo/ deep links")
+}
 if (!demo404) {
-  fail("missing apps/web/dist/demo/404.html (demo deep-link recovery)")
-} else if (!demo404.includes("/demo/")) {
-  fail("demo 404.html must restore deep links under /demo/")
+  // The preview server uses the per-entry copy; Pages never serves it.
+  fail("missing apps/web/dist/demo/404.html (preview-server fallback)")
 }
 
 if (failures.length > 0) {

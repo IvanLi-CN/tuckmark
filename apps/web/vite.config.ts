@@ -338,6 +338,14 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(fetch(request))
     return
   }
+  // The demo entry is a separate document on the same origin. Answering its
+  // navigations with the cached root shell would hand the demo URL a bundle
+  // whose relative assets 404, so let the network and the 404 recovery page
+  // answer instead.
+  if (requestUrl.pathname === "/demo" || requestUrl.pathname.startsWith("/demo/")) {
+    event.respondWith(fetch(request))
+    return
+  }
   if (request.mode === "navigate") {
     event.respondWith(respondToNavigation(request))
     return
@@ -518,10 +526,6 @@ export function resolveBuildSurface(
 export function resolveDemoBuild(env: Record<string, string | undefined>): boolean {
   const raw = env.TUCKMARK_WEB_DEMO?.trim().toLowerCase()
   return raw === "1" || raw === "true"
-}
-
-export function resolveDemoOutDir(env: Record<string, string | undefined>): string | undefined {
-  return resolveDemoBuild(env) ? "dist/demo" : undefined
 }
 
 export function resolveServeBase(
