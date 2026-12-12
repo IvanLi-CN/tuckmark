@@ -1,4 +1,5 @@
 import {
+  BROWSER_DETONGER_WASM_STATUS,
   type DetongerWasmStatus,
   getDetongerWasmUnavailableMessage,
 } from "./browser-direct-path.js"
@@ -6,7 +7,6 @@ import initDetongerWasm, {
   encodePngJobMessages,
   initSync as initDetongerWasmSync,
 } from "./wasm/pkg/detonger_wasm.js"
-import detongerWasmStatus from "./wasm/pkg/detonger_wasm_status.js"
 
 type BrowserEncoderOptions = {
   threshold: number
@@ -25,7 +25,7 @@ function createDetongerWasmUnavailableError(reason?: string | null): Error {
 
 function normalizeDetongerInitError(
   error: unknown,
-  status: DetongerWasmStatus = detongerWasmStatus
+  status: DetongerWasmStatus = BROWSER_DETONGER_WASM_STATUS
 ): Error {
   if (!status.available) {
     return createDetongerWasmUnavailableError(status.reason)
@@ -48,8 +48,8 @@ function normalizeDetongerInitError(
 }
 
 async function ensureDetongerWasmReady(): Promise<void> {
-  if (!detongerWasmStatus.available) {
-    throw createDetongerWasmUnavailableError(detongerWasmStatus.reason)
+  if (!BROWSER_DETONGER_WASM_STATUS.available) {
+    throw createDetongerWasmUnavailableError(BROWSER_DETONGER_WASM_STATUS.reason)
   }
   if (!detongerInitPromise) {
     detongerInitPromise = (

@@ -10,8 +10,6 @@ const wasmCrateDir = path.join(repoRoot, "detonger/crates/detonger-wasm")
 const detongerToolchainFile = path.join(repoRoot, "detonger/rust-toolchain.toml")
 const wasmModulePath = path.join(outDir, "detonger_wasm.js")
 const wasmTypesPath = path.join(outDir, "detonger_wasm.d.ts")
-const wasmStatusModulePath = path.join(outDir, "detonger_wasm_status.js")
-const wasmStatusTypesPath = path.join(outDir, "detonger_wasm_status.d.ts")
 const wasmBinaryPath = path.join(outDir, "detonger_wasm_bg.wasm")
 const wasmPackRoot = path.join(repoRoot, ".tuckmark/tools/wasm-pack")
 const wasmPackBin = path.join(
@@ -54,48 +52,11 @@ function addGeneratedBiomeIgnoreHeader(filePath) {
 function annotateGeneratedTextArtifacts() {
   addGeneratedBiomeIgnoreHeader(wasmModulePath)
   addGeneratedBiomeIgnoreHeader(wasmTypesPath)
-  addGeneratedBiomeIgnoreHeader(wasmStatusModulePath)
-  addGeneratedBiomeIgnoreHeader(wasmStatusTypesPath)
-}
-
-function writeDetongerStatus(status) {
-  const reasonLiteral = JSON.stringify(status.reason)
-  writeTextFile(
-    wasmStatusModulePath,
-    [
-      "export const detongerWasmStatus = Object.freeze({",
-      `  available: ${status.available},`,
-      `  reason: ${reasonLiteral},`,
-      "})",
-      "",
-      "export default detongerWasmStatus",
-      "",
-    ].join("\n")
-  )
-  writeTextFile(
-    wasmStatusTypesPath,
-    [
-      "type DetongerWasmStatus = {",
-      "  available: boolean",
-      "  reason: string | null",
-      "}",
-      "",
-      "declare const detongerWasmStatus: DetongerWasmStatus",
-      "",
-      "export { detongerWasmStatus }",
-      "export default detongerWasmStatus",
-      "",
-    ].join("\n")
-  )
 }
 
 function writeUnavailableArtifacts(reason) {
   fs.rmSync(outDir, { recursive: true, force: true })
   fs.mkdirSync(outDir, { recursive: true })
-  writeDetongerStatus({
-    available: false,
-    reason,
-  })
   writeTextFile(
     wasmModulePath,
     [
@@ -317,10 +278,6 @@ function main() {
       }
     )
     ensureWasmBinary()
-    writeDetongerStatus({
-      available: true,
-      reason: null,
-    })
     annotateGeneratedTextArtifacts()
   } catch (error) {
     const nodeError = error

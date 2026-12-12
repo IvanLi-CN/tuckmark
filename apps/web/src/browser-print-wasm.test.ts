@@ -1,18 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const {
-  detongerWasmStatusMock,
-  encodePngJobMessagesMock,
-  initDetongerWasmMock,
-  initSyncMock,
-  readFileMock,
-} = vi.hoisted(() => ({
-  detongerWasmStatusMock: { available: true, reason: null as string | null },
-  encodePngJobMessagesMock: vi.fn(),
-  initDetongerWasmMock: vi.fn(),
-  initSyncMock: vi.fn(),
-  readFileMock: vi.fn(),
-}))
+import type * as browserDirectPath from "./browser-direct-path.js"
+
+const { encodePngJobMessagesMock, initDetongerWasmMock, initSyncMock, readFileMock } = vi.hoisted(
+  () => ({
+    encodePngJobMessagesMock: vi.fn(),
+    initDetongerWasmMock: vi.fn(),
+    initSyncMock: vi.fn(),
+    readFileMock: vi.fn(),
+  })
+)
 
 vi.mock("pngjs", () => ({
   PNG: {
@@ -37,10 +34,13 @@ vi.mock("./wasm/pkg/detonger_wasm.js", () => ({
   initSync: initSyncMock,
 }))
 
-vi.mock("./wasm/pkg/detonger_wasm_status.js", () => ({
-  default: detongerWasmStatusMock,
-  detongerWasmStatus: detongerWasmStatusMock,
-}))
+vi.mock("./browser-direct-path.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof browserDirectPath>()
+  return {
+    ...actual,
+    BROWSER_DETONGER_WASM_STATUS: { available: true, reason: null },
+  }
+})
 
 const pngBytes = Uint8Array.from(
   Buffer.from(
@@ -52,8 +52,6 @@ const pngBytes = Uint8Array.from(
 describe("encodeBrowserPngMessages", () => {
   beforeEach(() => {
     vi.resetModules()
-    detongerWasmStatusMock.available = true
-    detongerWasmStatusMock.reason = null
     encodePngJobMessagesMock.mockReset()
     encodePngJobMessagesMock.mockImplementation(() => [new Uint8Array([1, 2, 3])])
     initDetongerWasmMock.mockReset()
@@ -93,9 +91,14 @@ describe("encodeBrowserPngMessages", () => {
     expect(initSyncMock).toHaveBeenCalledTimes(1)
   })
 
-  it("fails fast with a clear error when detonger-wasm was downgraded during startup", async () => {
-    detongerWasmStatusMock.available = false
-    detongerWasmStatusMock.reason = "missing detonger submodule"
+  it("fails fast with a clear error when the build reported detonger-wasm unavailable", async () => {
+    vi.doMock("./browser-direct-path.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof browserDirectPath>()
+      return {
+        ...actual,
+        BROWSER_DETONGER_WASM_STATUS: { available: false, reason: "missing detonger submodule" },
+      }
+    })
 
     const { encodeBrowserPngMessages } = await import("./browser-print-wasm.js")
 
@@ -112,5 +115,6 @@ describe("encodeBrowserPngMessages", () => {
 
     expect(initDetongerWasmMock).not.toHaveBeenCalled()
     expect(readFileMock).not.toHaveBeenCalled()
+    vi.doUnmock("./browser-direct-path.js")
   })
 })

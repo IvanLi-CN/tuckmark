@@ -9,6 +9,19 @@ const FALLBACK_UNAVAILABLE_MESSAGE =
   "浏览器直连打印依赖 detonger-wasm 当前不可用。恢复依赖后重新启动 dev/build。"
 
 /**
+ * The single build-time status of the detonger-wasm artifacts.
+ *
+ * `scripts/build-detonger-wasm.mjs` runs before every dev/build/test command and
+ * either emits a real module or the unavailable stub. The status module itself
+ * is deliberately not imported: it is a generated artifact that no commit
+ * tracks, so importing it from source would break a clean checkout.
+ */
+export const BROWSER_DETONGER_WASM_STATUS: DetongerWasmStatus = Object.freeze({
+  available: false,
+  reason: null,
+})
+
+/**
  * The browser-direct path keeps its formal state in every mode: a demo surface
  * reports the same `available` / `disabled` / `unavailable` truth as runtime so
  * the owner-facing badge never lies about the build. Demo safety comes from the
@@ -54,7 +67,9 @@ export function getBrowserDirectPathStateMessage(
     case "unsupported":
       return "当前浏览器不支持 Web Bluetooth，无法使用浏览器直连打印。"
     case "unavailable":
-      return getDetongerWasmUnavailableMessage(unavailableReason)
+      return getDetongerWasmUnavailableMessage(
+        unavailableReason ? unavailableReason : BROWSER_DETONGER_WASM_STATUS.reason
+      )
     case "available":
       return "浏览器直连打印链路可用。"
   }

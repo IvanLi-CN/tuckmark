@@ -11,3 +11,4 @@ work/
 playwright-report
 test-results
 tools/**/target
+apps/web/src/wasm/pkg/detonger_wasm_bg.wasm

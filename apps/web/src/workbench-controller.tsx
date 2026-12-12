@@ -5,6 +5,7 @@ import React from "react"
 import { type ApiClient, createApiClient, loadSetup } from "./api-client.js"
 import type { AppLaunchSplashStep } from "./app-launch-splash.js"
 import {
+  BROWSER_DETONGER_WASM_STATUS,
   getBrowserDirectPathStateMessage,
   resolveEffectiveBrowserDirectPathState,
 } from "./browser-direct-path.js"
@@ -95,7 +96,6 @@ import {
   restoreUserTemplate,
   saveRuntimeAppSettings,
 } from "./user-template-store.js"
-import detongerWasmStatus from "./wasm/pkg/detonger_wasm_status.js"
 import {
   applySyncStateToBrowser,
   deleteCanvasDraftLocally,
@@ -566,7 +566,8 @@ export function useWorkbenchController({
   const serviceApiUsable = serviceApiPathState === "available" || serviceApiPathState === "mocked"
   const hasServerPrinterFlow = context.capabilities.serviceApiPrintPath === "available"
   const browserDirectPathMessage = React.useMemo(
-    () => getBrowserDirectPathStateMessage(browserDirectPathState, detongerWasmStatus.reason),
+    () =>
+      getBrowserDirectPathStateMessage(browserDirectPathState, BROWSER_DETONGER_WASM_STATUS.reason),
     [browserDirectPathState]
   )
 

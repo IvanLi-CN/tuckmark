@@ -1,11 +1,11 @@
 import {
+  BROWSER_DETONGER_WASM_STATUS,
   type DetongerWasmStatus,
   resolveConfiguredBrowserDirectPathState,
 } from "./browser-direct-path.js"
 import type { DemoShareState } from "./demo/demo-types.js"
 import { parseDemoRequest } from "./demo/demo-url-state.js"
 import type { AppContext, AppMode, AppSurface, PrintPathState } from "./types.js"
-import detongerWasmStatus from "./wasm/pkg/detonger_wasm_status.js"
 
 declare const __TUCKMARK_WEB_SURFACE__: AppSurface
 
@@ -97,7 +97,7 @@ export function resolveAppContext(
   const mode: AppMode = resolved.kind === "runtime" ? "runtime" : "demo"
   const browserDirectEnabled = envFlagEnabled(env, "TUCKMARK_ENABLE_BROWSER_DIRECT_PRINT", true)
   const serviceApiEnabled = envFlagEnabled(env, "TUCKMARK_ENABLE_SERVER_SIDE_PRINT", false)
-  const resolvedDetongerWasmStatus = overrides?.detongerWasmStatus ?? detongerWasmStatus
+  const resolvedDetongerWasmStatus = overrides?.detongerWasmStatus ?? BROWSER_DETONGER_WASM_STATUS
   const serviceApiPrintPath: PrintPathState =
     mode === "demo"
       ? "mocked"
