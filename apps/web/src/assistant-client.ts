@@ -267,6 +267,12 @@ export function normalizeAssistantUsage(value: unknown): AssistantUsage {
   }
 }
 
+/** Demo user text: the typed message plus the attachments it carried. */
+function demoUserText(input: AssistantSubmitInput): string {
+  const names = input.attachments?.map((attachment) => attachment.name) ?? []
+  return names.length === 0 ? input.content : `${input.content}\n\n附件：${names.join("、")}`
+}
+
 function createDemoId(prefix: string): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return `${prefix}-${crypto.randomUUID()}`
@@ -724,7 +730,7 @@ export class DemoAssistantClient implements AssistantClient {
         id: userMessageId,
         role: "user",
         status: "complete",
-        parts: [{ type: "text", text: input.content }],
+        parts: [{ type: "text", text: demoUserText(input) }],
         createdAt: now,
       },
       {
@@ -792,7 +798,8 @@ export class DemoAssistantClient implements AssistantClient {
   async confirmApproval(
     conversationId: string,
     approvalId: string,
-    decision: AssistantApprovalDecision
+    decision: AssistantApprovalDecision,
+    verdicts: readonly AssistantApprovalItemVerdict[] = []
   ): Promise<AssistantApproval> {
     const conversation = this.#conversations.get(conversationId)
     if (!conversation) {
@@ -808,7 +815,20 @@ export class DemoAssistantClient implements AssistantClient {
         ? {
             ...approval,
             status: "confirmed",
-            result: { status: "ok", data: { demo: true, saved: true } },
+            // The demo shows the same receipt as the real client: the per-row
+            // triage is part of it, not a UI-only detail.
+            result: {
+              status: "ok",
+              data: {
+                demo: true,
+                saved: true,
+                verdicts: verdicts.map((verdict) => ({
+                  itemId: verdict.itemId,
+                  decision: verdict.decision,
+                  reason: verdict.reason,
+                })),
+              },
+            },
           }
         : {
             ...approval,
