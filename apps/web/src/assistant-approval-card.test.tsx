@@ -1,0 +1,308 @@
+// @vitest-environment jsdom
+
+import type { AssistantApproval } from "@tuckmark/assistant"
+import { act } from "react"
+import ReactDOM from "react-dom/client"
+import { afterEach, describe, expect, it, vi } from "vitest"
+
+import { AssistantApprovalCard } from "./assistant-approval-card.js"
+
+// React only batches act() updates when this flag is set on the global object.
+const actEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+actEnvironment.IS_REACT_ACT_ENVIRONMENT = true
+
+let mountedRoot: ReturnType<typeof ReactDOM.createRoot> | null = null
+
+async function flush(times = 8): Promise<void> {
+  for (let index = 0; index < times; index += 1) {
+    await Promise.resolve()
+  }
+}
+
+async function render(node: React.ReactNode): Promise<void> {
+  document.body.innerHTML = '<div id="root"></div>'
+  const host = document.getElementById("root")
+  if (!host) {
+    throw new Error("Missing root element")
+  }
+  await act(async () => {
+    mountedRoot = ReactDOM.createRoot(host)
+    mountedRoot.render(node)
+    await flush()
+  })
+}
+
+async function press(element: Element, init: KeyboardEventInit): Promise<void> {
+  await act(async () => {
+    element.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })
+    )
+    await flush()
+  })
+}
+
+async function click(element: Element): Promise<void> {
+  await act(async () => {
+    ;(element as HTMLElement).click()
+    await flush()
+  })
+}
+
+async function typeInto(element: HTMLInputElement, value: string): Promise<void> {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set
+  if (!setter) {
+    throw new Error("Missing input value setter")
+  }
+  await act(async () => {
+    setter.call(element, value)
+    element.dispatchEvent(new Event("input", { bubbles: true }))
+    await flush()
+  })
+}
+
+function rowButton(index: number): HTMLButtonElement {
+  const node = document.querySelector('[data-row-index="' + index + '"] button')
+  if (!(node instanceof HTMLButtonElement)) {
+    throw new Error("Missing row " + index)
+  }
+  return node
+}
+
+function reasonInput(index: number): HTMLInputElement {
+  const node = document.querySelector('input[aria-label="第 ' + (index + 1) + ' 项理由"]')
+  if (!(node instanceof HTMLInputElement)) {
+    throw new Error("Missing reason input " + index)
+  }
+  return node
+}
+
+function tallyText(): string {
+  const node = document.querySelector("[data-assistant-batch-tally]")
+  return (node?.textContent ?? "").replace(/\s+/gu, " ").trim()
+}
+
+const ITEM_NAMES = [
+  ["TPS62933DRLR", "SOT-583"],
+  ["TPD4E05U06DQAR", "USON-10"],
+  ["CH412K", "SOT-363"],
+  ["TPS7A2033PDBVR", "SOT23-5"],
+  ["M24C64-FMC6TG", "DFN-8"],
+  ["TPS25200DRVR", "WSON-6"],
+  ["TPS62933DRLR", "SOT-583"],
+] as const
+
+function batchApproval(count = 3): AssistantApproval {
+  return {
+    id: "approval-1",
+    conversationId: "conversation-1",
+    turnId: "turn-1",
+    tool: "inventory_import_materials",
+    title: "批量保存物料",
+    summary: `订单数据 (3).xlsx · ${count} 项`,
+    inputDigest: "sha256:abc",
+    status: "pending",
+    createdAt: 1,
+    expiresAt: Date.now() + 600_000,
+    preview: null,
+    batch: {
+      kind: "inventory-import",
+      source: "订单数据 (3).xlsx",
+      items: Array.from({ length: count }, (_, index) => {
+        const [label, detail] = ITEM_NAMES[index % ITEM_NAMES.length] ?? ["物料", "SOT-23"]
+        return {
+          id: `item-${index}`,
+          label,
+          detail,
+          fields: { fullName: label, packageName: detail },
+        }
+      }),
+    },
+  }
+}
+
+afterEach(() => {
+  mountedRoot?.unmount()
+  mountedRoot = null
+  document.body.innerHTML = ""
+})
+
+describe("assistant approval card batch triage", () => {
+  it("lists every row instead of the empty artifact preview", async () => {
+    await render(
+      <AssistantApprovalCard approval={batchApproval()} onConfirm={vi.fn()} onCancel={vi.fn()} />
+    )
+    expect(document.querySelectorAll("[data-row-index]")).toHaveLength(3)
+    expect(document.body.textContent).not.toContain("此审批没有预览 artifact")
+    expect(tallyText()).toBe("添加 3 · 跳过 0 · 有问题 0")
+    expect(
+      document.querySelector('[data-assistant-approval-batch="inventory-import"]')
+    ).not.toBeNull()
+  })
+
+  it("triages rows by keyboard and submits the verdicts", async () => {
+    const onConfirm = vi.fn()
+    await render(
+      <AssistantApprovalCard approval={batchApproval()} onConfirm={onConfirm} onCancel={vi.fn()} />
+    )
+    await press(rowButton(0), { key: "2" })
+    expect(tallyText()).toBe("添加 2 · 跳过 1 · 有问题 0")
+    await typeInto(reasonInput(0), "重复型号")
+    await press(reasonInput(0), { key: "Escape" })
+    await press(rowButton(0), { key: "j" })
+    expect(
+      document
+        .querySelector('[data-assistant-approval-batch="inventory-import"]')
+        ?.getAttribute("data-assistant-batch-cursor")
+    ).toBe("1")
+    await press(rowButton(1), { key: "3" })
+    expect(tallyText()).toBe("添加 1 · 跳过 1 · 有问题 1")
+    await typeInto(reasonInput(1), "封装不符")
+    await press(reasonInput(1), { key: "Enter", metaKey: true })
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    expect(onConfirm.mock.calls[0]?.[1]).toEqual([
+      { itemId: "item-0", decision: "skip", reason: "重复型号" },
+      { itemId: "item-1", decision: "problem", reason: "封装不符" },
+      { itemId: "item-2", decision: "add", reason: null },
+    ])
+  })
+
+  it("expands a row to every field that will be written", async () => {
+    await render(
+      <AssistantApprovalCard approval={batchApproval()} onConfirm={vi.fn()} onCancel={vi.fn()} />
+    )
+    await click(rowButton(0))
+    const text = document.body.textContent ?? ""
+    expect(text).toContain("fullName")
+    expect(text).toContain("TPS62933DRLR")
+    expect(text).toContain("SOT-583")
+  })
+
+  it("cancels a batch without submitting verdicts", async () => {
+    const onCancel = vi.fn()
+    await render(
+      <AssistantApprovalCard approval={batchApproval()} onConfirm={vi.fn()} onCancel={onCancel} />
+    )
+    const cancel = Array.from(document.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "取消"
+    )
+    if (!cancel) {
+      throw new Error("Missing cancel button")
+    }
+    await click(cancel)
+    expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it("switches to a table once the batch passes five rows", async () => {
+    await render(
+      <AssistantApprovalCard approval={batchApproval(6)} onConfirm={vi.fn()} onCancel={vi.fn()} />
+    )
+    expect(document.querySelector("table")).not.toBeNull()
+    expect(document.querySelector('[data-assistant-batch-layout="table"]')).not.toBeNull()
+    expect(document.querySelectorAll("li[data-row-index]")).toHaveLength(0)
+    expect(document.querySelectorAll("tr[data-row-index]")).toHaveLength(6)
+    expect(tallyText()).toBe("添加 6 · 跳过 0 · 有问题 0")
+  })
+
+  it("keeps the card layout at five rows", async () => {
+    await render(
+      <AssistantApprovalCard approval={batchApproval(5)} onConfirm={vi.fn()} onCancel={vi.fn()} />
+    )
+    expect(document.querySelector("table")).toBeNull()
+    expect(document.querySelectorAll("li[data-row-index]")).toHaveLength(5)
+  })
+
+  it("triages table rows by keyboard and submits their verdicts", async () => {
+    const onConfirm = vi.fn()
+    await render(
+      <AssistantApprovalCard approval={batchApproval(6)} onConfirm={onConfirm} onCancel={vi.fn()} />
+    )
+    await press(rowButton(0), { key: "3" })
+    await typeInto(reasonInput(0), "封装与型号不符")
+    await press(reasonInput(0), { key: "Escape" })
+    await press(rowButton(0), { key: "j" })
+    expect(
+      document
+        .querySelector('[data-assistant-approval-batch="inventory-import"]')
+        ?.getAttribute("data-assistant-batch-cursor")
+    ).toBe("1")
+    await press(rowButton(1), { key: "2" })
+    expect(tallyText()).toBe("添加 4 · 跳过 1 · 有问题 1")
+    await press(rowButton(1), { key: "Enter", metaKey: true })
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    const verdicts = onConfirm.mock.calls[0]?.[1] ?? []
+    expect(verdicts).toHaveLength(6)
+    expect(verdicts[0]).toEqual({
+      itemId: "item-0",
+      decision: "problem",
+      reason: "封装与型号不符",
+    })
+    expect(verdicts[1]).toEqual({ itemId: "item-1", decision: "skip", reason: null })
+    expect(verdicts[5]).toEqual({ itemId: "item-5", decision: "add", reason: null })
+  })
+
+  it("expands a table row to every field that will be written", async () => {
+    await render(
+      <AssistantApprovalCard approval={batchApproval(6)} onConfirm={vi.fn()} onCancel={vi.fn()} />
+    )
+    await click(rowButton(0))
+    const text = document.body.textContent ?? ""
+    expect(text).toContain("fullName")
+    expect(text).toContain("packageName")
+    expect(text).toContain("SOT-583")
+  })
+
+  it("opens a full view that lists every field of every row", async () => {
+    await render(
+      <AssistantApprovalCard approval={batchApproval(6)} onConfirm={vi.fn()} onCancel={vi.fn()} />
+    )
+    const entry = document.querySelector("[data-assistant-batch-open-full]")
+    if (!(entry instanceof HTMLElement)) {
+      throw new Error("Missing full view entry")
+    }
+    await click(entry)
+    const full = document.querySelector('[data-assistant-batch-layout="full"]')
+    expect(full).not.toBeNull()
+    expect(full?.querySelectorAll("tr[data-row-index]")).toHaveLength(6)
+    const text = (full?.textContent ?? "").replace(/\s+/gu, " ")
+    expect(text).toContain("写入字段")
+    expect(text).toContain("fullName")
+    for (const [label, detail] of ITEM_NAMES.slice(0, 6)) {
+      expect(text).toContain(label)
+      expect(text).toContain(detail)
+    }
+  })
+
+  it("shares triage state between the card and the full view", async () => {
+    const onConfirm = vi.fn()
+    await render(
+      <AssistantApprovalCard approval={batchApproval(6)} onConfirm={onConfirm} onCancel={vi.fn()} />
+    )
+    await press(rowButton(0), { key: "3" })
+    await typeInto(reasonInput(0), "封装与型号不符")
+    const entry = document.querySelector("[data-assistant-batch-open-full]")
+    if (!(entry instanceof HTMLElement)) {
+      throw new Error("Missing full view entry")
+    }
+    await click(entry)
+    const fullSurface = document.querySelector('[data-assistant-batch-surface="full"]')
+    const fullReason = fullSurface?.querySelector('input[aria-label="第 1 项理由"]')
+    expect(fullReason instanceof HTMLInputElement ? fullReason.value : null).toBe("封装与型号不符")
+    const skip = fullSurface?.querySelector('button[aria-label="第 1 项标记为跳过"]')
+    if (!(skip instanceof HTMLElement)) {
+      throw new Error("Missing full view decision button")
+    }
+    await click(skip)
+    const submit = Array.from(fullSurface?.querySelectorAll("button") ?? []).find((button) =>
+      button.textContent?.startsWith("确认导入")
+    )
+    if (!submit) {
+      throw new Error("Missing full view submit")
+    }
+    await click(submit)
+    expect(onConfirm.mock.calls[0]?.[1]?.[0]).toEqual({
+      itemId: "item-0",
+      decision: "skip",
+      reason: "封装与型号不符",
+    })
+  })
+})

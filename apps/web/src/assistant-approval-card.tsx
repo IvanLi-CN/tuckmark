@@ -1,7 +1,12 @@
-import type { AssistantApproval, AssistantJsonObject } from "@tuckmark/assistant"
+import type {
+  AssistantApproval,
+  AssistantApprovalItemVerdict,
+  AssistantJsonObject,
+} from "@tuckmark/assistant"
 import { AlertCircle, CheckCircle2, Clock3, ImageOff, ShieldCheck, XCircle } from "lucide-react"
 import React from "react"
 
+import { AssistantBatchApproval } from "./assistant-batch-approval.js"
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
 import { Badge } from "./components/ui/badge.js"
 import { Button } from "./components/ui/button.js"
@@ -10,7 +15,10 @@ import { Card, CardContent } from "./components/ui/card.js"
 type AssistantApprovalCardProps = {
   approval: AssistantApproval
   busy?: boolean
-  onConfirm: (approval: AssistantApproval) => void
+  onConfirm: (
+    approval: AssistantApproval,
+    verdicts?: readonly AssistantApprovalItemVerdict[]
+  ) => void
   onCancel: (approval: AssistantApproval) => void
   /** API mount point of the local service; used to resolve artifact URLs. */
   apiBasePath?: string
@@ -117,8 +125,12 @@ export function AssistantApprovalCard({
   const isPending = approval.status === "pending"
   const result = approval.result
   const preview = readApprovalPreview(approval.preview, apiBasePath)
+  const batch = approval.batch ?? null
   const [previewFailed, setPreviewFailed] = React.useState(false)
-  const showPreview = isPending || preview !== null
+  // A batch carries its own rows; the artifact preview block would only repeat
+  // "no preview" above them.
+  const showPreview = batch === null && (isPending || preview !== null)
+  const hasPreviewImage = Boolean(preview?.pngUrl) && !previewFailed
 
   return (
     <Card className="border-primary/30 bg-primary/5" aria-label={`审批：${approval.title}`}>
@@ -134,52 +146,48 @@ export function AssistantApprovalCard({
           <Badge variant={STATUS_VARIANTS[approval.status]}>{STATUS_LABELS[approval.status]}</Badge>
         </div>
 
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          <dt>工具</dt>
-          <dd className="truncate font-mono text-foreground">{approval.tool}</dd>
-          <dt>输入摘要</dt>
-          <dd className="truncate font-mono text-foreground">{approval.inputDigest}</dd>
-          {isPending ? (
-            <>
-              <dt>有效期至</dt>
-              <dd className="flex items-center gap-1 text-foreground">
-                <Clock3 className="size-3" />
-                {formatExpiry(approval.expiresAt)}
+        <div
+          className={
+            hasPreviewImage
+              ? "grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(11rem,17rem)] sm:items-start"
+              : "grid gap-3"
+          }
+          data-assistant-approval-preview={
+            showPreview ? (preview ? "ready" : "fallback") : undefined
+          }
+        >
+          <div className="grid min-w-0 content-start gap-2">
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <dt>工具</dt>
+              <dd className="min-w-0 break-all font-mono text-foreground">{approval.tool}</dd>
+              <dt>输入摘要</dt>
+              <dd className="min-w-0 break-all font-mono text-foreground">
+                {approval.inputDigest}
               </dd>
-            </>
-          ) : null}
-        </dl>
+              {isPending ? (
+                <>
+                  <dt>有效期至</dt>
+                  <dd className="flex items-center gap-1 text-foreground">
+                    <Clock3 className="size-3" />
+                    {formatExpiry(approval.expiresAt)}
+                  </dd>
+                </>
+              ) : null}
+            </dl>
 
-        {showPreview ? (
-          <div
-            className="grid gap-2"
-            data-assistant-approval-preview={preview ? "ready" : "fallback"}
-          >
-            {preview?.pngUrl && !previewFailed ? (
-              <div className="overflow-hidden rounded-lg border border-border/70 bg-background">
-                <img
-                  src={preview.pngUrl}
-                  alt={`${approval.title} 预览`}
-                  className="mx-auto max-h-56 w-auto max-w-full object-contain"
-                  loading="lazy"
-                  onError={() => setPreviewFailed(true)}
-                />
-              </div>
-            ) : preview ? (
+            {showPreview && !hasPreviewImage ? (
               <div className="flex items-start gap-2 rounded-lg border border-dashed border-border/80 px-3 py-2 text-xs text-muted-foreground">
                 <ImageOff className="mt-0.5 size-3.5 shrink-0" />
                 <span>
-                  {previewFailed
-                    ? "预览图加载失败，artifact 可能已被清理；确认前请核对摘要与输入摘要。"
-                    : "审批记录没有可用的预览图，仅显示已保存的尺寸信息。"}
+                  {preview
+                    ? previewFailed
+                      ? "预览图加载失败，artifact 可能已被清理；确认前请核对摘要与输入摘要。"
+                      : "审批记录没有可用的预览图，仅显示已保存的尺寸信息。"
+                    : "此审批没有预览 artifact。确认前请核对摘要与输入摘要。"}
                 </span>
               </div>
-            ) : (
-              <div className="flex items-start gap-2 rounded-lg border border-dashed border-border/80 px-3 py-2 text-xs text-muted-foreground">
-                <ImageOff className="mt-0.5 size-3.5 shrink-0" />
-                <span>此审批没有预览 artifact。确认前请核对摘要与输入摘要。</span>
-              </div>
-            )}
+            ) : null}
+
             {preview ? (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 {preview.width !== null && preview.height !== null ? (
@@ -207,9 +215,30 @@ export function AssistantApprovalCard({
               </div>
             ) : null}
           </div>
+
+          {hasPreviewImage && preview?.pngUrl ? (
+            <div className="overflow-hidden rounded-lg border border-border/70 bg-background">
+              <img
+                src={preview.pngUrl}
+                alt={`${approval.title} 预览`}
+                className="mx-auto h-auto max-h-44 w-full object-contain"
+                loading="lazy"
+                onError={() => setPreviewFailed(true)}
+              />
+            </div>
+          ) : null}
+        </div>
+
+        {batch && isPending ? (
+          <AssistantBatchApproval
+            batch={batch}
+            disabled={busy}
+            onConfirm={(verdicts) => onConfirm(approval, verdicts)}
+            onCancel={() => onCancel(approval)}
+          />
         ) : null}
 
-        {isPending ? (
+        {isPending && batch === null ? (
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" disabled={busy} onClick={() => onConfirm(approval)}>
               <CheckCircle2 className="size-4" />

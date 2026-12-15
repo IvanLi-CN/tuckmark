@@ -993,8 +993,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tm-assistant-sheet,
-  .tm-assistant-sheet * {
+  .tm-assistant-panel,
+  .tm-assistant-panel * {
     animation: none;
     transition: none;
   }
@@ -2495,6 +2495,13 @@
     overflow: hidden;
   }
 
+  /* A route that owns its own scroll area, such as the full-page assistant. */
+  .tm-shell--fill {
+    min-height: 100dvh;
+    height: 100dvh;
+    overflow: hidden;
+  }
+
   .tm-draft-processing-shell {
     min-height: 100dvh;
     height: 100dvh;
@@ -2669,6 +2676,13 @@
   }
 
   .tm-main--canvas {
+    overflow: hidden;
+  }
+
+  .tm-main--fill {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
     overflow: hidden;
   }
 

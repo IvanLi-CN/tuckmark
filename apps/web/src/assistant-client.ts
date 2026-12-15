@@ -1,6 +1,7 @@
 import type {
   AssistantAbortResult,
   AssistantApproval,
+  AssistantApprovalItemVerdict,
   AssistantAuditEntry,
   AssistantCapabilityStatus,
   AssistantConfigSource,
@@ -20,7 +21,7 @@ import type {
   AssistantUsage,
   AssistantUsageBucket,
 } from "@tuckmark/assistant"
-
+import type { AssistantAttachment } from "./assistant-browser/attachments.js"
 import type { AssistantDemoPreset } from "./assistant-demo-presets.js"
 import type { AppContext } from "./types.js"
 
@@ -47,6 +48,8 @@ export type AssistantConfigInput = {
 export type AssistantSubmitInput = {
   requestId: string
   content: string
+  /** Files parsed in the composer; omitted for plain text turns. */
+  attachments?: readonly AssistantAttachment[]
 }
 
 export type AssistantApprovalDecision = "confirm" | "cancel"
@@ -73,7 +76,9 @@ export interface AssistantClient {
   confirmApproval(
     conversationId: string,
     approvalId: string,
-    decision: AssistantApprovalDecision
+    decision: AssistantApprovalDecision,
+    /** Per-row verdicts of a batch approval; empty for single-value writes. */
+    verdicts?: readonly AssistantApprovalItemVerdict[]
   ): Promise<AssistantApproval>
   getUsage(): Promise<AssistantUsage>
   getTasks(): Promise<AssistantTaskSummary[]>

@@ -75,8 +75,13 @@ import { requestAssistantBatchApply } from "./assistant-batch.js"
 import { LazyBrowserAssistantClient } from "./assistant-browser/lazy-client.js"
 import { createAssistantClient } from "./assistant-client.js"
 import type { AssistantRouteContext } from "./assistant-context-chip.js"
-import { ASSISTANT_DEMO_PRESETS, resolveAssistantDemoPreset } from "./assistant-demo-presets.js"
+import { resolveAssistantDemoPreset } from "./assistant-demo-presets.js"
 import { WorkbenchAssistant } from "./assistant-panel.js"
+import {
+  requestAssistantPanelOpen,
+  type WorkbenchAssistantRuntime,
+  WorkbenchAssistantRuntimeProvider,
+} from "./assistant-runtime.js"
 import { formatPrintPathStateLabel, getPrintPathStateTone } from "./browser-direct-path.js"
 import type { BrowserPrintSource } from "./browser-print-payload.js"
 import { printPreviewArtifact } from "./browser-printer.js"
@@ -146,6 +151,7 @@ import {
   readUserTemplateHistory,
   saveUserTemplate,
 } from "./user-template-store.js"
+import { WorkbenchAssistantRouteComponent } from "./workbench-assistant-route.js"
 import {
   createInitialTemplateRows,
   useWorkbenchController,
@@ -1876,6 +1882,9 @@ function WorkbenchLayout({
   const runtimePwaUpdate = usePwaUpdate(controller.context)
   const pwaUpdate = pwaUpdateSnapshot ?? runtimePwaUpdate
   const isCanvasRoute = pathname === "/canvas" || isDraftProcessingPath(pathname)
+  // Routes that own their whole scroll area instead of the document: the shell
+  // stays exactly one viewport tall and the route scrolls inside its main slot.
+  const isFillRoute = isCanvasRoute || pathname === "/assistant"
   const handleDrawerOpenChange = React.useCallback(
     (nextOpen: boolean) => {
       if (!nextOpen) {
@@ -2053,6 +2062,39 @@ function WorkbenchLayout({
     },
     [navigate]
   )
+  // Expanding the panel remembers the route so going back to it does not drop the user elsewhere.
+  const assistantPanelOriginRef = React.useRef(pathname)
+  const assistantRuntime = React.useMemo<WorkbenchAssistantRuntime>(
+    () => ({
+      client: assistantBrowserClient ?? assistantDemoClient ?? null,
+      apiBasePath: controller.context.apiBasePath,
+      routeContext: assistantRouteContext,
+      batchTemplates: assistantBatchTemplates,
+      onApplyBatchRows: applyAssistantBatchRows,
+      onOpenSystem: () => {
+        void navigate("/system")
+      },
+      onOpenPage: () => {
+        assistantPanelOriginRef.current = pathname
+        void navigate("/assistant")
+      },
+      onOpenPanel: () => {
+        requestAssistantPanelOpen()
+        const origin = assistantPanelOriginRef.current
+        void navigate(normalizeWorkbenchRoutePath(origin) === "/assistant" ? "/" : origin)
+      },
+    }),
+    [
+      applyAssistantBatchRows,
+      assistantBatchTemplates,
+      assistantBrowserClient,
+      assistantDemoClient,
+      assistantRouteContext,
+      controller.context.apiBasePath,
+      navigate,
+      pathname,
+    ]
+  )
   const navigationProgress =
     navigationState.phase === "holding"
       ? 0.18
@@ -2065,229 +2107,206 @@ function WorkbenchLayout({
             : 0
 
   return (
-    <div
-      className={cn(
-        "tm-shell",
-        "tm-selectable-none",
-        isCanvasRoute && "tm-shell--canvas",
-        navigationState.phase === "holding" && "tm-shell--nav-holding"
-      )}
-      hidden={shellHidden}
-      aria-hidden={shellHidden}
-      aria-busy={navigationState.active}
-      data-deferred-hydration-pending={hydrationState.deferredHydrationPending ? "true" : "false"}
-      data-navigation-phase={navigationState.phase}
-      data-offline-readiness-status={hydrationState.offlineReadinessStatus}
-      data-shell-ready={hydrationState.shellReady ? "true" : "false"}
-    >
+    <WorkbenchAssistantRuntimeProvider value={assistantRuntime}>
       <div
-        className={cn("tm-nav-progress", navigationState.active && "tm-nav-progress--active")}
-        aria-hidden={navigationState.active ? "false" : "true"}
+        className={cn(
+          "tm-shell",
+          "tm-selectable-none",
+          isCanvasRoute && "tm-shell--canvas",
+          isFillRoute && "tm-shell--fill",
+          navigationState.phase === "holding" && "tm-shell--nav-holding"
+        )}
+        hidden={shellHidden}
+        aria-hidden={shellHidden}
+        aria-busy={navigationState.active}
+        data-deferred-hydration-pending={hydrationState.deferredHydrationPending ? "true" : "false"}
+        data-navigation-phase={navigationState.phase}
+        data-offline-readiness-status={hydrationState.offlineReadinessStatus}
+        data-shell-ready={hydrationState.shellReady ? "true" : "false"}
       >
         <div
-          className="tm-nav-progress__bar"
-          style={{ transform: `scaleX(${navigationProgress})` }}
-        />
-      </div>
-      <header className="tm-header tm-selectable-none">
-        <div className="tm-header__left">
-          <ProductMark />
-          <nav className="tm-nav" aria-label="Main navigation">
-            {NAV_LINKS.map((item) => {
-              const Icon = item.icon
-              return (
-                <WorkbenchNavLink
-                  key={item.to}
-                  to={item.to}
-                  className={cn(
-                    "tm-nav__link",
-                    "tm-selectable-none",
-                    normalizeWorkbenchRoutePath(item.to) === normalizedPathname &&
-                      "tm-nav__link--active"
-                  )}
-                >
-                  <Icon className="size-4" />
-                  <span>{item.label}</span>
-                </WorkbenchNavLink>
-              )
-            })}
-          </nav>
-        </div>
-        <div className="tm-header__right">
-          <div className="tm-header__status">
-            <Badge variant="outline">{surfaceLabel}</Badge>
-            <Badge variant={controller.context.mode === "demo" ? "secondary" : "outline"}>
-              {modeLabel}
-            </Badge>
-          </div>
-          {isDemoMode ? (
-            // Demo scenes are discoverable from the page itself; a hidden query
-            // parameter is not an entry point.
-            <div className="tm-demo-scene" data-demo-scene-switcher>
-              <Select
-                value={demoPreset?.id ?? ASSISTANT_DEMO_PRESETS[0].id}
-                onValueChange={(value) => {
-                  void navigate(`${pathname}?demo=true&preset=${encodeURIComponent(value)}`, {
-                    replace: true,
-                  })
-                }}
-              >
-                <SelectTrigger aria-label="选择演示场景" className="h-8 min-w-[13rem] text-xs">
-                  <SelectValue placeholder="演示场景" />
-                </SelectTrigger>
-                <SelectContent>
-                  {ASSISTANT_DEMO_PRESETS.map((preset) => (
-                    <SelectItem key={preset.id} value={preset.id}>
-                      {preset.title}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-8 text-xs"
-                onClick={() => {
-                  void navigate(
-                    `/inspector?preset=${encodeURIComponent(demoPreset?.id ?? ASSISTANT_DEMO_PRESETS[0].id)}`
-                  )
-                }}
-              >
-                场景说明
-              </Button>
-            </div>
-          ) : null}
-          <WorkbenchAssistant
-            context={controller.context}
-            routeContext={assistantRouteContext}
-            client={assistantBrowserClient ?? assistantDemoClient ?? undefined}
-            batchTemplates={assistantBatchTemplates}
-            onApplyBatchRows={applyAssistantBatchRows}
-            onOpenSystem={() => {
-              void navigate("/system")
-            }}
-          />
-          <Button
-            type="button"
-            variant="secondary"
-            className="rounded-full px-4"
-            onClick={() => setDrawerOpen(true)}
-          >
-            <Printer className="size-4" />
-            <span>
-              {controller.selectedPrinter?.name ?? controller.browserPrinter?.name ?? "选择设备"}
-            </span>
-          </Button>
-        </div>
-      </header>
-
-      {demoStateNotices.map((notice) => (
-        <div
-          key={notice.title}
-          className={cn("tm-demo-notice", `tm-demo-notice--${notice.tone}`)}
-          role="status"
+          className={cn("tm-nav-progress", navigationState.active && "tm-nav-progress--active")}
+          aria-hidden={navigationState.active ? "false" : "true"}
         >
-          <Info className="size-4" />
-          <div>
-            <strong>{notice.title}</strong>
-            <span>{notice.detail}</span>
-          </div>
-        </div>
-      ))}
-
-      <main className={cn("tm-main", isCanvasRoute && "tm-main--canvas")}>
-        {forcePendingContent ? <RouteLoadingPanel /> : <Outlet />}
-      </main>
-
-      <footer className="tm-footer tm-selectable-none">
-        <div className="tm-footer__row">
-          <span>{surfaceLabel}</span>
-          <span>{modeLabel}</span>
-          <span>{pathname}</span>
-        </div>
-        <div className="tm-footer__row tm-footer__row--right">
-          <span>
-            Service API: {formatPrintPathStateLabel(controller.serviceApiPathState, "en")}
-          </span>
-          <span>
-            Browser direct: {formatPrintPathStateLabel(controller.browserDirectPathState, "en")}
-          </span>
-          <a
-            className="tm-footer__link"
-            href={__TUCKMARK_REPOSITORY_URL__}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <GitHubMark className="size-3.5" />
-            GitHub
-          </a>
-          <FooterBuildMeta
-            appVersion={__TUCKMARK_APP_VERSION__}
-            buildRef={__TUCKMARK_BUILD_REF__}
-            repositoryUrl={__TUCKMARK_REPOSITORY_URL__}
+          <div
+            className="tm-nav-progress__bar"
+            style={{ transform: `scaleX(${navigationProgress})` }}
           />
-          <a href={__TUCKMARK_RIGHTS_URL__} target="_blank" rel="noreferrer">
-            © 2026 Ivan Li
-          </a>
         </div>
-      </footer>
+        <header className="tm-header tm-selectable-none">
+          <div className="tm-header__left">
+            <ProductMark />
+            <nav className="tm-nav" aria-label="Main navigation">
+              {NAV_LINKS.map((item) => {
+                const Icon = item.icon
+                return (
+                  <WorkbenchNavLink
+                    key={item.to}
+                    to={item.to}
+                    className={cn(
+                      "tm-nav__link",
+                      "tm-selectable-none",
+                      normalizeWorkbenchRoutePath(item.to) === normalizedPathname &&
+                        "tm-nav__link--active"
+                    )}
+                  >
+                    <Icon className="size-4" />
+                    <span>{item.label}</span>
+                  </WorkbenchNavLink>
+                )
+              })}
+            </nav>
+          </div>
+          <div className="tm-header__right">
+            <div className="tm-header__status">
+              <Badge variant="outline">{surfaceLabel}</Badge>
+              <Badge variant={controller.context.mode === "demo" ? "secondary" : "outline"}>
+                {modeLabel}
+              </Badge>
+            </div>
+            <WorkbenchAssistant
+              context={controller.context}
+              routeContext={assistantRouteContext}
+              client={assistantBrowserClient ?? assistantDemoClient ?? undefined}
+              batchTemplates={assistantBatchTemplates}
+              onApplyBatchRows={applyAssistantBatchRows}
+              onOpenSystem={() => {
+                void navigate("/system")
+              }}
+              onOpenPage={assistantRuntime.onOpenPage}
+              hidden={normalizedPathname === "/assistant"}
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              className="rounded-full px-4"
+              onClick={() => setDrawerOpen(true)}
+            >
+              <Printer className="size-4" />
+              <span>
+                {controller.selectedPrinter?.name ?? controller.browserPrinter?.name ?? "选择设备"}
+              </span>
+            </Button>
+          </div>
+        </header>
 
-      <PwaUpdateToast
-        snapshot={pwaUpdate}
-        onUpdate={() => {
-          if (pwaUpdateSnapshot) {
-            return
-          }
-          applyPwaUpdate(pwaUpdate)
-        }}
-      />
+        {demoStateNotices.map((notice) => (
+          <div
+            key={notice.title}
+            className={cn("tm-demo-notice", `tm-demo-notice--${notice.tone}`)}
+            role="status"
+          >
+            <Info className="size-4" />
+            <div>
+              <strong>{notice.title}</strong>
+              <span>{notice.detail}</span>
+            </div>
+          </div>
+        ))}
 
-      {archiveToast ? (
-        <ArchiveUndoToast
-          key={archiveToast.nonce}
-          toast={archiveToast}
-          onUndo={onUndoArchiveToast}
-        />
-      ) : null}
+        <main
+          className={cn(
+            "tm-main",
+            isCanvasRoute && "tm-main--canvas",
+            isFillRoute && "tm-main--fill"
+          )}
+        >
+          {forcePendingContent ? <RouteLoadingPanel /> : <Outlet />}
+        </main>
 
-      <DataDirectoryNudgeToast
-        open={controller.directorySetupNudgeOpen}
-        onDismiss={controller.dismissDirectorySetupNudge}
-        onOpenSystem={() => {
-          controller.dismissDirectorySetupNudge()
-          navigate("/system")
-        }}
-      />
+        <footer className="tm-footer tm-selectable-none">
+          <div className="tm-footer__row">
+            <span>{surfaceLabel}</span>
+            <span>{modeLabel}</span>
+            <span>{pathname}</span>
+          </div>
+          <div className="tm-footer__row tm-footer__row--right">
+            <span>
+              Service API: {formatPrintPathStateLabel(controller.serviceApiPathState, "en")}
+            </span>
+            <span>
+              Browser direct: {formatPrintPathStateLabel(controller.browserDirectPathState, "en")}
+            </span>
+            <a
+              className="tm-footer__link"
+              href={__TUCKMARK_REPOSITORY_URL__}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <GitHubMark className="size-3.5" />
+              GitHub
+            </a>
+            <FooterBuildMeta
+              appVersion={__TUCKMARK_APP_VERSION__}
+              buildRef={__TUCKMARK_BUILD_REF__}
+              repositoryUrl={__TUCKMARK_REPOSITORY_URL__}
+            />
+            <a href={__TUCKMARK_RIGHTS_URL__} target="_blank" rel="noreferrer">
+              © 2026 Ivan Li
+            </a>
+          </div>
+        </footer>
 
-      <DeviceDrawer
-        controller={controller}
-        open={drawerOpen}
-        onOpenChange={handleDrawerOpenChange}
-      />
-
-      {controller.context.mode === "demo" ? (
-        <DemoInspector
-          basePath={controller.context.basePath}
-          onNavigateScene={(scene) => {
-            const route = DEMO_SCENE_ROUTES[scene]
-            if (scene !== "agent-import") {
-              void navigate(route)
+        <PwaUpdateToast
+          snapshot={pwaUpdate}
+          onUpdate={() => {
+            if (pwaUpdateSnapshot) {
               return
             }
-            // Agent Import is its own top-level entry rendered outside the
-            // workbench router, so it cannot be reached by a router push.
-            const params = writeDemoSearchParams(new URLSearchParams(), {
-              sceneId: scene,
-              share: getDemoRuntime()?.share ?? DEFAULT_DEMO_SHARE_STATE,
-            })
-            window.location.assign(
-              `${joinDemoPath(controller.context.basePath, route)}?${params.toString()}`
-            )
+            applyPwaUpdate(pwaUpdate)
           }}
         />
-      ) : null}
-    </div>
+
+        {archiveToast ? (
+          <ArchiveUndoToast
+            key={archiveToast.nonce}
+            toast={archiveToast}
+            onUndo={onUndoArchiveToast}
+          />
+        ) : null}
+
+        <DataDirectoryNudgeToast
+          open={controller.directorySetupNudgeOpen}
+          onDismiss={controller.dismissDirectorySetupNudge}
+          onOpenSystem={() => {
+            controller.dismissDirectorySetupNudge()
+            navigate("/system")
+          }}
+        />
+
+        <DeviceDrawer
+          controller={controller}
+          open={drawerOpen}
+          onOpenChange={handleDrawerOpenChange}
+        />
+
+        {controller.context.mode === "demo" ? (
+          <DemoInspector
+            basePath={controller.context.basePath}
+            activePresetId={demoPresetId}
+            onNavigatePreset={(presetId) => {
+              void navigate(`/assistant?preset=${encodeURIComponent(presetId)}`)
+            }}
+            onNavigateScene={(scene) => {
+              const route = DEMO_SCENE_ROUTES[scene]
+              if (scene !== "agent-import") {
+                void navigate(route)
+                return
+              }
+              // Agent Import is its own top-level entry rendered outside the
+              // workbench router, so it cannot be reached by a router push.
+              const params = writeDemoSearchParams(new URLSearchParams(), {
+                sceneId: scene,
+                share: getDemoRuntime()?.share ?? DEFAULT_DEMO_SHARE_STATE,
+              })
+              window.location.assign(
+                `${joinDemoPath(controller.context.basePath, route)}?${params.toString()}`
+              )
+            }}
+          />
+        ) : null}
+      </div>
+    </WorkbenchAssistantRuntimeProvider>
   )
 }
 
@@ -4681,13 +4700,15 @@ function WorkbenchRouterErrorBoundary({ error, reset }: ErrorComponentProps) {
 
 type WorkbenchNavigationPhase = "idle" | "holding" | "pending" | "revealed" | "settling"
 
+type WorkbenchRoutePath = ReturnType<typeof normalizeWorkbenchRoutePath>
+
 type WorkbenchNavigationState = {
   active: boolean
-  fromPath: "/" | "/templates" | "/canvas" | "/inventory" | "/system" | null
+  fromPath: WorkbenchRoutePath | null
   id: number
   phase: WorkbenchNavigationPhase
   startedAt: number
-  toPath: "/" | "/templates" | "/canvas" | "/inventory" | "/system" | null
+  toPath: WorkbenchRoutePath | null
 }
 
 type WorkbenchRouterContext = {
@@ -4868,6 +4889,12 @@ const workbenchSystemRoute = createRoute({
   component: WorkbenchSystemRouteComponent,
 })
 
+const workbenchAssistantRoute = createRoute({
+  getParentRoute: () => workbenchRootRoute,
+  path: "/assistant",
+  component: WorkbenchAssistantRouteComponent,
+})
+
 const workbenchRouteTree = workbenchRootRoute.addChildren([
   workbenchDashboardRoute,
   workbenchTemplatesRoute,
@@ -4876,6 +4903,7 @@ const workbenchRouteTree = workbenchRootRoute.addChildren([
   workbenchInventoryRoute,
   workbenchInventoryDetailRoute,
   workbenchSystemRoute,
+  workbenchAssistantRoute,
 ])
 
 function createWorkbenchRouter(history: WorkbenchHistory, basepath?: string) {

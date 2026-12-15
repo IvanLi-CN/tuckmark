@@ -1,5 +1,6 @@
 import type {
   AssistantApproval,
+  AssistantApprovalItemVerdict,
   AssistantConversationContext,
   AssistantConversationMeta,
   AssistantMessage,
@@ -366,9 +367,10 @@ export class FixtureAssistantClient implements AssistantClient {
   async confirmApproval(
     conversationId: string,
     approvalId: string,
-    decision: "confirm" | "cancel"
+    decision: "confirm" | "cancel",
+    verdicts: readonly AssistantApprovalItemVerdict[] = []
   ): Promise<AssistantApproval> {
-    this.#record("confirmApproval", conversationId, approvalId, decision)
+    this.#record("confirmApproval", conversationId, approvalId, decision, verdicts)
     const snapshot = this.snapshots.get(conversationId)
     const approval = snapshot?.approvals.find((entry) => entry.id === approvalId)
     if (!approval) {

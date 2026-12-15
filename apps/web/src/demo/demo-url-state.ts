@@ -12,6 +12,7 @@ export const DEMO_SCENE_FALLBACK: DemoSceneId = "workbench"
 
 export const DEMO_SCENE_ROUTES: Record<DemoSceneId, string> = {
   workbench: "/",
+  assistant: "/assistant",
   templates: "/templates",
   canvas: "/canvas",
   inventory: "/inventory",
@@ -35,6 +36,8 @@ export function routeToDemoScene(pathname: string): DemoSceneId | null {
   switch (normalized) {
     case "/":
       return "workbench"
+    case "/assistant":
+      return "assistant"
     case "/templates":
       return "templates"
     case "/canvas":
@@ -51,6 +54,7 @@ export function routeToDemoScene(pathname: string): DemoSceneId | null {
 
 const SCENE_IDS: DemoSceneId[] = [
   "workbench",
+  "assistant",
   "templates",
   "canvas",
   "inventory",

@@ -1,0 +1,132 @@
+import { describe, expect, it, vi } from "vitest"
+
+import {
+  buildInventoryImportBatch,
+  describeVerdicts,
+  INVENTORY_IMPORT_MAX_ITEMS,
+  inventoryItemId,
+  readInventoryImportItems,
+  readInventoryImportSource,
+  runInventoryImport,
+  tallyVerdicts,
+} from "./approval-batch.js"
+
+function material(fullName: string, extra: Record<string, unknown> = {}) {
+  return { fullName, ...extra }
+}
+
+describe("inventory import batch", () => {
+  it("parses items, trims text, and drops empty fields", () => {
+    const items = readInventoryImportItems({
+      source: "  订单数据 (3).xlsx ",
+      items: [
+        { id: "3317052433232025576", fullName: " TPS62933DRLR ", packageName: " SOT-583" },
+        material("TPD4E05U06DQAR"),
+      ],
+    })
+    expect(items).toHaveLength(2)
+    expect(items[0]).toMatchObject({
+      id: "3317052433232025576",
+      fullName: "TPS62933DRLR",
+      packageName: "SOT-583",
+      baseName: "",
+    })
+    expect(readInventoryImportSource({ source: "  订单数据 (3).xlsx " })).toBe("订单数据 (3).xlsx")
+    expect(readInventoryImportSource({})).toBeNull()
+  })
+
+  it("rejects an empty batch, an oversized batch, and a nameless row", () => {
+    expect(() => readInventoryImportItems({ items: [] })).toThrow("至少需要 1 个")
+    expect(() =>
+      readInventoryImportItems({
+        items: Array.from({ length: INVENTORY_IMPORT_MAX_ITEMS + 1 }, (_, index) =>
+          material(`物料-${index}`)
+        ),
+      })
+    ).toThrow("最多导入")
+    expect(() => readInventoryImportItems({ items: [material("  ")] })).toThrow("缺少 fullName")
+    expect(() => readInventoryImportItems({ items: ["not-an-object"] })).toThrow("不是对象")
+  })
+
+  it("builds one row per item with a stable id and every non-empty field", () => {
+    const batch = buildInventoryImportBatch(
+      readInventoryImportItems({
+        items: [
+          material("TPS62933DRLR", {
+            baseName: "TPS62933DRLR",
+            packageName: "SOT-583",
+            variantName: "原装正品",
+          }),
+        ],
+      }),
+      "订单数据 (3).xlsx"
+    )
+    expect(batch.kind).toBe("inventory-import")
+    expect(batch.source).toBe("订单数据 (3).xlsx")
+    expect(batch.items).toEqual([
+      {
+        id: inventoryItemId(0),
+        label: "TPS62933DRLR",
+        detail: "TPS62933DRLR · SOT-583 · 原装正品",
+        fields: {
+          fullName: "TPS62933DRLR",
+          baseName: "TPS62933DRLR",
+          packageName: "SOT-583",
+          variantName: "原装正品",
+        },
+      },
+    ])
+  })
+
+  it("counts unmarked rows as add", () => {
+    const batch = buildInventoryImportBatch(
+      readInventoryImportItems({ items: [material("A"), material("B"), material("C")] }),
+      null
+    )
+    expect(tallyVerdicts(batch.items, [])).toEqual({ add: 3, skip: 0, problem: 0 })
+    expect(
+      tallyVerdicts(batch.items, [
+        { itemId: "item-0", decision: "skip", reason: null },
+        { itemId: "item-1", decision: "problem", reason: "封装不符" },
+      ])
+    ).toEqual({ add: 1, skip: 1, problem: 1 })
+  })
+
+  it("saves only add rows and hands skipped rows back with their reason", async () => {
+    const items = readInventoryImportItems({
+      items: [material("A"), material("B"), material("C")],
+    })
+    const save = vi.fn(async (item: { fullName: string }) => ({
+      id: `material-${item.fullName}`,
+      fullName: item.fullName,
+    }))
+    const outcome = await runInventoryImport(
+      items,
+      [
+        { itemId: "item-0", decision: "skip", reason: "  重复型号  " },
+        { itemId: "item-1", decision: "problem", reason: null },
+      ],
+      save
+    )
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save.mock.calls[0]?.[0]).toMatchObject({ fullName: "C" })
+    expect(outcome.saved).toEqual([{ id: "material-C", fullName: "C" }])
+    expect(outcome.skipped).toEqual([{ label: "A", reason: "重复型号" }])
+    expect(outcome.problems).toEqual([{ label: "B", reason: null }])
+  })
+
+  it("reports the tallied batch and every user reason to the model", () => {
+    const batch = buildInventoryImportBatch(
+      readInventoryImportItems({ items: [material("A"), material("B"), material("C")] }),
+      null
+    )
+    expect(describeVerdicts(batch, [])).toBe("用户逐项决定：新增 3，跳过 0，有问题 0")
+    expect(
+      describeVerdicts(batch, [
+        { itemId: "item-1", decision: "problem", reason: "封装与型号不符" },
+        { itemId: "item-2", decision: "skip", reason: null },
+      ])
+    ).toBe("用户逐项决定：新增 1，跳过 1，有问题 1；B（有问题：封装与型号不符）；C（跳过）")
+    expect(describeVerdicts(null, [])).toBeNull()
+  })
+})

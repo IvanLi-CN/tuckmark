@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net"
 import type { AssistantSnapshot } from "@tuckmark/assistant"
 import { afterEach, describe, expect, it } from "vitest"
 import type { ApiClient } from "../api-client.js"
+import { readAttachment } from "./attachments.js"
 import { BrowserAssistantClient } from "./client.js"
 import { createBrowserAssistantStore } from "./store.js"
 
@@ -46,7 +47,10 @@ const apiClient = {
   },
 } satisfies ApiClient
 
-function startFakeProvider(kind: "text" | "tool" = "text"): Promise<{
+function startFakeProvider(
+  kind: "text" | "tool" = "text",
+  onRequest?: (body: unknown) => void
+): Promise<{
   baseUrl: string
   close: () => Promise<void>
 }> {
@@ -60,8 +64,16 @@ function startFakeProvider(kind: "text" | "tool" = "text"): Promise<{
       response.end()
       return
     }
-    request.resume()
+    const chunks: Buffer[] = []
+    request.on("data", (chunk: Buffer) => chunks.push(chunk))
     request.on("end", () => {
+      if (onRequest) {
+        try {
+          onRequest(JSON.parse(Buffer.concat(chunks).toString("utf8")))
+        } catch {
+          onRequest(null)
+        }
+      }
       response.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -326,5 +338,86 @@ describe("browser assistant streaming", () => {
       tool: "templates_save",
       status: "pending",
     })
+  })
+
+  it("sends parsed documents and images with the turn", async () => {
+    const bodies: Array<{
+      messages?: Array<{ role?: string; content?: unknown }>
+    }> = []
+    provider = await startFakeProvider("text", (body) => {
+      bodies.push(body as (typeof bodies)[number])
+    })
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-attachment-test-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    await client.saveConfig({
+      baseUrl: provider.baseUrl,
+      model: "demo",
+      apiKey: "test-key",
+      maxTurnTokens: null,
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64"
+    )
+    const attachments = [
+      await readAttachment(new File(["库存规则：先入先出"], "rules.md", { type: "text/markdown" })),
+      await readAttachment(new File([png], "dot.png", { type: "image/png" })),
+    ]
+    const streamed = new Promise<void>((resolve, reject) => {
+      client?.subscribeSnapshot?.(
+        conversation.id,
+        (snapshot) => {
+          const assistantText = snapshot.messages
+            .filter((message) => message.role === "assistant")
+            .flatMap((message) => message.parts)
+            .filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join("")
+          if (assistantText.includes("pong")) resolve()
+        },
+        reject
+      )
+    })
+    await client.submitMessage(conversation.id, {
+      requestId: "request-attachment",
+      content: "看附件",
+      attachments,
+    })
+    await streamed
+
+    const user = bodies[0]?.messages?.find((message) => message.role === "user")
+    const parts = Array.isArray(user?.content)
+      ? (user.content as Array<Record<string, unknown>>)
+      : []
+    const textPart = parts.find((part) => part.type === "text")
+    expect(String(textPart?.text)).toContain('<attachment name="rules.md"')
+    expect(String(textPart?.text)).toContain("库存规则")
+    const imagePart = parts.find((part) => part.type === "image_url")
+    expect(String((imagePart?.image_url as { url?: string } | undefined)?.url)).toMatch(
+      /^data:image\/png;base64,/
+    )
+
+    const snapshot = await client.getSnapshot(conversation.id)
+    const userMessage = snapshot.messages.find((message) => message.role === "user")
+    expect(userMessage?.parts.some((part) => part.type === "file")).toBe(true)
   })
 })

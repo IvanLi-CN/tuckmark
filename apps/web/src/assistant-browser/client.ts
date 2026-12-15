@@ -2,6 +2,8 @@ import { Chat } from "@ai-sdk/react"
 import type {
   AssistantAbortResult,
   AssistantApproval,
+  AssistantApprovalBatch,
+  AssistantApprovalItemVerdict,
   AssistantAuditEntry,
   AssistantAuditStatus,
   AssistantConfigTestResult,
@@ -34,6 +36,14 @@ import type {
 } from "../assistant-client.js"
 import { AssistantClientError } from "../assistant-client.js"
 import { isServerHttpDataSurface } from "../devd-data-client.js"
+import {
+  buildInventoryImportBatch,
+  describeVerdicts,
+  readInventoryImportItems,
+  readInventoryImportSource,
+} from "./approval-batch.js"
+import { setApprovalVerdicts } from "./approval-decisions.js"
+import { composeMessageText } from "./attachments.js"
 import type {
   AssistantSurface,
   BrowserAssistantStore,
@@ -56,6 +66,7 @@ const APPROVAL_TTL_MS = 10 * 60 * 1000
 const WRITE_TOOL_TITLES: Record<string, string> = {
   templates_save: "保存模板候选",
   inventory_save_material: "保存物料",
+  inventory_import_materials: "批量导入物料",
   inventory_apply_adjustment: "库存调整",
   print_execute: "打印 artifact",
 }
@@ -234,6 +245,12 @@ function summaryForTool(tool: string, input: unknown): string {
   if (tool === "inventory_save_material") {
     return `${String(args.fullName ?? "物料")}${args.id ? ` · ${String(args.id)}` : ""}`
   }
+  if (tool === "inventory_import_materials") {
+    const items = Array.isArray(args.items) ? args.items.length : 0
+    const source =
+      typeof args.source === "string" && args.source.trim() ? ` · ${args.source.trim()}` : ""
+    return `${items} 个物料${source}`
+  }
   if (tool === "inventory_apply_adjustment") {
     return `${String(args.kind ?? "调整")} · ${String(args.materialId ?? "物料")} · ${
       args.quantity ?? args.targetQuantity ?? "?"
@@ -262,6 +279,26 @@ function previewForTool(tool: string, input: unknown): AssistantApproval["previe
   }
 }
 
+/**
+ * Rows of a batch write, or null when the tool input cannot be read.
+ *
+ * The approval card needs the rows before the tool runs, so they are built
+ * here from the same parser the tool uses and persisted with the approval.
+ */
+function batchForTool(tool: string, input: unknown): AssistantApprovalBatch | null {
+  if (tool !== "inventory_import_materials") {
+    return null
+  }
+  try {
+    return buildInventoryImportBatch(
+      readInventoryImportItems(input),
+      readInventoryImportSource(input)
+    )
+  } catch {
+    return null
+  }
+}
+
 function targetForTool(tool: string, surface: AssistantSurface): string {
   if (tool.startsWith("inventory_") || tool === "templates_save") {
     return surface === "browser-static" ? "浏览器本地" : "DEVD"
@@ -274,6 +311,14 @@ type AnyUIMessagePart = UIMessage["parts"][number]
 function mapPart(part: AnyUIMessagePart): AssistantMessagePart | null {
   if (part.type === "text") {
     return { type: "text", text: part.text }
+  }
+  if (part.type === "file") {
+    return {
+      type: "file",
+      mediaType: part.mediaType,
+      filename: part.filename ?? null,
+      url: part.url,
+    }
   }
   if (isToolUIPart(part)) {
     const tool = getToolName(part)
@@ -604,6 +649,7 @@ export class BrowserAssistantClient implements AssistantClient {
           createdAt: previous?.createdAt ?? now,
           expiresAt: previous?.expiresAt ?? now + APPROVAL_TTL_MS,
           result: null,
+          batch: batchForTool(tool, part.input),
         })
       }
     }
@@ -628,6 +674,7 @@ export class BrowserAssistantClient implements AssistantClient {
         createdAt: approval.createdAt,
         expiresAt: approval.expiresAt,
         preview: this.approvalPreviews.get(approval.id) ?? null,
+        batch: approval.batch ?? null,
         ...(approval.result === null
           ? {}
           : { result: { status: "ok" as const, data: approval.result } }),
@@ -885,8 +932,24 @@ export class BrowserAssistantClient implements AssistantClient {
       throwStorageError(error)
     }
     runtime.jobId = job.id
+    const attachments = input.attachments ?? []
+    const files = attachments.flatMap((attachment) =>
+      attachment.kind === "image" && attachment.dataUrl
+        ? [
+            {
+              type: "file" as const,
+              mediaType: attachment.mediaType,
+              filename: attachment.name,
+              url: attachment.dataUrl,
+            },
+          ]
+        : []
+    )
     try {
-      await runtime.chat.sendMessage({ text: input.content })
+      await runtime.chat.sendMessage({
+        text: composeMessageText(input.content, attachments),
+        files: files.length > 0 ? files : undefined,
+      })
     } catch (error) {
       await this.store.saveJob({ ...job, status: "failed", settledAt: Date.now() })
       throw new AssistantClientError(
@@ -921,7 +984,8 @@ export class BrowserAssistantClient implements AssistantClient {
   async confirmApproval(
     conversationId: string,
     approvalId: string,
-    decision: AssistantApprovalDecision
+    decision: AssistantApprovalDecision,
+    verdicts: readonly AssistantApprovalItemVerdict[] = []
   ): Promise<AssistantApproval> {
     const runtime = await this.ensureRuntime(conversationId)
     const approval = await this.store.getApproval(approvalId)
@@ -932,7 +996,18 @@ export class BrowserAssistantClient implements AssistantClient {
       return this.collectApprovals(conversationId, [approval])[0]
     }
     const approved = decision === "confirm"
-    await runtime.chat.addToolApprovalResponse({ id: approvalId, approved })
+    const reason =
+      approved && verdicts.length > 0 ? describeVerdicts(approval.batch, verdicts) : null
+    if (approved && verdicts.length > 0) {
+      // The stream resumes with the original tool input, so the per-row verdicts
+      // reach the tool through this registry instead of the arguments.
+      setApprovalVerdicts(approval.toolCallId, verdicts)
+    }
+    await runtime.chat.addToolApprovalResponse({
+      id: approvalId,
+      approved,
+      ...(reason === null ? {} : { reason }),
+    })
     const next = await this.store.updateApproval(approvalId, {
       status: approved ? "confirmed" : "cancelled",
       result: approved ? "approved" : "cancelled",

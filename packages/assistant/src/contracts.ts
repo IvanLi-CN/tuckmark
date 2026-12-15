@@ -177,10 +177,19 @@ export type AssistantToolResultPart = {
   readonly text: string
 }
 
+/** One attachment shown in the transcript; the URL is a browser-local data URL. */
+export type AssistantFilePart = {
+  readonly type: "file"
+  readonly mediaType: string
+  readonly filename: string | null
+  readonly url: string
+}
+
 export type AssistantMessagePart =
   | AssistantTextPart
   | AssistantToolCallPart
   | AssistantToolResultPart
+  | AssistantFilePart
 
 export type AssistantMessage = {
   readonly id: AssistantMessageId
@@ -231,6 +240,36 @@ export type AssistantApprovalResult =
   | { readonly status: "ok"; readonly data: AssistantJson }
   | { readonly status: "error"; readonly code: AssistantErrorCode; readonly message: string }
 
+/** One row of a batch write the user triages before it runs. */
+export type AssistantApprovalItem = {
+  /** Stable within its batch; verdicts reference it. */
+  readonly id: string
+  /** Primary text of the row, e.g. the material name. */
+  readonly label: string
+  /** Secondary line, e.g. base name and package. */
+  readonly detail: string | null
+  /** Every non-empty field of the pending write, in display order. */
+  readonly fields: Readonly<Record<string, string>>
+}
+
+/** Batch payload of an approval: what the write would create, item by item. */
+export type AssistantApprovalBatch = {
+  readonly kind: "inventory-import"
+  /** Where the rows came from, e.g. the order export filename. */
+  readonly source: string | null
+  readonly items: readonly AssistantApprovalItem[]
+}
+
+/** Per-row verdict the user sends with a batch approval. */
+export type AssistantApprovalItemDecision = "add" | "skip" | "problem"
+
+export type AssistantApprovalItemVerdict = {
+  readonly itemId: string
+  readonly decision: AssistantApprovalItemDecision
+  /** Free text the user attached to the row; null when left empty. */
+  readonly reason: string | null
+}
+
 /** One single-use confirmation of a write tool inside a conversation. */
 export type AssistantApproval = {
   readonly id: AssistantApprovalId
@@ -248,6 +287,8 @@ export type AssistantApproval = {
   readonly expectedRevision?: number
   /** Preview artifact returned by the write tool before confirmation. */
   readonly preview?: AssistantJsonObject | null
+  /** Rows the user triages one by one; null for single-value writes. */
+  readonly batch?: AssistantApprovalBatch | null
 }
 
 // ---------------------------------------------------------------------------

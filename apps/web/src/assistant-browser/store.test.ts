@@ -36,6 +36,7 @@ function approval(id: string, conversationId: string): BrowserApproval {
     createdAt: 1,
     expiresAt: 2,
     result: null,
+    batch: null,
   }
 }
 

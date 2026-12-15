@@ -12,6 +12,14 @@ import {
 } from "../inventory-data-store.js"
 import type { CanvasDraftDocument, PreviewArtifact, PreviewResult } from "../types.js"
 import { listUserTemplates, readUserTemplate, saveUserTemplate } from "../user-template-store.js"
+import {
+  INVENTORY_IMPORT_MAX_ITEMS,
+  type InventoryImportItem,
+  readInventoryImportItems,
+  readInventoryImportSource,
+  runInventoryImport,
+} from "./approval-batch.js"
+import { takeApprovalVerdicts } from "./approval-decisions.js"
 import { createDraftFromUserTemplatePackage } from "./template-draft.js"
 
 export type AssistantToolRuntime = {
@@ -33,6 +41,33 @@ function json(value: unknown): Record<string, unknown> {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Drop empty optional fields: the store treats a missing key and an empty
+ * string differently when it merges an existing material.
+ */
+function toInventorySaveArgs(item: InventoryImportItem): InventoryMaterialSaveArgs {
+  const args: InventoryMaterialSaveArgs = { fullName: item.fullName }
+  const mutable = args as {
+    id?: string
+    baseName?: string
+    variantName?: string
+    packageName?: string
+    description?: string
+    deviceDetails?: string
+    matrixCode?: string
+    packagingRemark?: string
+  }
+  if (item.id) mutable.id = item.id
+  if (item.baseName) mutable.baseName = item.baseName
+  if (item.variantName) mutable.variantName = item.variantName
+  if (item.packageName) mutable.packageName = item.packageName
+  if (item.description) mutable.description = item.description
+  if (item.deviceDetails) mutable.deviceDetails = item.deviceDetails
+  if (item.matrixCode) mutable.matrixCode = item.matrixCode
+  if (item.packagingRemark) mutable.packagingRemark = item.packagingRemark
+  return args
 }
 
 export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
@@ -246,6 +281,70 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         return json({
           material,
           link: `/inventory/${encodeURIComponent(material.id)}`,
+          surface: runtime.surface,
+        })
+      },
+    }),
+
+    inventory_import_materials: tool({
+      description:
+        "Create or update several inventory materials in one approved batch. The user reviews every row in the approval card and marks it add, skip, or problem with an optional reason; only add rows are saved, and skipped or problem rows come back with the user's reason so the corrected row can be resubmitted. Prefer this over repeated inventory_save_material calls whenever a turn creates or updates more than one material. Requires user approval before execution.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          source: { type: "string" },
+          items: {
+            type: "array",
+            minItems: 1,
+            maxItems: INVENTORY_IMPORT_MAX_ITEMS,
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                fullName: { type: "string", minLength: 1 },
+                baseName: { type: "string" },
+                variantName: { type: "string" },
+                packageName: { type: "string" },
+                description: { type: "string" },
+                deviceDetails: { type: "string" },
+                matrixCode: { type: "string" },
+                packagingRemark: { type: "string" },
+              },
+              required: ["fullName"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["items"],
+        additionalProperties: false,
+      }),
+      execute: async (input, options) => {
+        const items = readInventoryImportItems(input)
+        const verdicts = takeApprovalVerdicts(options.toolCallId)
+        if (verdicts === null) {
+          // Without the per-row verdicts every row would be written as "add",
+          // silently dropping the user's skip and problem marks.
+          throw new Error(
+            "批量审批的逐项结果已失效，未写入任何物料。请重新生成候选后让用户再次确认。"
+          )
+        }
+        const outcome = await runInventoryImport(items, verdicts, (item) =>
+          saveInventoryMaterial(toInventorySaveArgs(item))
+        )
+        return json({
+          source: readInventoryImportSource(input),
+          saved: outcome.saved.map((material) => ({
+            id: material.id,
+            fullName: material.fullName,
+            link: `/inventory/${encodeURIComponent(material.id)}`,
+          })),
+          skipped: outcome.skipped,
+          problems: outcome.problems,
+          counts: {
+            saved: outcome.saved.length,
+            skipped: outcome.skipped.length,
+            problems: outcome.problems.length,
+          },
           surface: runtime.surface,
         })
       },

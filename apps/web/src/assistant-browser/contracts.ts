@@ -1,3 +1,5 @@
+import type { AssistantApprovalBatch } from "@tuckmark/assistant"
+
 export type AssistantSurface = "browser-static" | "server-http" | "demo"
 
 export type BrowserProviderConfig = {
@@ -68,6 +70,8 @@ export type BrowserApproval = {
   readonly createdAt: number
   readonly expiresAt: number
   readonly result: string | null
+  /** Rows of a multi-row write; null for single-value writes. */
+  readonly batch: AssistantApprovalBatch | null
 }
 
 export type BrowserUsage = {

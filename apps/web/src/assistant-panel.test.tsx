@@ -16,7 +16,7 @@ import {
   createUserMessage,
   FixtureAssistantClient,
 } from "./assistant-fixtures.js"
-import { AssistantPanel, WorkbenchAssistant } from "./assistant-panel.js"
+import { AssistantPage, AssistantPanel, WorkbenchAssistant } from "./assistant-panel.js"
 import type { AppContext } from "./types.js"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -196,6 +196,104 @@ describe("AssistantPanel", () => {
     })
   })
 
+  it("drags the floating panel from its header and leaves header buttons alone", async () => {
+    const client = new FixtureAssistantClient()
+    window.localStorage.removeItem("tuckmark.assistant.panelPosition")
+
+    await renderNode(
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+      />
+    )
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-assistant-drag-handle="true"]')).toBeInstanceOf(
+        HTMLElement
+      )
+    })
+    const panel = document.querySelector("#assistant-panel") as HTMLElement
+    const header = document.querySelector('[data-assistant-drag-handle="true"]') as HTMLElement
+
+    // A header button keeps its own interaction: pressing it must not move the panel.
+    const newConversationButton = document.querySelector('button[aria-label="新建对话"]')
+    expect(newConversationButton).toBeInstanceOf(HTMLButtonElement)
+    await act(async () => {
+      newConversationButton?.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 200, clientY: 200 })
+      )
+      window.dispatchEvent(new MouseEvent("pointermove", { clientX: 260, clientY: 240 }))
+      window.dispatchEvent(new MouseEvent("pointerup", { clientX: 260, clientY: 240 }))
+      await flush()
+    })
+    expect(panel.style.left).toBe("")
+    expect(panel.style.right).toBe("16px")
+
+    // The header itself moves the whole panel by the pointer delta.
+    await act(async () => {
+      header.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 200, clientY: 200 })
+      )
+      window.dispatchEvent(new MouseEvent("pointermove", { clientX: 260, clientY: 240 }))
+      window.dispatchEvent(new MouseEvent("pointerup", { clientX: 260, clientY: 240 }))
+      await flush()
+    })
+    expect(panel.style.left).toBe("60px")
+    expect(panel.style.top).toBe("40px")
+    expect(panel.style.right).toBe("")
+
+    // The moved position survives closing and reopening the surface.
+    await renderNode(
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+      />
+    )
+    await waitFor(() => {
+      expect(document.querySelector("#assistant-panel")).toBeInstanceOf(HTMLElement)
+    })
+    const reopened = document.querySelector("#assistant-panel") as HTMLElement
+    expect(reopened.style.left).toBe("60px")
+    expect(reopened.style.top).toBe("40px")
+  })
+
+  it("keeps one header on the full page and returns to the floating panel from it", async () => {
+    const client = new FixtureAssistantClient()
+    const onOpenPanel = vi.fn()
+
+    await renderNode(
+      <AssistantPage
+        apiBasePath="/api"
+        routeContext={routeContext}
+        client={client}
+        onOpenPanel={onOpenPanel}
+      />
+    )
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("Tuckmark 助手")
+    })
+    // The page used to repeat its own title above the conversation header.
+    expect(document.querySelectorAll("h1").length).toBe(0)
+    expect(document.querySelectorAll("h2").length).toBe(1)
+    expect(document.body.textContent).not.toContain("切回面板不会丢历史")
+    // Page surfaces are not draggable and cannot resize their own frame.
+    expect(document.querySelector('[data-assistant-drag-handle="true"]')).toBeNull()
+    expect(document.querySelector('[data-assistant-resize-handle="true"]')).toBeNull()
+
+    await act(async () => {
+      ;(document.querySelector('button[aria-label="悬浮面板"]') as HTMLButtonElement).click()
+      await flush()
+    })
+    expect(onOpenPanel).toHaveBeenCalledTimes(1)
+  })
+
   it("disables input and offers the config entry when the provider is unconfigured", async () => {
     const client = new FixtureAssistantClient()
     client.status = createAssistantStatus({ configured: false, model: null, providerHost: null })
@@ -302,6 +400,67 @@ describe("AssistantPanel", () => {
     expect((document.querySelector("textarea") as HTMLTextAreaElement).value).toBe("")
 
     client.releaseSubmit()
+  })
+
+  it("parses a dropped document into an attachment and sends it", async () => {
+    const client = new FixtureAssistantClient()
+    await renderNode(
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+      />
+    )
+
+    await waitFor(() => {
+      const textarea = document.querySelector("textarea")
+      expect((textarea as HTMLTextAreaElement).disabled).toBe(false)
+    })
+    const dropTarget = document.querySelector('[aria-label="消息附件投放区"]')
+    if (!(dropTarget instanceof HTMLElement)) {
+      throw new Error("Missing composer container")
+    }
+    const file = new File(["# 规则\n先入先出"], "rules.md", { type: "text/markdown" })
+    const dataTransfer = { files: [file], types: ["Files"] }
+    const dragEnter = new Event("dragenter", { bubbles: true, cancelable: true })
+    Object.defineProperty(dragEnter, "dataTransfer", { value: dataTransfer })
+    const dragOver = new Event("dragover", { bubbles: true, cancelable: true })
+    Object.defineProperty(dragOver, "dataTransfer", { value: dataTransfer })
+    await act(async () => {
+      dropTarget.dispatchEvent(dragEnter)
+      dropTarget.dispatchEvent(dragOver)
+      await flush()
+    })
+    await waitFor(() => {
+      expect(document.querySelector("[data-assistant-drop-hint]")).not.toBeNull()
+    })
+    const drop = new Event("drop", { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, "dataTransfer", { value: dataTransfer })
+    await act(async () => {
+      dropTarget.dispatchEvent(drop)
+      await flush()
+    })
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("rules.md")
+    })
+    expect(document.querySelector("[data-assistant-drop-hint]")).toBeNull()
+    expect(findButton("发送").disabled).toBe(false)
+    await click(findButton("发送"))
+
+    await waitFor(() => {
+      expect(client.calls.some((call) => call.method === "submitMessage")).toBe(true)
+    })
+    const submit = client.calls.find((call) => call.method === "submitMessage")
+    const input = submit?.args[1] as {
+      content: string
+      attachments?: Array<{ name: string; kind: string }>
+    }
+    expect(input.content).toBe("")
+    expect(input.attachments?.map((attachment) => attachment.name)).toEqual(["rules.md"])
+    expect(input.attachments?.[0]?.kind).toBe("text")
   })
 
   it("shows a failed turn from the snapshot with a retry action", async () => {
@@ -426,6 +585,68 @@ describe("AssistantPanel", () => {
     })
     await waitFor(() => {
       expect(document.body.textContent).toContain("已确认")
+    })
+  })
+
+  it("sends per-row verdicts when a batch approval is confirmed", async () => {
+    const client = new FixtureAssistantClient()
+    client.snapshots.set(
+      "conversation-1",
+      createSnapshot({
+        approvals: [
+          createPendingApproval({
+            id: "approval-batch",
+            tool: "inventory_import_materials",
+            title: "批量保存物料",
+            summary: "订单数据 (3).xlsx · 2 项",
+            batch: {
+              kind: "inventory-import",
+              source: "订单数据 (3).xlsx",
+              items: [
+                {
+                  id: "item-0",
+                  label: "TPS62933DRLR",
+                  detail: "SOT-583",
+                  fields: { fullName: "TPS62933DRLR" },
+                },
+                {
+                  id: "item-1",
+                  label: "TPD4E05U06DQAR",
+                  detail: "USON-10",
+                  fields: { fullName: "TPD4E05U06DQAR" },
+                },
+              ],
+            },
+          }),
+        ],
+      })
+    )
+
+    await renderNode(
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+      />
+    )
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("批量保存物料")
+    })
+    await click(findButton("跳过"))
+    await click(findButton("确认导入 1 项"))
+
+    await waitFor(() => {
+      const call = client.calls.find(
+        (entry) => entry.method === "confirmApproval" && entry.args[1] === "approval-batch"
+      )
+      expect(call?.args[2]).toBe("confirm")
+      expect(call?.args[3]).toEqual([
+        { itemId: "item-0", decision: "skip", reason: null },
+        { itemId: "item-1", decision: "add", reason: null },
+      ])
     })
   })
 

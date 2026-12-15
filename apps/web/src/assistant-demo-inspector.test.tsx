@@ -5,6 +5,7 @@ import ReactDOM from "react-dom/client"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { AssistantDemoInspector } from "./assistant-demo-inspector.js"
+import { ASSISTANT_DEMO_PRESETS } from "./assistant-demo-presets.js"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -65,7 +66,9 @@ afterEach(async () => {
 describe("AssistantDemoInspector", () => {
   it("lists every presets and marks the requested one active", async () => {
     await renderInspector("approval")
-    expect(document.querySelectorAll("[data-demo-preset]")).toHaveLength(11)
+    expect(document.querySelectorAll("[data-demo-preset]")).toHaveLength(
+      ASSISTANT_DEMO_PRESETS.length
+    )
     await waitFor(() => {
       expect(activePresetId()).toBe("approval")
     })

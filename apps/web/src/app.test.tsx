@@ -3092,9 +3092,9 @@ describe("web workbench app", () => {
   it("renders the demo assistant scene from the selected preset", async () => {
     await renderApp(demoContext, undefined, "/?demo=true&preset=approval")
 
-    // The scene switcher must be reachable from the page itself; a hidden query
-    // parameter is not an entry point.
-    expect(document.querySelector("[data-demo-scene-switcher]")).not.toBeNull()
+    // The demo preset is not part of the product surface: it must not render
+    // a scene switcher in the workbench header.
+    expect(document.querySelector("[data-demo-scene-switcher]")).toBeNull()
 
     // Opening the assistant must show the pinned preset scene.
     await act(async () => {

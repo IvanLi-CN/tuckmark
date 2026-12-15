@@ -1,6 +1,7 @@
 import type {
   AssistantAbortResult,
   AssistantApproval,
+  AssistantApprovalItemVerdict,
   AssistantAuditEntry,
   AssistantConfigTestResult,
   AssistantConfigView,
@@ -110,9 +111,15 @@ export class LazyBrowserAssistantClient implements AssistantClient {
   async confirmApproval(
     conversationId: string,
     approvalId: string,
-    decision: AssistantApprovalDecision
+    decision: AssistantApprovalDecision,
+    verdicts: readonly AssistantApprovalItemVerdict[] = []
   ): Promise<AssistantApproval> {
-    return await (await this.getClient()).confirmApproval(conversationId, approvalId, decision)
+    return await (await this.getClient()).confirmApproval(
+      conversationId,
+      approvalId,
+      decision,
+      verdicts
+    )
   }
 
   async getUsage(): Promise<AssistantUsage> {
