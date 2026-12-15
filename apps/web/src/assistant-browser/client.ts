@@ -733,8 +733,16 @@ export class BrowserAssistantClient implements AssistantClient {
   ): () => void {
     let active = true
     let scheduled = false
+    let dirty = false
     const emit = () => {
-      if (!active || scheduled) return
+      if (!active) return
+      // A notify that lands while a snapshot fetch is in flight would otherwise
+      // be dropped, leaving the panel on a mid-stream snapshot forever, so the
+      // coalesced run repeats once for every update it swallowed.
+      if (scheduled) {
+        dirty = true
+        return
+      }
       scheduled = true
       void Promise.resolve()
         .then(() => this.getSnapshot(conversationId))
@@ -746,6 +754,10 @@ export class BrowserAssistantClient implements AssistantClient {
         })
         .finally(() => {
           scheduled = false
+          if (dirty) {
+            dirty = false
+            emit()
+          }
         })
     }
     const subscribers = this.subscribers.get(conversationId) ?? new Set<() => void>()
