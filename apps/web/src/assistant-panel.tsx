@@ -460,6 +460,19 @@ function AssistantPanelBody({
   const [composer, setComposer] = React.useState("")
   const [attachments, setAttachments] = React.useState<AssistantAttachment[]>([])
   const [attachmentBusy, setAttachmentBusy] = React.useState(false)
+  /**
+   * The attachments an in-flight intake appends to.
+   *
+   * Parsing awaits, so two drops can overlap. The ref is the serialized
+   * source of truth for the file count and the character budget, and the
+   * rendered state follows it.
+   */
+  const attachmentsRef = React.useRef<readonly AssistantAttachment[]>([])
+  const intakeQueue = React.useRef<Promise<void>>(Promise.resolve())
+  const replaceAttachments = React.useCallback((next: readonly AssistantAttachment[]) => {
+    attachmentsRef.current = next
+    setAttachments([...next])
+  }, [])
   const [attachmentError, setAttachmentError] = React.useState<string | null>(null)
   const [submitting, setSubmitting] = React.useState(false)
   const [awaitingTurn, setAwaitingTurn] = React.useState(false)
@@ -657,47 +670,53 @@ function AssistantPanelBody({
   }, [snapshot])
 
   const addFiles = React.useCallback(
-    async (incoming: FileList | readonly File[]) => {
+    (incoming: FileList | readonly File[]) => {
+      // A `FileList` is live: the input clears its value right after this
+      // call, so the files must be copied before anything awaits.
       const files = Array.from(incoming)
       if (files.length === 0) {
-        return
+        return Promise.resolve()
       }
-      setAttachmentBusy(true)
-      setAttachmentError(null)
-      const accepted: AssistantAttachment[] = []
-      const failures: string[] = []
-      let count = attachments.length
-      let chars = attachmentCharCount(attachments)
-      for (const file of files) {
-        if (count >= ATTACHMENT_LIMITS.maxFiles) {
-          failures.push(`一次最多 ${ATTACHMENT_LIMITS.maxFiles} 个附件`)
-          break
-        }
-        try {
-          const parsed = await readAttachment(file)
-          const nextChars = chars + (parsed.text?.length ?? 0)
-          if (nextChars > ATTACHMENT_LIMITS.maxTextCharsTotal) {
-            failures.push(`${parsed.name} 超出本轮文本上限`)
-            continue
+      const task = intakeQueue.current.then(async () => {
+        setAttachmentBusy(true)
+        setAttachmentError(null)
+        const accepted: AssistantAttachment[] = []
+        const failures: string[] = []
+        let count = attachmentsRef.current.length
+        let chars = attachmentCharCount(attachmentsRef.current)
+        for (const file of files) {
+          if (count >= ATTACHMENT_LIMITS.maxFiles) {
+            failures.push(`一次最多 ${ATTACHMENT_LIMITS.maxFiles} 个附件`)
+            break
           }
-          chars = nextChars
-          count += 1
-          accepted.push(parsed)
-        } catch (error) {
-          failures.push(
-            error instanceof AssistantAttachmentError ? error.message : `${file.name} 解析失败。`
-          )
+          try {
+            const parsed = await readAttachment(file)
+            const nextChars = chars + (parsed.text?.length ?? 0)
+            if (nextChars > ATTACHMENT_LIMITS.maxTextCharsTotal) {
+              failures.push(`${parsed.name} 超出本轮文本上限`)
+              continue
+            }
+            chars = nextChars
+            count += 1
+            accepted.push(parsed)
+          } catch (error) {
+            failures.push(
+              error instanceof AssistantAttachmentError ? error.message : `${file.name} 解析失败。`
+            )
+          }
         }
-      }
-      if (accepted.length > 0) {
-        setAttachments((current) => [...current, ...accepted])
-      }
-      if (failures.length > 0) {
-        setAttachmentError(failures.join("；"))
-      }
-      setAttachmentBusy(false)
+        if (accepted.length > 0) {
+          replaceAttachments([...attachmentsRef.current, ...accepted])
+        }
+        if (failures.length > 0) {
+          setAttachmentError(failures.join("；"))
+        }
+        setAttachmentBusy(false)
+      })
+      intakeQueue.current = task.catch(() => {})
+      return task
     },
-    [attachments]
+    [replaceAttachments]
   )
 
   const handleDragEnter = React.useCallback((event: React.DragEvent<HTMLElement>) => {
@@ -799,7 +818,7 @@ function AssistantPanelBody({
       // when the provider call fails; the failed turn keeps its own banner and
       // a retry path so nothing is lost.
       setComposer("")
-      setAttachments([])
+      replaceAttachments([])
       setAttachmentError(null)
       try {
         await client.submitMessage(activeId, {
@@ -815,7 +834,7 @@ function AssistantPanelBody({
         setSubmitting(false)
       }
     },
-    [activeId, attachments, client, refresh, status?.configured]
+    [activeId, attachments, client, refresh, status?.configured, replaceAttachments]
   )
 
   const stop = React.useCallback(async () => {
@@ -881,26 +900,29 @@ function AssistantPanelBody({
       setSnapshot(null)
       setLastSubmission(null)
       setComposer("")
-      setAttachments([])
+      replaceAttachments([])
       setAttachmentError(null)
     } catch (error) {
       setActionError(noticeFromError(error))
     } finally {
       setCreatingConversation(false)
     }
-  }, [client])
+  }, [client, replaceAttachments])
 
-  const selectConversation = React.useCallback((conversationId: string) => {
-    setActiveId(conversationId)
-    storeConversationId(conversationId)
-    setSnapshot(null)
-    setSnapshotError(null)
-    setActionError(null)
-    setLastSubmission(null)
-    setComposer("")
-    setAttachments([])
-    setAttachmentError(null)
-  }, [])
+  const selectConversation = React.useCallback(
+    (conversationId: string) => {
+      setActiveId(conversationId)
+      storeConversationId(conversationId)
+      setSnapshot(null)
+      setSnapshotError(null)
+      setActionError(null)
+      setLastSubmission(null)
+      setComposer("")
+      replaceAttachments([])
+      setAttachmentError(null)
+    },
+    [replaceAttachments]
+  )
 
   const confirmDelete = React.useCallback(async () => {
     if (!client || !deleteTarget) {
@@ -1253,8 +1275,8 @@ function AssistantPanelBody({
                           aria-label={`移除 ${attachment.name}`}
                           className="text-muted-foreground transition-colors hover:text-foreground"
                           onClick={() =>
-                            setAttachments((current) =>
-                              current.filter((entry) => entry.id !== attachment.id)
+                            replaceAttachments(
+                              attachments.filter((entry) => entry.id !== attachment.id)
                             )
                           }
                         >
@@ -1298,9 +1320,11 @@ function AssistantPanelBody({
                       accept={ATTACHMENT_ACCEPT}
                       className="hidden"
                       onChange={(event) => {
-                        const files = event.currentTarget.files
+                        // Copy before clearing: `files` is live and empties
+                        // with the input value.
+                        const files = Array.from(event.currentTarget.files ?? [])
                         event.currentTarget.value = ""
-                        if (files) {
+                        if (files.length > 0) {
                           void addFiles(files)
                         }
                       }}

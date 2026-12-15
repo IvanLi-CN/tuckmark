@@ -72,6 +72,11 @@ function useBatchApproval(
 ) {
   const [drafts, setDrafts] = React.useState<Record<string, Draft>>({})
   const [cursor, setCursor] = React.useState(0)
+  /**
+   * One confirmation per approval: the caller owns `disabled`, but a double
+   * click or two Cmd/Ctrl+Enter presses can land before that prop updates.
+   */
+  const submittedRef = React.useRef(false)
   const [expanded, setExpanded] = React.useState<string | null>(null)
   const [pendingReason, setPendingReason] = React.useState<{
     view: BatchView
@@ -141,9 +146,11 @@ function useBatchApproval(
   )
 
   const submit = React.useCallback(() => {
-    if (!disabled) {
-      onConfirm(verdicts)
+    if (disabled || submittedRef.current) {
+      return
     }
+    submittedRef.current = true
+    onConfirm(verdicts)
   }, [disabled, onConfirm, verdicts])
 
   const resetAll = React.useCallback(() => {
@@ -175,13 +182,22 @@ function useBatchApproval(
       }
       return
     }
+    // Row actions belong to the row the user is actually on; tabbing to a
+    // control sets the cursor before any key reaches this handler.
+    const active =
+      event.target instanceof HTMLElement ? event.target.closest("[data-row-index]") : null
+    const activeIndex = Number(active?.getAttribute("data-row-index") ?? Number.NaN)
+    if (Number.isInteger(activeIndex) && activeIndex >= 0 && activeIndex !== cursor) {
+      setCursor(activeIndex)
+    }
+    const index = Number.isInteger(activeIndex) && activeIndex >= 0 ? activeIndex : cursor
     if (isFormField(event.target)) {
       if (event.key === "Escape") {
         event.preventDefault()
-        focusRow(view, cursor)
+        focusRow(view, index)
       } else if (event.key === "Enter") {
         event.preventDefault()
-        focusRow(view, cursor + 1)
+        focusRow(view, index + 1)
       }
       return
     }
@@ -192,28 +208,28 @@ function useBatchApproval(
     switch (event.key) {
       case "ArrowDown":
       case "j":
-        focusRow(view, cursor + 1)
+        focusRow(view, index + 1)
         break
       case "ArrowUp":
       case "k":
-        focusRow(view, cursor - 1)
+        focusRow(view, index - 1)
         break
       case "1":
       case "a":
-        mark(view, cursor, "add")
+        mark(view, index, "add")
         break
       case "2":
       case "s":
-        mark(view, cursor, "skip")
+        mark(view, index, "skip")
         break
       case "3":
       case "p":
-        mark(view, cursor, "problem")
+        mark(view, index, "problem")
         break
       case "r": {
-        const item = items[cursor]
+        const item = items[index]
         if (item) {
-          mark(view, cursor, drafts[item.id]?.decision ?? "problem")
+          mark(view, index, drafts[item.id]?.decision ?? "problem")
           setPendingReason({ view, itemId: item.id })
         }
         break
@@ -263,7 +279,15 @@ function TallyLine({
         <ListChecks className="size-3.5 text-primary" />
         {itemCount} 项待确认{source ? ` · ${source}` : ""}
       </span>
-      <span className="text-muted-foreground" data-assistant-batch-tally="true">
+      {/* The counts change on every decision; only a polite live region
+          tells a keyboard or screen-reader user about the new totals. */}
+      <span
+        className="text-muted-foreground"
+        data-assistant-batch-tally="true"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
         添加 <strong className="text-foreground">{tally.add}</strong> · 跳过{" "}
         <strong className="text-foreground">{tally.skip}</strong> · 有问题{" "}
         <strong className="text-foreground">{tally.problem}</strong>
@@ -428,7 +452,7 @@ export function AssistantBatchApproval({
           {item.label}
         </span>
         <ChevronDown
-          className={`size-3 shrink-0 text-muted-foreground transition-transform ${
+          className={`size-3 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none ${
             state.expanded === item.id ? "rotate-180" : ""
           }`}
         />
@@ -486,6 +510,7 @@ export function AssistantBatchApproval({
                     <tr
                       data-row-index={index}
                       data-row-decision={decision}
+                      onFocusCapture={() => state.setCursor(index)}
                       className={`border-t border-border/50 align-top ${
                         index === state.cursor ? "bg-accent/30" : ""
                       }`}
@@ -542,6 +567,7 @@ export function AssistantBatchApproval({
                 key={item.id}
                 data-row-index={index}
                 data-row-decision={decision}
+                onFocusCapture={() => state.setCursor(index)}
                 className={`grid min-w-0 gap-1.5 rounded-lg border px-2.5 py-2 ${
                   index === state.cursor
                     ? "border-ring/70 bg-background"
@@ -679,6 +705,7 @@ export function AssistantBatchApproval({
                         <tr
                           data-row-index={index}
                           data-row-decision={decision}
+                          onFocusCapture={() => state.setCursor(index)}
                           className={`border-t border-border/50 align-top ${
                             index === state.cursor ? "bg-accent/30" : ""
                           }`}

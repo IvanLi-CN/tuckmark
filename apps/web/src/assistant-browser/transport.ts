@@ -6,6 +6,13 @@ import { getConfiguredProvider } from "./provider.js"
 const MAX_STEPS = 8
 const MAX_TOOL_CALLS = 12
 const MAX_WALL_CLOCK_MS = 5 * 60 * 1000
+/**
+ * Output allowance of one step. The turn budget is cumulative and is
+ * enforced after every step, but a single step has no way to know the
+ * remaining budget, so it is capped here. Without the cap one step could
+ * emit the whole turn budget before the stop condition is checked.
+ */
+const MAX_OUTPUT_TOKENS_PER_STEP = 8_192
 
 const WRITE_TOOL_APPROVALS = {
   templates_save: "user-approval",
@@ -61,6 +68,24 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
       const { config, provider } = await getConfiguredProvider(options.getConfig)
       const modelMessages = await convertToModelMessages(messages)
       const startedAt = Date.now()
+      // The stop conditions only run between steps: a provider that accepts
+      // the request and then stalls would keep the turn running forever, so
+      // the wall clock also aborts the request itself.
+      const turnAbort = new AbortController()
+      const abortTurn = (reason: unknown) => {
+        if (!turnAbort.signal.aborted) turnAbort.abort(reason)
+      }
+      const onCallerAbort = () => abortTurn(abortSignal?.reason)
+      if (abortSignal?.aborted) onCallerAbort()
+      else abortSignal?.addEventListener("abort", onCallerAbort, { once: true })
+      const wallClock = setTimeout(
+        () => abortTurn(new Error("助手本轮超过了 5 分钟上限。")),
+        MAX_WALL_CLOCK_MS
+      )
+      const releaseTurn = () => {
+        clearTimeout(wallClock)
+        abortSignal?.removeEventListener("abort", onCallerAbort)
+      }
       const result = streamText({
         model: provider.chatModel(config.model),
         system: SYSTEM_PROMPT,
@@ -68,8 +93,11 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
         tools: options.tools,
         toolApproval: WRITE_TOOL_APPROVALS,
         stopWhen: buildStopConditions(startedAt, config.maxTurnTokens),
-        maxOutputTokens: config.maxTurnTokens ?? undefined,
-        abortSignal,
+        maxOutputTokens:
+          config.maxTurnTokens === null
+            ? MAX_OUTPUT_TOKENS_PER_STEP
+            : Math.min(config.maxTurnTokens, MAX_OUTPUT_TOKENS_PER_STEP),
+        abortSignal: turnAbort.signal,
         onError: ({ error }) => options.onProviderError?.(error),
         onStepEnd: (step) => {
           const total = step.usage.totalTokens ?? 0
@@ -82,7 +110,14 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
           options.onToolResults?.(step)
         },
       })
-      return result.toUIMessageStream() as ReadableStream<UIMessageChunk>
+      const stream = result.toUIMessageStream() as ReadableStream<UIMessageChunk>
+      // Release the timer when the stream closes; a cancelled stream leaves a
+      // timer that aborts an already-dead controller, which is harmless.
+      return stream.pipeThrough(
+        new TransformStream<UIMessageChunk, UIMessageChunk>({
+          flush: releaseTurn,
+        })
+      )
     },
     async reconnectToStream(): Promise<ReadableStream<UIMessageChunk> | null> {
       return null

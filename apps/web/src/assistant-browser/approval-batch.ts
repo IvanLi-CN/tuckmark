@@ -158,6 +158,36 @@ export type InventoryImportOutcome = {
 }
 
 /**
+ * Index the verdicts of one batch by row id, refusing anything that cannot
+ * describe exactly the rows on screen.
+ *
+ * A verdict set that is short a row, carries an unknown id or repeats one
+ * describes a different batch than the one being written. Treating such a
+ * row as "add" would write a material the user skipped, so it throws instead
+ * and nothing is saved.
+ */
+function verdictsByRow(
+  items: readonly AssistantApprovalItem[],
+  verdicts: readonly AssistantApprovalItemVerdict[]
+): Map<string, AssistantApprovalItemVerdict> {
+  const known = new Set(items.map((item) => item.id))
+  const byItem = new Map<string, AssistantApprovalItemVerdict>()
+  for (const verdict of verdicts) {
+    if (!known.has(verdict.itemId)) {
+      throw new Error(`审批结果包含本批次没有的行 ${verdict.itemId}，未写入任何物料。`)
+    }
+    if (byItem.has(verdict.itemId)) {
+      throw new Error(`审批结果重复标记了第 ${verdict.itemId} 行，未写入任何物料。`)
+    }
+    byItem.set(verdict.itemId, verdict)
+  }
+  if (byItem.size !== items.length) {
+    throw new Error("审批结果缺少部分行的决定，未写入任何物料。请重新确认这整批。")
+  }
+  return byItem
+}
+
+/**
  * Save only the rows the user marked add.
  *
  * Skipped and problem rows are never written; both come back with the label and
@@ -169,17 +199,20 @@ export async function runInventoryImport(
   save: (item: InventoryImportItem) => Promise<{ readonly id: string; readonly fullName: string }>
 ): Promise<InventoryImportOutcome> {
   const batch = buildInventoryImportBatch(items, null)
-  const byItem = new Map(verdicts.map((verdict) => [verdict.itemId, verdict]))
+  const byItem = verdictsByRow(batch.items, verdicts)
   const saved: { id: string; fullName: string }[] = []
   const skipped: { label: string; reason: string | null }[] = []
   const problems: { label: string; reason: string | null }[] = []
   for (const [index, item] of items.entries()) {
     const row = batch.items[index]
     const verdict = byItem.get(row.id)
-    const reason = cleanReason(verdict?.reason)
-    if (verdict?.decision === "skip") {
+    if (verdict === undefined) {
+      throw new Error(`审批结果缺少第 ${index + 1} 行的决定，未写入任何物料。`)
+    }
+    const reason = cleanReason(verdict.reason)
+    if (verdict.decision === "skip") {
       skipped.push({ label: row.label, reason })
-    } else if (verdict?.decision === "problem") {
+    } else if (verdict.decision === "problem") {
       problems.push({ label: row.label, reason })
     } else {
       const material = await save(item)
@@ -214,5 +247,7 @@ export function describeVerdicts(
         : `${label}（${verdict.decision === "skip" ? "跳过" : "有问题"}）`
     })
   const head = `用户逐项决定：新增 ${tally.add}，跳过 ${tally.skip}，有问题 ${tally.problem}`
-  return details.length === 0 ? head : `${head}；${details.join("；")}`.slice(0, 400)
+  // Every reason the user typed reaches the model: silently dropping the
+  // tail used to make later problem rows look unchanged.
+  return details.length === 0 ? head : `${head}；${details.join("；")}`
 }

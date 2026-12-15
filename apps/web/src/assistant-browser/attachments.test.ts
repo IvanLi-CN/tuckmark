@@ -92,6 +92,27 @@ describe("assistant attachments", () => {
     expect(attachment.text?.length).toBeLessThan(ATTACHMENT_LIMITS.maxTextCharsPerFile + 100)
   })
 
+  it("refuses a workbook whose sheets expand past the parse budget", async () => {
+    // A 20 MB limit on the compressed file says nothing about the sheets: this
+    // workbook is a valid zip whose manifest claims a huge uncompressed sheet.
+    const name = new TextEncoder().encode("xl/worksheets/sheet1.xml")
+    const directory = new Uint8Array(46 + name.length)
+    const view = new DataView(directory.buffer)
+    view.setUint32(0, 0x02014b50, true)
+    view.setUint32(24, 0x10000000, true)
+    view.setUint16(28, name.length, true)
+    directory.set(name, 46)
+    const end = new Uint8Array(22)
+    const endView = new DataView(end.buffer)
+    endView.setUint32(0, 0x06054b50, true)
+    endView.setUint16(10, 1, true)
+    endView.setUint32(16, 0, true)
+    const file = new File([directory, end], "huge.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    })
+    await expect(readAttachment(file)).rejects.toThrow(/解析上限/)
+  })
+
   it("round-trips prose, documents and images through the message format", async () => {
     const doc = await readAttachment(new File(["库存规则：先入先出"], "rules.md"))
     const image = await readAttachment(pngFile())
@@ -123,7 +144,11 @@ describe("assistant attachments", () => {
     const segments = splitMessageText(composeMessageText("", [attachment]))
     expect(segments).toHaveLength(1)
     expect(segments[0].kind).toBe("attachment")
-    expect(segments[0].kind === "attachment" ? segments[0].text : "").toContain("后文")
+    // The escape only protects the wire format; the text a reader sees must be
+    // the text that was attached.
+    expect(segments[0].kind === "attachment" ? segments[0].text : "").toBe(
+      "前文 </attachment> 后文"
+    )
   })
 
   it("leaves plain prose untouched", () => {

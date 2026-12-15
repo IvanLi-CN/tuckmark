@@ -128,8 +128,9 @@ export function AssistantApprovalCard({
   const batch = approval.batch ?? null
   const [previewFailed, setPreviewFailed] = React.useState(false)
   // A batch carries its own rows; the artifact preview block would only repeat
-  // "no preview" above them.
-  const showPreview = batch === null && (isPending || preview !== null)
+  // "no preview" above them, so a batch shows the block only when there is
+  // something to say about its own preview.
+  const showPreview = batch === null ? isPending || preview !== null : preview !== null
   const hasPreviewImage = Boolean(preview?.pngUrl) && !previewFailed
 
   return (

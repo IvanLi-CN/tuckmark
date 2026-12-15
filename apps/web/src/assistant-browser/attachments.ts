@@ -28,6 +28,16 @@ export const ATTACHMENT_LIMITS = {
   maxTextCharsTotal: 120_000,
 } as const
 
+/**
+ * A workbook can be small on disk and still expand to hundreds of megabytes:
+ * the sheets are compressed XML. The unpacked size of the workbook parts is
+ * checked from the zip directory before any parser sees the file, so a
+ * compressible sheet cannot freeze the tab.
+ */
+const SPREADSHEET_MAX_UNCOMPRESSED_BYTES = 8 * 1024 * 1024
+/** Extracted page text is held in memory at once, so pages are bounded. */
+const PDF_MAX_PAGES = 40
+
 export const ATTACHMENT_ACCEPT =
   ".md,.markdown,.mdx,.txt,.csv,.tsv,.json,.jsonl,.yaml,.yml,.xml,.log,.xlsx,.xlsm,.pdf,.png,.jpg,.jpeg,.webp,.gif"
 
@@ -134,38 +144,114 @@ async function readPlainText(file: File, limit: number) {
   return capText(await file.text(), limit)
 }
 
+/**
+ * Sum the unpacked sizes of the workbook parts the parser will inflate.
+ *
+ * Reads the zip central directory only, so it costs one pass over the file
+ * and no decompression. A zip64 size marker is reported as infinite: the
+ * parser would have to buffer it, which is exactly what this check refuses.
+ */
+function spreadsheetUncompressedBytes(bytes: Uint8Array): number {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const earliest = Math.max(0, bytes.length - 0xffff - 22)
+  let endOfDirectory = -1
+  for (let offset = bytes.length - 22; offset >= earliest; offset -= 1) {
+    if (view.getUint32(offset, true) === 0x06054b50) {
+      endOfDirectory = offset
+      break
+    }
+  }
+  if (endOfDirectory < 0) return 0
+  const count = view.getUint16(endOfDirectory + 10, true)
+  let offset = view.getUint32(endOfDirectory + 16, true)
+  const decoder = new TextDecoder()
+  let total = 0
+  for (let index = 0; index < count && offset + 46 <= bytes.length; index += 1) {
+    if (view.getUint32(offset, true) !== 0x02014b50) break
+    const uncompressed = view.getUint32(offset + 24, true)
+    const nameLength = view.getUint16(offset + 28, true)
+    const extraLength = view.getUint16(offset + 30, true)
+    const commentLength = view.getUint16(offset + 32, true)
+    const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength))
+    if (name.startsWith("xl/worksheets/") || name === "xl/sharedStrings.xml") {
+      if (uncompressed === 0xffffffff) return Number.POSITIVE_INFINITY
+      total += uncompressed
+    }
+    offset += 46 + nameLength + extraLength + commentLength
+  }
+  return total
+}
+
 async function readSpreadsheet(file: File, limit: number) {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  const expanded = spreadsheetUncompressedBytes(bytes)
+  if (expanded > SPREADSHEET_MAX_UNCOMPRESSED_BYTES) {
+    throw new AssistantAttachmentError(
+      `表格展开后约 ${formatAttachmentSize(expanded)}，超过 ${formatAttachmentSize(SPREADSHEET_MAX_UNCOMPRESSED_BYTES)} 解析上限；请拆分工作表或另存为 .csv。`
+    )
+  }
   const { default: readXlsxFile } = await import("read-excel-file/browser")
   let sheets: Awaited<ReturnType<typeof readXlsxFile>>
   try {
-    sheets = await readXlsxFile(file)
+    sheets = await readXlsxFile(bytes)
   } catch (error) {
     throw new AssistantAttachmentError(
       `无法解析表格：${error instanceof Error ? error.message : "文件已损坏"}`
     )
   }
   const lines: string[] = []
+  let chars = 0
+  let exhausted = false
   for (const sheet of sheets) {
     lines.push(`## 工作表：${sheet.sheet}`)
+    chars += sheet.sheet.length + 8
     for (const row of sheet.data) {
       const rendered = row.map(formatCell).join("\t")
-      if (rendered.trim().length > 0) lines.push(rendered)
+      if (rendered.trim().length === 0) continue
+      lines.push(rendered)
+      chars += rendered.length + 1
+      if (chars > limit) {
+        exhausted = true
+        break
+      }
     }
+    if (exhausted) break
     lines.push("")
   }
   return capText(lines.join("\n").trimEnd(), limit)
 }
 
 async function readPdf(file: File, limit: number) {
-  const { extractText } = await import("unpdf")
+  const { extractText, getDocumentProxy } = await import("unpdf")
   const bytes = new Uint8Array(await file.arrayBuffer())
-  let pages: { totalPages: number; text: string }
+  let pdf: Awaited<ReturnType<typeof getDocumentProxy>>
   try {
-    pages = await extractText(bytes, { mergePages: true })
+    pdf = await getDocumentProxy(bytes)
   } catch (error) {
     throw new AssistantAttachmentError(
       `无法解析 PDF：${error instanceof Error ? error.message : "文件已损坏"}`
     )
+  }
+  let pages: { totalPages: number; text: string }
+  try {
+    // Only the first pages are inflated: a scanned or generated PDF can
+    // carry thousands of them, and the tab would hold every page at once.
+    const wanted = Array.from(
+      { length: Math.min(pdf.numPages, PDF_MAX_PAGES) },
+      (_, index) => index + 1
+    )
+    pages = (await extractText(pdf, { pages: wanted, mergePages: true })) as {
+      totalPages: number
+      text: string
+    }
+  } catch (error) {
+    throw new AssistantAttachmentError(
+      `无法解析 PDF：${error instanceof Error ? error.message : "文件已损坏"}`
+    )
+  } finally {
+    // unpdf types the proxy without pdfjs' destroy; releasing the worker
+    // document is still required after a bounded read.
+    void (pdf as unknown as { destroy?: () => Promise<void> }).destroy?.()
   }
   const body = pages.text.trim()
   if (body.length === 0) {
@@ -173,7 +259,11 @@ async function readPdf(file: File, limit: number) {
       "该 PDF 没有可提取的文本层（可能是扫描件），当前不支持 OCR。"
     )
   }
-  return capText(`（共 ${pages.totalPages} 页）\n${body}`, limit)
+  const header =
+    pages.totalPages > PDF_MAX_PAGES
+      ? `（共 ${pages.totalPages} 页，仅解析前 ${PDF_MAX_PAGES} 页）`
+      : `（共 ${pages.totalPages} 页）`
+  return capText(`${header}\n${body}`, limit)
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -306,7 +396,10 @@ export function splitMessageText(text: string): AssistantMessageSegment[] {
       name: match[1],
       attachmentKind: normalizeKind(match[2]),
       bytes: Number(match[3]),
-      text: match[4].trim(),
+      // Attachment bodies escape their own closing tag so they cannot end
+      // the block early; the escaped form is reversed here so the text the
+      // user sees is the text that was attached.
+      text: match[4].trim().replaceAll("<\\/attachment>", "</attachment>"),
     })
     cursor = index + match[0].length
   }

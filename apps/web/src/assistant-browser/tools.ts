@@ -19,7 +19,7 @@ import {
   readInventoryImportSource,
   runInventoryImport,
 } from "./approval-batch.js"
-import { takeApprovalVerdicts } from "./approval-decisions.js"
+import { clearApprovalVerdicts, peekApprovalVerdicts } from "./approval-decisions.js"
 import { createDraftFromUserTemplatePackage } from "./template-draft.js"
 
 export type AssistantToolRuntime = {
@@ -41,6 +41,67 @@ function json(value: unknown): Record<string, unknown> {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+/**
+ * Read one required string argument.
+ *
+ * The declared `jsonSchema` only tells the model what to send; the model's
+ * output is not validated against it. Every executor reads the fields it
+ * forwards, so a malformed call fails here instead of inside a store.
+ */
+function requireText(input: unknown, key: string): string {
+  const value = asRecord(input)?.[key]
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`工具入参 ${key} 必须是非空字符串。`)
+  }
+  return value
+}
+
+function optionalText(input: unknown, key: string): string | undefined {
+  const value = asRecord(input)?.[key]
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== "string") {
+    throw new Error(`工具入参 ${key} 必须是字符串。`)
+  }
+  return value
+}
+
+function optionalNumber(input: unknown, key: string): number | undefined {
+  const value = asRecord(input)?.[key]
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`工具入参 ${key} 必须是有限数字。`)
+  }
+  return value
+}
+
+const SAVE_ARG_KEYS = [
+  "id",
+  "baseName",
+  "variantName",
+  "packageName",
+  "description",
+  "deviceDetails",
+  "matrixCode",
+  "packagingRemark",
+] as const
+
+/** Validate a single-material save call field by field. */
+function readInventorySaveArgs(input: unknown): InventoryMaterialSaveArgs {
+  const args: InventoryMaterialSaveArgs = { fullName: requireText(input, "fullName") }
+  const mutable = args as unknown as Record<string, string | undefined>
+  for (const key of SAVE_ARG_KEYS) {
+    const value = optionalText(input, key)?.trim()
+    if (value) mutable[key] = value
+  }
+  return args
 }
 
 /**
@@ -247,7 +308,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         additionalProperties: false,
       }),
       execute: async (input) => {
-        const { materialId } = input as { materialId: string }
+        const materialId = requireText(input, "materialId")
         const material = await readInventoryMaterial(materialId)
         if (!material) throw new Error(`Inventory material ${materialId} was not found.`)
         return json({
@@ -277,7 +338,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         additionalProperties: false,
       }),
       execute: async (input) => {
-        const material = await saveInventoryMaterial(input as InventoryMaterialSaveArgs)
+        const material = await saveInventoryMaterial(readInventorySaveArgs(input))
         return json({
           material,
           link: `/inventory/${encodeURIComponent(material.id)}`,
@@ -320,7 +381,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       }),
       execute: async (input, options) => {
         const items = readInventoryImportItems(input)
-        const verdicts = takeApprovalVerdicts(options.toolCallId)
+        const verdicts = peekApprovalVerdicts(options.toolCallId)
         if (verdicts === null) {
           // Without the per-row verdicts every row would be written as "add",
           // silently dropping the user's skip and problem marks.
@@ -331,6 +392,9 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         const outcome = await runInventoryImport(items, verdicts, (item) =>
           saveInventoryMaterial(toInventorySaveArgs(item))
         )
+        // The verdicts are dropped only after the write applied: a failed run
+        // keeps them, and a replay cannot fall back to "add every row".
+        clearApprovalVerdicts(options.toolCallId)
         return json({
           source: readInventoryImportSource(input),
           saved: outcome.saved.map((material) => ({
@@ -367,26 +431,23 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         additionalProperties: false,
       }),
       execute: async (input) => {
-        const args = input as {
-          materialId: string
-          kind: "in" | "out" | "correction"
-          quantity?: number
-          targetQuantity?: number
-          note?: string
-          actor?: string
+        const kindText = requireText(input, "kind")
+        if (kindText !== "in" && kindText !== "out" && kindText !== "correction") {
+          throw new Error("工具入参 kind 必须是 in、out 或 correction。")
         }
+        const kind = kindText
         const parsed = inventoryAdjustmentInputSchema.safeParse({
-          kind: args.kind,
-          quantity: args.quantity,
-          targetQuantity: args.targetQuantity,
-          note: args.note ?? "",
-          actor: args.actor ?? "assistant",
+          kind,
+          quantity: optionalNumber(input, "quantity"),
+          targetQuantity: optionalNumber(input, "targetQuantity"),
+          note: optionalText(input, "note") ?? "",
+          actor: optionalText(input, "actor") ?? "assistant",
         })
         if (!parsed.success) {
           throw new Error(parsed.error.issues.map((issue) => issue.message).join("; "))
         }
         const result = await applyInventoryMaterialAdjustment({
-          materialId: args.materialId,
+          materialId: requireText(input, "materialId"),
           input: parsed.data,
         })
         return json({
@@ -464,19 +525,29 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         additionalProperties: false,
       }),
       execute: async (input) => {
-        const args = input as {
-          artifactId: string
-          printerId: string
-          printerName?: string
+        const artifactId = requireText(input, "artifactId")
+        const printerId = requireText(input, "printerId")
+        const printerName = optionalText(input, "printerName")
+        if (runtime.getArtifact) {
+          // Print only an artifact this runtime can still resolve: an id that
+          // was never produced here, or was cleaned up, must not reach a printer.
+          const artifact = await runtime.getArtifact(artifactId)
+          if (!artifact) {
+            throw new Error(`找不到可打印的 artifact ${artifactId}，未发送打印任务。`)
+          }
         }
-        const result = await runtime.printArtifact(args)
+        const result = await runtime.printArtifact({
+          artifactId,
+          printerId,
+          ...(printerName === undefined ? {} : { printerName }),
+        })
         return json({ result, surface: runtime.surface })
       },
     }),
   }
 
   if (runtime.getArtifact) {
-    tools["artifacts_get"] = tool({
+    tools.artifacts_get = tool({
       description:
         "Get one preview artifact by ID, including PNG/SVG links and packet availability. Read-only.",
       inputSchema: jsonSchema({
@@ -486,7 +557,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         additionalProperties: false,
       }),
       execute: async (input) => {
-        const { artifactId } = input as { artifactId: string }
+        const artifactId = requireText(input, "artifactId")
         const artifact = await runtime.getArtifact?.(artifactId)
         if (!artifact) throw new Error(`Artifact ${artifactId} was not found.`)
         const data = await runtime.apiClient.readArtifactData(artifact)

@@ -105,6 +105,7 @@ describe("inventory import batch", () => {
       [
         { itemId: "item-0", decision: "skip", reason: "  重复型号  " },
         { itemId: "item-1", decision: "problem", reason: null },
+        { itemId: "item-2", decision: "add", reason: null },
       ],
       save
     )
@@ -113,6 +114,41 @@ describe("inventory import batch", () => {
     expect(outcome.saved).toEqual([{ id: "material-C", fullName: "C" }])
     expect(outcome.skipped).toEqual([{ label: "A", reason: "重复型号" }])
     expect(outcome.problems).toEqual([{ label: "B", reason: null }])
+  })
+
+  // A verdict set that does not describe exactly the rows on screen belongs to
+  // a different approval; writing it would save a row the user skipped.
+  it("refuses a verdict set that does not cover exactly the batch rows", async () => {
+    const items = readInventoryImportItems({ items: [material("A"), material("B")] })
+    const save = vi.fn(async (item: { fullName: string }) => ({
+      id: `material-${item.fullName}`,
+      fullName: item.fullName,
+    }))
+    await expect(
+      runInventoryImport(items, [{ itemId: "item-0", decision: "skip", reason: null }], save)
+    ).rejects.toThrow(/缺少部分行/)
+    await expect(
+      runInventoryImport(
+        items,
+        [
+          { itemId: "item-0", decision: "skip", reason: null },
+          { itemId: "item-1", decision: "add", reason: null },
+          { itemId: "item-9", decision: "add", reason: null },
+        ],
+        save
+      )
+    ).rejects.toThrow(/没有的行/)
+    await expect(
+      runInventoryImport(
+        items,
+        [
+          { itemId: "item-0", decision: "skip", reason: null },
+          { itemId: "item-0", decision: "add", reason: null },
+        ],
+        save
+      )
+    ).rejects.toThrow(/重复标记/)
+    expect(save).not.toHaveBeenCalled()
   })
 
   it("reports the tallied batch and every user reason to the model", () => {

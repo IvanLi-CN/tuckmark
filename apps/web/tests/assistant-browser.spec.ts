@@ -71,7 +71,7 @@ test.describe("browser assistant BYOK and CORS", () => {
       await page.goto("/system")
       await saveProvider(page, provider.baseUrl, "e2e-cors-secret")
       await page.getByRole("button", { name: "测试连接" }).click()
-      await expect(page.getByText("浏览器无法直连 provider。")).toBeVisible({ timeout: 10_000 })
+      await expect(page.getByText("浏览器无法连接 provider。")).toBeVisible({ timeout: 10_000 })
       await expect(page.getByText(/CORS/u).first()).toBeVisible()
     } finally {
       await provider.close()
@@ -107,6 +107,23 @@ test.describe("browser assistant approvals", () => {
     }
   })
 
+  test("keeps a confirmed approval after a reload", async ({ page }) => {
+    const provider = await startToolProvider("templates_save")
+    try {
+      await page.goto("/system")
+      await saveProvider(page, provider.baseUrl, "e2e-approval-reload-secret")
+      await sendToAssistant(page, "创建一个 E2E 标签")
+      await page.getByRole("button", { name: "批准并保存" }).click()
+      await expect(page.getByText("saved")).toBeVisible({ timeout: 15_000 })
+      await page.reload()
+      await page.getByRole("button", { name: "打开助手" }).click()
+      await expect(page.getByText("已确认").first()).toBeVisible({ timeout: 15_000 })
+      await expect(page.getByRole("button", { name: "批准并保存" })).toHaveCount(0)
+    } finally {
+      await provider.close()
+    }
+  })
+
   test("approves inventory.saveMaterial and writes the browser-local inventory", async ({
     page,
   }) => {
@@ -119,6 +136,47 @@ test.describe("browser assistant approvals", () => {
       await expect(page.getByText("saved")).toBeVisible({ timeout: 15_000 })
       await page.goto("/inventory")
       await expect(page.getByText("E2E Material").first()).toBeVisible({ timeout: 15_000 })
+    } finally {
+      await provider.close()
+    }
+  })
+})
+
+test.describe("browser assistant turn control", () => {
+  test("stops a running turn without sending a second request", async ({ page }) => {
+    const provider = await startProvider({ cors: true, slow: true })
+    try {
+      await page.goto("/system")
+      await saveProvider(page, provider.baseUrl, "e2e-stop-secret")
+      await sendToAssistant(page, "ping")
+      await expect(page.getByRole("button", { name: "停止" })).toBeVisible({ timeout: 15_000 })
+      const sentBeforeStop = provider.requests.length
+      await page.getByRole("button", { name: "停止" }).click()
+      await expect(page.getByRole("button", { name: "发送", exact: true })).toBeVisible({
+        timeout: 15_000,
+      })
+      // A stop is not a retry: the provider saw exactly the turn that ran.
+      expect(provider.requests).toHaveLength(sentBeforeStop)
+    } finally {
+      await provider.close()
+    }
+  })
+
+  test("accepts a picked document and sends it with the turn", async ({ page }) => {
+    const provider = await startProvider({ cors: true })
+    try {
+      await page.goto("/system")
+      await saveProvider(page, provider.baseUrl, "e2e-attachment-secret")
+      await page.getByRole("button", { name: "打开助手" }).click()
+      await page.locator('#assistant-panel input[type="file"]').setInputFiles({
+        name: "notes.md",
+        mimeType: "text/markdown",
+        buffer: Buffer.from("# 备注"),
+      })
+      await expect(page.getByText("notes.md").first()).toBeVisible({ timeout: 15_000 })
+      await page.getByLabel("助手消息").fill("读一下附件")
+      await page.getByRole("button", { name: "发送", exact: true }).click()
+      await expect(page.getByText("pong")).toBeVisible({ timeout: 15_000 })
     } finally {
       await provider.close()
     }
@@ -192,6 +250,10 @@ test.describe("browser assistant multi-tab recovery", () => {
       } finally {
         await second.close()
       }
+      // Closing the other tab must leave this tab's turn alone: the turn is
+      // still running on the provider, and stopping is still offered.
+      await expect(page.getByRole("button", { name: "停止" })).toBeVisible()
+      expect(provider.requests.length).toBeGreaterThan(0)
     } finally {
       await page.close()
       await provider.close()

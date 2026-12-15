@@ -5,7 +5,11 @@ import type { AssistantApprovalItemVerdict } from "@tuckmark/assistant"
  *
  * The AI SDK resumes the stream with the original tool input, so the per-row
  * decisions cannot ride inside it. They are keyed by tool call id here, set by
- * `confirmApproval` and consumed once by the batch tool.
+ * `confirmApproval` and read by the batch tool.
+ *
+ * The map is memory-only: a reload or a new page loses it. Losing verdicts must
+ * never turn into "write every row", so the reader stays a plain read and the
+ * batch tool drops the entry only after the write completed.
  */
 const pendingVerdicts = new Map<string, readonly AssistantApprovalItemVerdict[]>()
 
@@ -16,14 +20,14 @@ export function setApprovalVerdicts(
   pendingVerdicts.set(toolCallId, verdicts)
 }
 
-/** Read and clear the verdicts of one tool call; a second call sees none. */
-export function takeApprovalVerdicts(
+/** The verdicts of one tool call, or null when this page never saw them. */
+export function peekApprovalVerdicts(
   toolCallId: string
 ): readonly AssistantApprovalItemVerdict[] | null {
-  const verdicts = pendingVerdicts.get(toolCallId)
-  if (verdicts === undefined) {
-    return null
-  }
+  return pendingVerdicts.get(toolCallId) ?? null
+}
+
+/** Drop the verdicts of a tool call once its write has been applied. */
+export function clearApprovalVerdicts(toolCallId: string): void {
   pendingVerdicts.delete(toolCallId)
-  return verdicts
 }

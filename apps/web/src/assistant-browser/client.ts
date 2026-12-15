@@ -457,6 +457,8 @@ export class BrowserAssistantClient implements AssistantClient {
   private readonly approvalPreviews = new Map<string, AssistantApproval["preview"]>()
   /** Last raw provider failure per conversation; cleared when a turn settles. */
   private readonly providerErrors = new Map<string, unknown>()
+  /** Jobs this page already settled, so `stop()` cannot rewrite their status. */
+  private readonly settledJobs = new Set<string>()
 
   constructor(options: BrowserAssistantClientOptions) {
     this.store = options.store ?? createBrowserAssistantStore()
@@ -553,6 +555,25 @@ export class BrowserAssistantClient implements AssistantClient {
     }
   }
 
+  /**
+   * Move the conversation's open job to one terminal status, once.
+   *
+   * Completion and an abort can race: the stream may finish while the stop
+   * request is in flight. Whichever arrives first claims the job, so the
+   * persisted status reflects what happened instead of who wrote last.
+   */
+  private async settleJob(
+    conversationId: string,
+    status: BrowserJob["status"],
+    errorCode: string | null
+  ): Promise<void> {
+    const jobs = await this.store.listJobs(conversationId)
+    const running = jobs.find((job) => job.status === "running" || job.status === "queued")
+    if (!running || this.settledJobs.has(running.id)) return
+    this.settledJobs.add(running.id)
+    await this.store.saveJob({ ...running, status, settledAt: Date.now(), errorCode })
+  }
+
   private async persistFinished(
     conversationId: string,
     messages: UIMessage[],
@@ -563,30 +584,20 @@ export class BrowserAssistantClient implements AssistantClient {
       this.providerErrors.delete(conversationId)
     }
     await this.store.saveMessages(conversationId, messages)
-    const jobs = await this.store.listJobs(conversationId)
-    const running = jobs.find((job) => job.status === "running" || job.status === "queued")
-    if (running) {
-      await this.store.saveJob({
-        ...running,
-        status: isAbort ? "aborted" : isError ? "failed" : "completed",
-        settledAt: Date.now(),
-        errorCode: isError ? "tool-error" : isAbort ? "interrupted" : null,
-      })
-    }
+    await this.settleJob(
+      conversationId,
+      isAbort ? "aborted" : isError ? "failed" : "completed",
+      isError ? "tool-error" : isAbort ? "interrupted" : null
+    )
     this.notify(conversationId)
   }
 
   private async persistError(conversationId: string, error: Error): Promise<void> {
-    const jobs = await this.store.listJobs(conversationId)
-    const running = jobs.find((job) => job.status === "running" || job.status === "queued")
-    if (running) {
-      await this.store.saveJob({
-        ...running,
-        status: "failed",
-        settledAt: Date.now(),
-        errorCode: error.name === "AssistantProviderError" ? error.message : "tool-error",
-      })
-    }
+    await this.settleJob(
+      conversationId,
+      "failed",
+      error.name === "AssistantProviderError" ? error.message : "tool-error"
+    )
     this.notify(conversationId)
   }
 
@@ -938,6 +949,9 @@ export class BrowserAssistantClient implements AssistantClient {
       settledAt: null,
       errorCode: null,
     }
+    // A new turn starts from a clean slate: the previous provider failure
+    // must not be projected onto the message that is now being generated.
+    this.providerErrors.delete(conversationId)
     try {
       await this.store.saveJob(job)
     } catch (error) {
@@ -980,16 +994,9 @@ export class BrowserAssistantClient implements AssistantClient {
   async stop(conversationId: string): Promise<AssistantAbortResult> {
     const runtime = await this.ensureRuntime(conversationId)
     await runtime.chat.stop()
-    const jobs = await this.store.listJobs(conversationId)
-    const running = jobs.find((job) => job.status === "running" || job.status === "queued")
-    if (running) {
-      await this.store.saveJob({
-        ...running,
-        status: "aborted",
-        settledAt: Date.now(),
-        errorCode: "interrupted",
-      })
-    }
+    // The stream may have finished while the abort was in flight; unclaimed
+    // jobs are settled here, already-settled ones keep their outcome.
+    await this.settleJob(conversationId, "aborted", "interrupted")
     return { conversationId, aborted: true }
   }
 

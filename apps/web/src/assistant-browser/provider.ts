@@ -84,8 +84,11 @@ function classifyProviderError(error: unknown): ProviderTestResult {
     return {
       ok: false,
       code: "provider-cors",
-      message: "浏览器无法直连 provider。",
-      hint: "provider 必须允许浏览器 CORS；否则请更换支持直连的 provider。",
+      // A browser fetch reports both a blocked CORS preflight and an
+      // unreachable host as the same opaque failure, so the message names
+      // both instead of asserting CORS.
+      message: "浏览器无法连接 provider。",
+      hint: "浏览器不区分 CORS 拦截与网络不可达：先确认 baseUrl 可访问，并确认 provider 允许浏览器直连（CORS）。",
     }
   }
   if (lower.includes("timeout") || lower.includes("aborted")) {
