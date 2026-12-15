@@ -19,7 +19,7 @@ import {
   readInventoryImportSource,
   runInventoryImport,
 } from "./approval-batch.js"
-import { clearApprovalVerdicts, peekApprovalVerdicts } from "./approval-decisions.js"
+import { takeApprovalVerdicts } from "./approval-decisions.js"
 import { createDraftFromUserTemplatePackage } from "./template-draft.js"
 
 export type AssistantToolRuntime = {
@@ -32,6 +32,13 @@ export type AssistantToolRuntime = {
     printerName?: string
   }): Promise<unknown>
   getRuntimeStatus(): Promise<Record<string, unknown>>
+  /**
+   * Resolve an artifact from the local store of a surface that keeps one.
+   *
+   * Only `browser-static` has a local artifact store and passes this; the
+   * DEVD surface leaves it out because the print endpoint owns the lookup and
+   * rejects an id the server never produced.
+   */
   getArtifact?: (artifactId: string) => Promise<PreviewArtifact | null>
 }
 
@@ -78,6 +85,15 @@ function optionalNumber(input: unknown, key: string): number | undefined {
   if (value === undefined || value === null) return undefined
   if (typeof value !== "number" || !Number.isFinite(value)) {
     throw new Error(`工具入参 ${key} 必须是有限数字。`)
+  }
+  return value
+}
+
+function optionalBoolean(input: unknown, key: string): boolean | undefined {
+  const value = asRecord(input)?.[key]
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== "boolean") {
+    throw new Error(`工具入参 ${key} 必须是布尔值。`)
   }
   return value
 }
@@ -177,7 +193,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         additionalProperties: false,
       }),
       execute: async (input) => {
-        const { templateId } = input as { templateId: string }
+        const templateId = requireText(input, "templateId")
         const user = await readUserTemplate(templateId)
         if (user) {
           return json({
@@ -222,8 +238,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         additionalProperties: false,
       }),
       execute: async (input) => {
-        const args = input as { package: unknown }
-        const candidate = parseUserTemplatePackage(args.package)
+        const candidate = parseUserTemplatePackage(asRecord(input)?.package)
         const result = await runtime.previewCandidate(candidate)
         return json({
           artifact: artifactSummary(result.artifact),
@@ -251,8 +266,8 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         additionalProperties: false,
       }),
       execute: async (input) => {
-        const args = input as { package: unknown; templateId?: string }
-        const candidate = parseUserTemplatePackage(args.package)
+        const candidate = parseUserTemplatePackage(asRecord(input)?.package)
+        const templateId = optionalText(input, "templateId")?.trim() || undefined
         const document = createDraftFromUserTemplatePackage(
           candidate
         ) as unknown as CanvasDraftDocument
@@ -260,7 +275,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
           name: candidate.name,
           description: candidate.description,
           document,
-          ...(args.templateId === undefined ? {} : { templateId: args.templateId }),
+          ...(templateId === undefined ? {} : { templateId }),
         })
         return json({
           template: result.template,
@@ -283,9 +298,9 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         additionalProperties: false,
       }),
       execute: async (input) => {
-        const args = input as { query?: string; includeArchived?: boolean }
-        const materials = await listInventoryMaterials(args.query ?? "", {
-          includeArchived: args.includeArchived ?? false,
+        const query = optionalText(input, "query") ?? ""
+        const materials = await listInventoryMaterials(query, {
+          includeArchived: optionalBoolean(input, "includeArchived") ?? false,
         })
         return json({
           materials: materials.map((material) => ({
@@ -381,7 +396,9 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       }),
       execute: async (input, options) => {
         const items = readInventoryImportItems(input)
-        const verdicts = peekApprovalVerdicts(options.toolCallId)
+        // Claiming removes the verdicts: a second execution of this call cannot
+        // replay the approved batch, and a half-applied batch is never re-run.
+        const verdicts = takeApprovalVerdicts(options.toolCallId)
         if (verdicts === null) {
           // Without the per-row verdicts every row would be written as "add",
           // silently dropping the user's skip and problem marks.
@@ -389,12 +406,11 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
             "批量审批的逐项结果已失效，未写入任何物料。请重新生成候选后让用户再次确认。"
           )
         }
+        // A batch can stop halfway and the error names how far it got; the
+        // verdicts are already gone, so retrying needs a fresh approval.
         const outcome = await runInventoryImport(items, verdicts, (item) =>
           saveInventoryMaterial(toInventorySaveArgs(item))
         )
-        // The verdicts are dropped only after the write applied: a failed run
-        // keeps them, and a replay cannot fall back to "add every row".
-        clearApprovalVerdicts(options.toolCallId)
         return json({
           source: readInventoryImportSource(input),
           saved: outcome.saved.map((material) => ({
@@ -494,9 +510,13 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         additionalProperties: false,
       }),
       execute: async (input) => {
-        const args = input as { printerId: string; printerName?: string }
+        const args = { printerId: requireText(input, "printerId") }
+        const printerName = optionalText(input, "printerName")
         try {
-          const result = await runtime.apiClient.probePrinter(args)
+          const result = await runtime.apiClient.probePrinter({
+            ...args,
+            ...(printerName === undefined ? {} : { printerName }),
+          })
           return json(result)
         } catch (error) {
           return json({ ok: false, message: errorMessage(error) })

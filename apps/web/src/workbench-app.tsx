@@ -2039,10 +2039,16 @@ function WorkbenchLayout({
                 surface === "browser-static" ? await getInventoryDataDirectoryReady() : null,
             }
           },
-          getArtifact: async (artifactId) => {
-            if (surface !== "browser-static") return null
-            return (await readBrowserArtifact(artifactId)).artifact
-          },
+          // Only the browser-static surface keeps artifacts locally; there the
+          // resolver is the existence check. DEVD resolves the artifact in the
+          // print endpoint, so it must not hand the tool a resolver that always
+          // reports "missing".
+          ...(surface === "browser-static"
+            ? {
+                getArtifact: async (artifactId: string) =>
+                  (await readBrowserArtifact(artifactId)).artifact,
+              }
+            : {}),
         }),
       })
     } catch {

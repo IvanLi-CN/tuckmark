@@ -64,10 +64,10 @@ cd apps/web && bunx vitest run src/assistant-browser/client.test.ts
 # 4 tests passed; tab-scoped interruption + storage-quota mapping
 
 cd apps/web && bunx vitest run src/assistant-browser/client.stream.test.ts
-# 2 tests passed; SSE text stream + templates.save tool call paused at approval
+# 2 tests passed; SSE text stream + templates_save tool call paused at approval
 
 cd apps/web && bunx vitest run src/assistant-browser/tools.test.ts
-# 1 test passed; print.execute delegates to the active runtime print path
+# 1 test passed; print_execute delegates to the active runtime print path
 
 cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test -c playwright.config.assistant-browser.ts
 # 9 passed, 1 skipped; BYOK/CORS/model options, preview, writes, recovery, read tool, a11y

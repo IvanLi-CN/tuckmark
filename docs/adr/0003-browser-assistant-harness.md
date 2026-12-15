@@ -41,10 +41,11 @@ writes, and revision checks around it without writing its own loop.
   `applyInventoryMaterialAdjustment`, and the active print path. AI SDK
   `toolApproval` gates write tools; the app owns the approval UI, single-use and
   expiry rules, audit, and no-auto-replay behavior.
-- Remove the server assistant runtime: `packages/assistant`,
-  `packages/server/src/assistant`, `/api/assistant/*`, server `ai.json`, and the
-  related tests and config. The CLI, MCP, and HTTP agent surfaces remain
-  unchanged.
+- Remove the server assistant runtime: `packages/server/src/assistant`,
+  `/api/assistant/*`, server `ai.json`, and the related tests and config.
+  `packages/assistant` keeps only the shared display and persistence contracts
+  the Web app imports; its provider, harness, storage, and tools modules go.
+  The CLI, MCP, and HTTP agent surfaces remain unchanged.
 - v1 tools: read tools for templates, artifacts, inventory, printers, and
   runtime state; write tools `templates_save`, `inventory_save_material`,
   `inventory_apply_adjustment`, and `print_execute`. No shell, filesystem,

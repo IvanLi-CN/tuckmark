@@ -151,6 +151,26 @@ describe("assistant attachments", () => {
     )
   })
 
+  it("refuses a workbook whose zip directory cannot be read", async () => {
+    const file = new File([new Uint8Array(64)], "broken.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    })
+    await expect(readAttachment(file)).rejects.toThrow(/zip 目录/)
+  })
+
+  it("refuses a zip64 workbook instead of skipping the size check", async () => {
+    // 0xffff is the zip64 saturation marker, not an entry count: the real
+    // totals live in a record this bounded scan does not walk.
+    const end = new Uint8Array(22)
+    const view = new DataView(end.buffer)
+    view.setUint32(0, 0x06054b50, true)
+    view.setUint16(10, 0xffff, true)
+    const file = new File([end], "archive.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    })
+    await expect(readAttachment(file)).rejects.toThrow(/zip 目录/)
+  })
+
   it("leaves plain prose untouched", () => {
     expect(composeMessageText("  嗨  ", [])).toBe("嗨")
     expect(splitMessageText("嗨")).toEqual([{ kind: "text", text: "嗨" }])

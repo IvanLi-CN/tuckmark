@@ -420,4 +420,97 @@ describe("browser assistant streaming", () => {
     const userMessage = snapshot.messages.find((message) => message.role === "user")
     expect(userMessage?.parts.some((part) => part.type === "file")).toBe(true)
   })
+
+  it("refuses an approval whose window closed", async () => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-expiry-test-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
+    const now = Date.now()
+    await store.saveApproval({
+      id: "approval-expired",
+      conversationId: conversation.id,
+      toolCallId: "call-expired",
+      toolName: "templates_save",
+      inputDigest: "{}",
+      title: "保存模板候选",
+      summary: "过期候选",
+      surface: "browser-static",
+      target: "browser",
+      status: "pending",
+      createdAt: now - 60_000,
+      expiresAt: now - 1,
+      result: null,
+      batch: null,
+    })
+
+    await expect(
+      client.confirmApproval(conversation.id, "approval-expired", "confirm")
+    ).rejects.toMatchObject({ code: "approval-expired" })
+    expect((await store.getApproval("approval-expired"))?.status).toBe("expired")
+    // A later snapshot must keep the expiry instead of reopening the approval.
+    expect((await client.getSnapshot(conversation.id)).approvals[0]?.status).toBe("expired")
+  })
+
+  it("marks the turn failed when the reply cannot be stored", async () => {
+    provider = await startFakeProvider()
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-storage-test-${crypto.randomUUID()}`,
+    })
+    const failingStore = Object.create(store) as typeof store
+    failingStore.saveMessages = async () => {
+      throw new DOMException("quota", "QuotaExceededError")
+    }
+    client = new BrowserAssistantClient({
+      store: failingStore,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    await client.saveConfig({
+      baseUrl: provider.baseUrl,
+      model: "demo",
+      apiKey: "test-key",
+      maxTurnTokens: null,
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
+    await client.submitMessage(conversation.id, { requestId: "request-storage", content: "ping" })
+
+    const deadline = Date.now() + 5_000
+    let settled = await store.listJobs(conversation.id)
+    while (settled.every((job) => job.status === "running") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      settled = await store.listJobs(conversation.id)
+    }
+    // The answer is gone: reporting the job as completed would claim it was kept.
+    expect(settled.map((job) => [job.status, job.errorCode])).toEqual([["failed", "storage-quota"]])
+  })
 })

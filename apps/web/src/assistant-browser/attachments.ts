@@ -148,8 +148,9 @@ async function readPlainText(file: File, limit: number) {
  * Sum the unpacked sizes of the workbook parts the parser will inflate.
  *
  * Reads the zip central directory only, so it costs one pass over the file
- * and no decompression. A zip64 size marker is reported as infinite: the
- * parser would have to buffer it, which is exactly what this check refuses.
+ * and no decompression. A directory that cannot be read, and a zip64 archive
+ * whose real sizes live outside the 32-bit fields, return -1: the parser would
+ * have to buffer the whole file, which is exactly what this check refuses.
  */
 function spreadsheetUncompressedBytes(bytes: Uint8Array): number {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -161,8 +162,11 @@ function spreadsheetUncompressedBytes(bytes: Uint8Array): number {
       break
     }
   }
-  if (endOfDirectory < 0) return 0
+  if (endOfDirectory < 0) return -1
   const count = view.getUint16(endOfDirectory + 10, true)
+  // 0xffff is the zip64 saturation marker, not a count: the real total lives
+  // in the zip64 end-of-directory record this scan deliberately does not walk.
+  if (count === 0xffff) return -1
   let offset = view.getUint32(endOfDirectory + 16, true)
   const decoder = new TextDecoder()
   let total = 0
@@ -174,7 +178,7 @@ function spreadsheetUncompressedBytes(bytes: Uint8Array): number {
     const commentLength = view.getUint16(offset + 32, true)
     const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength))
     if (name.startsWith("xl/worksheets/") || name === "xl/sharedStrings.xml") {
-      if (uncompressed === 0xffffffff) return Number.POSITIVE_INFINITY
+      if (uncompressed === 0xffffffff) return -1
       total += uncompressed
     }
     offset += 46 + nameLength + extraLength + commentLength
@@ -185,6 +189,11 @@ function spreadsheetUncompressedBytes(bytes: Uint8Array): number {
 async function readSpreadsheet(file: File, limit: number) {
   const bytes = new Uint8Array(await file.arrayBuffer())
   const expanded = spreadsheetUncompressedBytes(bytes)
+  if (expanded < 0) {
+    throw new AssistantAttachmentError(
+      "无法读取表格的 zip 目录（文件可能已损坏或使用了 ZIP64）；请另存为 .csv 后重试。"
+    )
+  }
   if (expanded > SPREADSHEET_MAX_UNCOMPRESSED_BYTES) {
     throw new AssistantAttachmentError(
       `表格展开后约 ${formatAttachmentSize(expanded)}，超过 ${formatAttachmentSize(SPREADSHEET_MAX_UNCOMPRESSED_BYTES)} 解析上限；请拆分工作表或另存为 .csv。`
@@ -232,17 +241,23 @@ async function readPdf(file: File, limit: number) {
       `无法解析 PDF：${error instanceof Error ? error.message : "文件已损坏"}`
     )
   }
-  let pages: { totalPages: number; text: string }
+  const totalPages = pdf.numPages
+  const chunks: string[] = []
+  let extracted = 0
   try {
-    // Only the first pages are inflated: a scanned or generated PDF can
-    // carry thousands of them, and the tab would hold every page at once.
-    const wanted = Array.from(
-      { length: Math.min(pdf.numPages, PDF_MAX_PAGES) },
-      (_, index) => index + 1
-    )
-    pages = (await extractText(pdf, { pages: wanted, mergePages: true })) as {
-      totalPages: number
-      text: string
+    // One page per call: a generated PDF can carry a very compressible text
+    // stream, and inflating every selected page at once would materialize the
+    // whole document before the character cap could stop it.
+    for (let page = 1; page <= Math.min(totalPages, PDF_MAX_PAGES); page += 1) {
+      const result = (await extractText(pdf, {
+        pages: [page],
+        mergePages: true,
+      })) as { totalPages: number; text: string }
+      const text = result.text.trim()
+      if (text.length === 0) continue
+      chunks.push(text)
+      extracted += text.length
+      if (extracted >= limit) break
     }
   } catch (error) {
     throw new AssistantAttachmentError(
@@ -253,16 +268,16 @@ async function readPdf(file: File, limit: number) {
     // document is still required after a bounded read.
     void (pdf as unknown as { destroy?: () => Promise<void> }).destroy?.()
   }
-  const body = pages.text.trim()
+  const body = chunks.join("\n").trim()
   if (body.length === 0) {
     throw new AssistantAttachmentError(
       "该 PDF 没有可提取的文本层（可能是扫描件），当前不支持 OCR。"
     )
   }
   const header =
-    pages.totalPages > PDF_MAX_PAGES
-      ? `（共 ${pages.totalPages} 页，仅解析前 ${PDF_MAX_PAGES} 页）`
-      : `（共 ${pages.totalPages} 页）`
+    totalPages > PDF_MAX_PAGES
+      ? `（共 ${totalPages} 页，仅解析前 ${PDF_MAX_PAGES} 页）`
+      : `（共 ${totalPages} 页）`
   return capText(`${header}\n${body}`, limit)
 }
 

@@ -252,6 +252,14 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
   const [clearNotice, setClearNotice] = React.useState<{ ok: boolean; message: string } | null>(
     null
   )
+  /**
+   * Answers belong to the configuration they were requested for. Clearing or
+   * editing the provider while a request is in flight must drop its result
+   * instead of showing a verdict for a provider the user already left.
+   */
+  const configEpochRef = React.useRef(0)
+  const baseUrlRef = React.useRef("")
+  baseUrlRef.current = form.baseUrl
 
   const loadStatus = React.useCallback(async () => {
     if (!assistantClient) {
@@ -433,36 +441,45 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
     setSaveNotice(null)
     setTesting(true)
     setTestResult(null)
+    const epoch = configEpochRef.current
     try {
-      setTestResult(
-        await assistantClient.testConfig({
-          baseUrl: form.baseUrl.trim(),
-          model: form.model.trim(),
-          ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
-        })
-      )
-    } catch (error) {
-      setTestResult({
-        ok: false,
-        code: "provider-unreachable",
-        message: isAssistantClientError(error)
-          ? error.message
-          : error instanceof Error
-            ? error.message
-            : "连接测试失败。",
-        hint: "检查 baseUrl、网络与 API Key 后重试。",
+      const result = await assistantClient.testConfig({
+        baseUrl: form.baseUrl.trim(),
+        model: form.model.trim(),
+        ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
       })
+      if (epoch === configEpochRef.current) setTestResult(result)
+    } catch (error) {
+      if (epoch === configEpochRef.current) {
+        setTestResult({
+          ok: false,
+          code: "provider-unreachable",
+          message: isAssistantClientError(error)
+            ? error.message
+            : error instanceof Error
+              ? error.message
+              : "连接测试失败。",
+          hint: "检查 baseUrl、网络与 API Key 后重试。",
+        })
+      }
     } finally {
-      setTesting(false)
+      if (epoch === configEpochRef.current) setTesting(false)
     }
   }, [assistantClient, form])
 
   const clearConfig = React.useCallback(async () => {
     if (!assistantClient?.clearConfig) return
+    // Clearing invalidates every answer requested for the old configuration.
+    configEpochRef.current += 1
     setClearing(true)
     setFormError(null)
     setSaveNotice(null)
     setTestResult(null)
+    setModelOptions([])
+    setModelsError(null)
+    // The epoch bump makes an in-flight test drop its answer, so the pending
+    // flag would otherwise stay set forever.
+    setTesting(false)
     try {
       await assistantClient.clearConfig()
       setConfig(null)
@@ -491,6 +508,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
     }
     setModelsLoading(true)
     setModelsError(null)
+    const epoch = configEpochRef.current
     try {
       const requestedBaseUrl = form.baseUrl.trim()
       const models = await assistantClient.listModels({
@@ -498,6 +516,9 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
         model: form.model.trim(),
         ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
       })
+      if (epoch !== configEpochRef.current || baseUrlRef.current.trim() !== requestedBaseUrl) {
+        return
+      }
       setModelOptions(models)
       // The answer belongs to the provider that was asked: if the user typed
       // a model meanwhile, keep it, and never treat these options as current
@@ -761,7 +782,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
               <Button
                 type="button"
                 variant="outline"
-                disabled={testing}
+                disabled={testing || clearing}
                 onClick={() => void testConnection()}
               >
                 <ScanSearch className="size-4" />
@@ -771,7 +792,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
                 <Button
                   type="button"
                   variant="ghost"
-                  disabled={clearing || saving}
+                  disabled={clearing || saving || testing}
                   onClick={() => void clearConfig()}
                 >
                   <Trash2 className="size-4" />

@@ -74,7 +74,9 @@ const WRITE_TOOL_TITLES: Record<string, string> = {
 type Runtime = {
   conversation: BrowserConversation
   chat: Chat<UIMessage>
-  jobId: string | null
+  /** The job this page submitted for the conversation; the object is shared
+   * with the chat callbacks, which run after the runtime is built. */
+  job: { id: string | null }
   sequence: number
   unsubscribe: (() => void)[]
 }
@@ -213,12 +215,21 @@ function mapProviderCode(code: string): AssistantErrorCode {
   }
 }
 
-function throwStorageError(error: unknown): never {
-  if (
+function isQuotaError(error: unknown): boolean {
+  return (
     typeof DOMException !== "undefined" &&
     error instanceof DOMException &&
     (error.name === "QuotaExceededError" || error.code === 22)
-  ) {
+  )
+}
+
+/** Assistant error code of a store failure that must reach the user. */
+function storageErrorCode(error: unknown): string {
+  return isQuotaError(error) ? "storage-quota" : "storage-error"
+}
+
+function throwStorageError(error: unknown): never {
+  if (isQuotaError(error)) {
     throw new AssistantClientError(
       "storage-quota",
       "浏览器存储空间不足，请清理站点数据后重试。",
@@ -471,10 +482,11 @@ export class BrowserAssistantClient implements AssistantClient {
       surface: this.surface,
       tools: this.tools,
       getConfig: () => this.store.getProviderConfig(),
-      onProviderError: (error) => {
-        if (this.currentConversationId) {
-          this.providerErrors.set(this.currentConversationId, error)
-        }
+      // The chat id is the conversation the request belongs to: reading the
+      // conversation the UI happens to show would attribute a failure to a
+      // different thread, or to none before the first snapshot.
+      onProviderError: (error, chatId) => {
+        this.providerErrors.set(chatId, error)
       },
       onUsage: (usage) => {
         void this.store.addUsage({
@@ -489,12 +501,12 @@ export class BrowserAssistantClient implements AssistantClient {
           tools: {},
         })
       },
-      onToolResults: (step) => {
+      onToolResults: (step, chatId) => {
         for (const result of step.toolResults) {
           const tool = String(result.toolName)
           void this.store.addAudit({
             id: createId(),
-            conversationId: this.currentConversationId ?? "",
+            conversationId: chatId,
             toolName: tool,
             inputDigest: digest(result),
             status: "ok",
@@ -520,16 +532,17 @@ export class BrowserAssistantClient implements AssistantClient {
         throw new AssistantClientError("conversation-not-found", "会话不存在。", false, 404)
       }
       const history = (await this.store.loadMessages(conversationId)) as UIMessage[]
+      const job = { id: null as string | null }
       const chat = new Chat<UIMessage>({
         id: conversationId,
         messages: history,
         transport: this.transport,
         sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
         onFinish: ({ messages, isAbort, isError }) => {
-          void this.persistFinished(conversationId, messages, isAbort, isError)
+          void this.persistFinished(conversationId, job.id, messages, isAbort, isError)
         },
         onError: (error) => {
-          void this.persistError(conversationId, error)
+          void this.persistError(conversationId, job.id, error)
         },
       })
       const unsubscribers = [
@@ -540,7 +553,7 @@ export class BrowserAssistantClient implements AssistantClient {
       return {
         conversation,
         chat,
-        jobId: null,
+        job,
         sequence: 0,
         unsubscribe: unsubscribers,
       }
@@ -564,18 +577,24 @@ export class BrowserAssistantClient implements AssistantClient {
    */
   private async settleJob(
     conversationId: string,
+    jobId: string | null,
     status: BrowserJob["status"],
     errorCode: string | null
   ): Promise<void> {
     const jobs = await this.store.listJobs(conversationId)
-    const running = jobs.find((job) => job.status === "running" || job.status === "queued")
-    if (!running || this.settledJobs.has(running.id)) return
-    this.settledJobs.add(running.id)
-    await this.store.saveJob({ ...running, status, settledAt: Date.now(), errorCode })
+    // Only this page's job settles here: another tab can be running its own
+    // turn for the same conversation, and "the first open job" would settle
+    // that one instead of the one that just finished.
+    const open = jobs.filter((job) => job.status === "running" || job.status === "queued")
+    const claimed = jobId === null ? open[0] : open.find((job) => job.id === jobId)
+    if (!claimed || this.settledJobs.has(claimed.id)) return
+    this.settledJobs.add(claimed.id)
+    await this.store.saveJob({ ...claimed, status, settledAt: Date.now(), errorCode })
   }
 
   private async persistFinished(
     conversationId: string,
+    jobId: string | null,
     messages: UIMessage[],
     isAbort: boolean,
     isError: boolean
@@ -583,20 +602,38 @@ export class BrowserAssistantClient implements AssistantClient {
     if (!isError) {
       this.providerErrors.delete(conversationId)
     }
-    // The user can delete the conversation while its turn is still streaming;
-    // the messages of a deleted conversation are dropped rather than orphaned.
-    await this.store.saveMessages(conversationId, messages).catch(() => {})
+    try {
+      await this.store.saveMessages(conversationId, messages)
+    } catch (error) {
+      // The user can delete the conversation while its turn is still
+      // streaming: the deletion wins and there is no row left to update.
+      if ((await this.store.getConversation(conversationId)) !== null) {
+        // Anything else is a real storage failure. Reporting the turn as
+        // completed would tell the user the answer was kept when it was not.
+        await this.settleJob(conversationId, jobId, "failed", storageErrorCode(error)).catch(
+          () => {}
+        )
+        this.notify(conversationId)
+        return
+      }
+    }
     await this.settleJob(
       conversationId,
+      jobId,
       isAbort ? "aborted" : isError ? "failed" : "completed",
       isError ? "tool-error" : isAbort ? "interrupted" : null
     )
     this.notify(conversationId)
   }
 
-  private async persistError(conversationId: string, error: Error): Promise<void> {
+  private async persistError(
+    conversationId: string,
+    jobId: string | null,
+    error: Error
+  ): Promise<void> {
     await this.settleJob(
       conversationId,
+      jobId,
       "failed",
       error.name === "AssistantProviderError" ? error.message : "tool-error"
     )
@@ -642,12 +679,16 @@ export class BrowserAssistantClient implements AssistantClient {
             this.approvalPreviews.set(approvalId, null)
           }
         }
-        const status =
+        const decided =
           part.state === "approval-requested"
             ? "pending"
             : part.approval?.approved
               ? "confirmed"
               : "cancelled"
+        // A decision or an expiry is final: the stored status wins over the
+        // part state, which stays "approval-requested" after an expiry.
+        const status =
+          previous !== undefined && previous.status !== "pending" ? previous.status : decided
         await this.store.saveApproval({
           id: approvalId,
           conversationId,
@@ -661,7 +702,9 @@ export class BrowserAssistantClient implements AssistantClient {
           status,
           createdAt: previous?.createdAt ?? now,
           expiresAt: previous?.expiresAt ?? now + APPROVAL_TTL_MS,
-          result: null,
+          // A snapshot follows every decision: rewriting the stored result here
+          // would erase the receipt the user just saw.
+          result: previous?.result ?? null,
           batch: batchForTool(tool, part.input),
         })
       }
@@ -959,7 +1002,7 @@ export class BrowserAssistantClient implements AssistantClient {
     } catch (error) {
       throwStorageError(error)
     }
-    runtime.jobId = job.id
+    runtime.job.id = job.id
     const attachments = input.attachments ?? []
     const files = attachments.flatMap((attachment) =>
       attachment.kind === "image" && attachment.dataUrl
@@ -998,7 +1041,7 @@ export class BrowserAssistantClient implements AssistantClient {
     await runtime.chat.stop()
     // The stream may have finished while the abort was in flight; unclaimed
     // jobs are settled here, already-settled ones keep their outcome.
-    await this.settleJob(conversationId, "aborted", "interrupted")
+    await this.settleJob(conversationId, runtime.job.id, "aborted", "interrupted")
     return { conversationId, aborted: true }
   }
 
@@ -1015,6 +1058,18 @@ export class BrowserAssistantClient implements AssistantClient {
     }
     if (approval.status !== "pending") {
       return this.collectApprovals(conversationId, [approval])[0]
+    }
+    // The UI shows an expired approval as expired, so the API must refuse it:
+    // a write or print whose window closed must not run on a late click.
+    if (approval.expiresAt <= Date.now()) {
+      await this.store.updateApproval(approvalId, { status: "expired" })
+      this.notify(conversationId)
+      throw new AssistantClientError(
+        "approval-expired",
+        "审批已过期，请让助手重新发起。",
+        false,
+        410
+      )
     }
     const approved = decision === "confirm"
     const reason =

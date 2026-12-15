@@ -78,6 +78,11 @@ function readPreviewNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null
 }
 
+/** A preview URL counts only when it is non-empty: "" must not win over the artifact route. */
+function readPreviewUrl(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null
+}
+
 function readApprovalPreview(
   preview: AssistantJsonObject | null | undefined,
   apiBasePath: string
@@ -94,17 +99,11 @@ function readApprovalPreview(
   const fields = Array.isArray(preview.fields) ? preview.fields : null
   const view: ApprovalPreviewView = {
     pngUrl:
-      typeof preview.pngUrl === "string"
-        ? preview.pngUrl
-        : artifactId
-          ? `${basePath}/artifacts/${encodeURIComponent(artifactId)}/png`
-          : null,
+      readPreviewUrl(preview.pngUrl) ??
+      (artifactId ? `${basePath}/artifacts/${encodeURIComponent(artifactId)}/png` : null),
     svgUrl:
-      typeof preview.svgUrl === "string"
-        ? preview.svgUrl
-        : artifactId
-          ? `${basePath}/artifacts/${encodeURIComponent(artifactId)}/svg`
-          : null,
+      readPreviewUrl(preview.svgUrl) ??
+      (artifactId ? `${basePath}/artifacts/${encodeURIComponent(artifactId)}/svg` : null),
     width: readPreviewNumber(preview.width),
     height: readPreviewNumber(preview.height),
     canvasWidth: canvas === null ? null : readPreviewNumber(canvas.width),

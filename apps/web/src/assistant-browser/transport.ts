@@ -35,13 +35,17 @@ export type BrowserTransportOptions = {
   tools: ToolSet
   getConfig: () => Promise<BrowserProviderConfig | null>
   onUsage?: (usage: { input: number; output: number; totalTokens: number; model: string }) => void
-  onToolResults?: (step: StepResult<ToolSet>) => void
+  /**
+   * Tool results carry the conversation they belong to: the chat id the SDK
+   * hands to `sendMessages`, never the conversation the UI happens to show.
+   */
+  onToolResults?: (step: StepResult<ToolSet>, chatId: string) => void
   /**
    * Provider failures arrive here as the raw `APICallError`. The Chat state
    * only keeps `"An error occurred."`, so the client needs this hook to project
    * status, body and a usable message into the snapshot.
    */
-  onProviderError?: (error: unknown) => void
+  onProviderError?: (error: unknown, chatId: string) => void
 }
 
 export type BrowserChatTransport = ChatTransport<UIMessage>
@@ -86,18 +90,33 @@ function buildStopConditions(startedAt: number, maxTurnTokens: number | null) {
   if (maxTurnTokens !== null && maxTurnTokens > 0) {
     conditions.push(
       ({ steps }: { steps: Array<StepResult<ToolSet>> }) =>
-        steps.reduce((count, step) => count + (step.usage.totalTokens ?? 0), 0) >= maxTurnTokens
+        steps.reduce((count, step) => count + stepTotalTokens(step), 0) >= maxTurnTokens
     )
   }
   return conditions
 }
 
+/**
+ * Tokens one step spent.
+ *
+ * Some OpenAI-compatible providers omit `totalTokens`; the turn budget would
+ * then never trip, so both halves are summed when the total is missing.
+ */
+function stepTotalTokens(step: StepResult<ToolSet>): number {
+  return step.usage.totalTokens ?? (step.usage.inputTokens ?? 0) + (step.usage.outputTokens ?? 0)
+}
+
 export function createBrowserChatTransport(options: BrowserTransportOptions): BrowserChatTransport {
   return {
-    async sendMessages({ messages, abortSignal }): Promise<ReadableStream<UIMessageChunk>> {
+    async sendMessages({ chatId, messages, abortSignal }): Promise<ReadableStream<UIMessageChunk>> {
       const { config, provider } = await getConfiguredProvider(options.getConfig)
       const modelMessages = await convertToModelMessages(messages)
       const startedAt = Date.now()
+      const turnTokens = config.maxTurnTokens
+      const stepOutputCap =
+        turnTokens === null
+          ? MAX_OUTPUT_TOKENS_PER_STEP
+          : Math.min(turnTokens, MAX_OUTPUT_TOKENS_PER_STEP)
       // The stop conditions only run between steps: a provider that accepts
       // the request and then stalls would keep the turn running forever, so
       // the wall clock also aborts the request itself.
@@ -123,24 +142,27 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
         tools: limitToolCalls(options.tools, MAX_TOOL_CALLS),
         toolApproval: WRITE_TOOL_APPROVALS,
         stopWhen: buildStopConditions(startedAt, config.maxTurnTokens),
-        maxOutputTokens:
-          config.maxTurnTokens === null
-            ? MAX_OUTPUT_TOKENS_PER_STEP
-            : Math.min(config.maxTurnTokens, MAX_OUTPUT_TOKENS_PER_STEP),
+        maxOutputTokens: stepOutputCap,
+        // `stopWhen` only runs between steps, so a step could otherwise spend
+        // the whole remaining turn budget. Each step is capped to what is left.
+        prepareStep: ({ steps }) => {
+          if (turnTokens === null || turnTokens <= 0) return undefined
+          const spent = steps.reduce((count, step) => count + stepTotalTokens(step), 0)
+          const remaining = turnTokens - spent
+          return remaining <= 0
+            ? undefined
+            : { maxOutputTokens: Math.min(stepOutputCap, remaining) }
+        },
         abortSignal: turnAbort.signal,
-        onError: ({ error }) => options.onProviderError?.(error),
+        onError: ({ error }) => options.onProviderError?.(error, chatId),
         onStepEnd: (step) => {
-          // Some OpenAI-compatible providers omit `totalTokens`; the turn
-          // budget would then never trip, so it is derived when missing.
-          const total =
-            step.usage.totalTokens ?? (step.usage.inputTokens ?? 0) + (step.usage.outputTokens ?? 0)
           options.onUsage?.({
             input: step.usage.inputTokens ?? 0,
             output: step.usage.outputTokens ?? 0,
-            totalTokens: total,
+            totalTokens: stepTotalTokens(step),
             model: config.model,
           })
-          options.onToolResults?.(step)
+          options.onToolResults?.(step, chatId)
         },
       })
       const stream = result.toUIMessageStream() as ReadableStream<UIMessageChunk>

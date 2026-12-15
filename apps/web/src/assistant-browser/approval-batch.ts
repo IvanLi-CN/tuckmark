@@ -215,8 +215,19 @@ export async function runInventoryImport(
     } else if (verdict.decision === "problem") {
       problems.push({ label: row.label, reason })
     } else {
-      const material = await save(item)
-      saved.push({ id: material.id, fullName: material.fullName })
+      try {
+        const material = await save(item)
+        saved.push({ id: material.id, fullName: material.fullName })
+      } catch (error) {
+        // A batch is not one transaction: the rows before this one are already
+        // stored. Say exactly how far it got so the next step is a check of the
+        // material list, not a blind replay that writes those rows twice.
+        throw new Error(
+          `第 ${index + 1} 行「${row.label}」保存失败：${
+            error instanceof Error ? error.message : String(error)
+          }。此前已写入 ${saved.length} 项，本批其余行未写入；请核对物料列表后再决定是否重试。`
+        )
+      }
     }
   }
   return { saved, skipped, problems }

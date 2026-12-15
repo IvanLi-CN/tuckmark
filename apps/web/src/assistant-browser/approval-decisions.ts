@@ -8,8 +8,10 @@ import type { AssistantApprovalItemVerdict } from "@tuckmark/assistant"
  * `confirmApproval` and read by the batch tool.
  *
  * The map is memory-only: a reload or a new page loses it. Losing verdicts must
- * never turn into "write every row", so the reader stays a plain read and the
- * batch tool drops the entry only after the write completed.
+ * never turn into "write every row", so reading claims the entry: it is removed
+ * as it is handed out, and the batch tool cannot apply the same approval twice.
+ * A failed batch is not replayed either — rows before the failure are already
+ * stored, so another attempt needs a fresh approval.
  */
 const pendingVerdicts = new Map<string, readonly AssistantApprovalItemVerdict[]>()
 
@@ -20,14 +22,19 @@ export function setApprovalVerdicts(
   pendingVerdicts.set(toolCallId, verdicts)
 }
 
-/** The verdicts of one tool call, or null when this page never saw them. */
-export function peekApprovalVerdicts(
+/**
+ * Claim the verdicts of one tool call, or null when this page never saw them.
+ *
+ * The entry is deleted as it is read, so two executions of the same tool call
+ * cannot both see the batch and write the same rows.
+ */
+export function takeApprovalVerdicts(
   toolCallId: string
 ): readonly AssistantApprovalItemVerdict[] | null {
-  return pendingVerdicts.get(toolCallId) ?? null
-}
-
-/** Drop the verdicts of a tool call once its write has been applied. */
-export function clearApprovalVerdicts(toolCallId: string): void {
+  const verdicts = pendingVerdicts.get(toolCallId)
+  if (verdicts === undefined) {
+    return null
+  }
   pendingVerdicts.delete(toolCallId)
+  return verdicts
 }
