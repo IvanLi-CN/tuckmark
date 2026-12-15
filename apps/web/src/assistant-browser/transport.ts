@@ -46,6 +46,36 @@ export type BrowserTransportOptions = {
 
 export type BrowserChatTransport = ChatTransport<UIMessage>
 
+/**
+ * Count one turn's tool calls and refuse the ones past the cap.
+ *
+ * `stopWhen` only runs between steps, so a single response carrying more
+ * calls than the budget would otherwise dispatch all of them. Wrapping the
+ * executors makes the cap authoritative; the model sees the refusal as a
+ * tool error and can finish its answer.
+ */
+function limitToolCalls(tools: ToolSet, maxCalls: number): ToolSet {
+  let used = 0
+  const limited: ToolSet = {}
+  for (const [name, definition] of Object.entries(tools)) {
+    const execute = definition.execute
+    limited[name] =
+      execute === undefined
+        ? definition
+        : {
+            ...definition,
+            execute: async (...args: Parameters<typeof execute>) => {
+              used += 1
+              if (used > maxCalls) {
+                throw new Error(`本轮工具调用超过 ${maxCalls} 次上限。`)
+              }
+              return await execute(...args)
+            },
+          }
+  }
+  return limited
+}
+
 function buildStopConditions(startedAt: number, maxTurnTokens: number | null) {
   const conditions = [
     isStepCount(MAX_STEPS),
@@ -90,7 +120,7 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
         model: provider.chatModel(config.model),
         system: SYSTEM_PROMPT,
         messages: modelMessages,
-        tools: options.tools,
+        tools: limitToolCalls(options.tools, MAX_TOOL_CALLS),
         toolApproval: WRITE_TOOL_APPROVALS,
         stopWhen: buildStopConditions(startedAt, config.maxTurnTokens),
         maxOutputTokens:
@@ -100,7 +130,10 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
         abortSignal: turnAbort.signal,
         onError: ({ error }) => options.onProviderError?.(error),
         onStepEnd: (step) => {
-          const total = step.usage.totalTokens ?? 0
+          // Some OpenAI-compatible providers omit `totalTokens`; the turn
+          // budget would then never trip, so it is derived when missing.
+          const total =
+            step.usage.totalTokens ?? (step.usage.inputTokens ?? 0) + (step.usage.outputTokens ?? 0)
           options.onUsage?.({
             input: step.usage.inputTokens ?? 0,
             output: step.usage.outputTokens ?? 0,

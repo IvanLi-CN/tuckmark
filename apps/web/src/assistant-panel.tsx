@@ -469,6 +469,8 @@ function AssistantPanelBody({
    */
   const attachmentsRef = React.useRef<readonly AssistantAttachment[]>([])
   const intakeQueue = React.useRef<Promise<void>>(Promise.resolve())
+  /** Bumped whenever the active conversation moves; a stale parse is dropped. */
+  const intakeEpoch = React.useRef(0)
   const replaceAttachments = React.useCallback((next: readonly AssistantAttachment[]) => {
     attachmentsRef.current = next
     setAttachments([...next])
@@ -678,6 +680,7 @@ function AssistantPanelBody({
         return Promise.resolve()
       }
       const task = intakeQueue.current.then(async () => {
+        const epoch = intakeEpoch.current
         setAttachmentBusy(true)
         setAttachmentError(null)
         const accepted: AssistantAttachment[] = []
@@ -706,7 +709,11 @@ function AssistantPanelBody({
           }
         }
         if (accepted.length > 0) {
-          replaceAttachments([...attachmentsRef.current, ...accepted])
+          // The user may have switched conversations while the files were
+          // parsing; those attachments belong to the old one.
+          if (epoch === intakeEpoch.current) {
+            replaceAttachments([...attachmentsRef.current, ...accepted])
+          }
         }
         if (failures.length > 0) {
           setAttachmentError(failures.join("；"))
@@ -895,6 +902,7 @@ function AssistantPanelBody({
         },
       })
       setConversations((current) => [created, ...current])
+      intakeEpoch.current += 1
       setActiveId(created.id)
       storeConversationId(created.id)
       setSnapshot(null)
@@ -911,6 +919,8 @@ function AssistantPanelBody({
 
   const selectConversation = React.useCallback(
     (conversationId: string) => {
+      // A parse that started under the previous conversation must not land here.
+      intakeEpoch.current += 1
       setActiveId(conversationId)
       storeConversationId(conversationId)
       setSnapshot(null)

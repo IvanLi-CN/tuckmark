@@ -5,11 +5,14 @@ import type { AddressInfo } from "node:net"
 export type Provider = {
   baseUrl: string
   requests: Array<{ authorization: string | null; origin: string | null }>
+  /** Streams the client closed before the provider finished them. */
+  aborted: number
   close: () => Promise<void>
 }
 
 export async function startProvider(options: { cors: boolean; slow?: boolean }): Promise<Provider> {
   const requests: Provider["requests"] = []
+  let aborted = 0
   const server = createServer((request, response) => {
     requests.push({
       authorization: request.headers.authorization ?? null,
@@ -55,7 +58,14 @@ export async function startProvider(options: { cors: boolean; slow?: boolean }):
       const finish = { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
       const eol = String.fromCharCode(10)
       response.write("data: " + JSON.stringify(chunk) + eol + eol)
+      let finished = false
+      response.on("close", () => {
+        // The client aborting mid-stream closes the socket before the
+        // provider ever writes its finish chunk.
+        if (!finished) aborted += 1
+      })
       const complete = () => {
+        finished = true
         response.write("data: " + JSON.stringify(finish) + eol + eol)
         response.write("data: [DONE]" + eol + eol)
         response.end()
@@ -74,6 +84,9 @@ export async function startProvider(options: { cors: boolean; slow?: boolean }):
   return {
     baseUrl: "http://127.0.0.1:" + port + "/v1",
     requests,
+    get aborted() {
+      return aborted
+    },
     close: async () => {
       server.close()
       server.closeAllConnections?.()

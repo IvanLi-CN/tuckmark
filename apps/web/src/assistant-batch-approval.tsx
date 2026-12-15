@@ -672,7 +672,12 @@ export function AssistantBatchApproval({
             role="toolbar"
             aria-orientation="vertical"
             aria-label="完整批量审批逐项确认"
-            onKeyDown={(event) => state.handleKeyDown(event, "full")}
+            onKeyDown={(event) => {
+              // The dialog is portaled under the card, so the same event would
+              // otherwise reach the compact handler and act twice.
+              event.stopPropagation()
+              state.handleKeyDown(event, "full")
+            }}
             className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-3 px-5 py-4"
             data-assistant-batch-surface="full"
           >

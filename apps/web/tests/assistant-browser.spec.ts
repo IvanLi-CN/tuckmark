@@ -157,6 +157,8 @@ test.describe("browser assistant turn control", () => {
       })
       // A stop is not a retry: the provider saw exactly the turn that ran.
       expect(provider.requests).toHaveLength(sentBeforeStop)
+      // The stop must reach the provider, not only the UI.
+      await expect.poll(() => provider.aborted, { timeout: 15_000 }).toBe(1)
     } finally {
       await provider.close()
     }
@@ -227,7 +229,6 @@ test.describe("browser assistant reload recovery", () => {
       await expect(page.getByText("生成中…")).toBeVisible({ timeout: 15_000 })
       await page.reload()
       await page.getByRole("button", { name: "打开助手" }).click()
-      await page.goto("/system")
       await expect(page.getByText("失败").first()).toBeVisible({ timeout: 15_000 })
     } finally {
       await provider.close()

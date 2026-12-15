@@ -583,7 +583,9 @@ export class BrowserAssistantClient implements AssistantClient {
     if (!isError) {
       this.providerErrors.delete(conversationId)
     }
-    await this.store.saveMessages(conversationId, messages)
+    // The user can delete the conversation while its turn is still streaming;
+    // the messages of a deleted conversation are dropped rather than orphaned.
+    await this.store.saveMessages(conversationId, messages).catch(() => {})
     await this.settleJob(
       conversationId,
       isAbort ? "aborted" : isError ? "failed" : "completed",

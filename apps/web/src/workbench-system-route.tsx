@@ -29,8 +29,7 @@ export default function WorkbenchSystemRoute({
   // browser store, so a config change or a history wipe would leave the panel
   // showing state nobody updated.
   const assistantRuntime = useWorkbenchAssistantRuntime()
-  const systemAssistantClient =
-    controller.context.mode === "demo" ? null : (assistantRuntime?.client ?? null)
+  const systemAssistantClient = assistantRuntime?.client ?? null
 
   return (
     <section className="tm-system">

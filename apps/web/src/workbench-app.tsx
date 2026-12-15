@@ -1884,7 +1884,7 @@ function WorkbenchLayout({
   const isCanvasRoute = pathname === "/canvas" || isDraftProcessingPath(pathname)
   // Routes that own their whole scroll area instead of the document: the shell
   // stays exactly one viewport tall and the route scrolls inside its main slot.
-  const isFillRoute = isCanvasRoute || pathname === "/assistant"
+  const isFillRoute = isCanvasRoute || normalizeWorkbenchRoutePath(pathname) === "/assistant"
   const handleDrawerOpenChange = React.useCallback(
     (nextOpen: boolean) => {
       if (!nextOpen) {

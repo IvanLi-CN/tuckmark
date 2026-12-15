@@ -492,15 +492,23 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
     setModelsLoading(true)
     setModelsError(null)
     try {
+      const requestedBaseUrl = form.baseUrl.trim()
       const models = await assistantClient.listModels({
-        baseUrl: form.baseUrl.trim(),
+        baseUrl: requestedBaseUrl,
         model: form.model.trim(),
         ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
       })
       setModelOptions(models)
-      if (!form.model.trim() && models[0]) {
-        setForm((current) => ({ ...current, model: models[0] }))
-      }
+      // The answer belongs to the provider that was asked: if the user typed
+      // a model meanwhile, keep it, and never treat these options as current
+      // for a different baseUrl.
+      setForm((current) =>
+        current.baseUrl.trim() !== requestedBaseUrl || current.model.trim()
+          ? current
+          : models[0]
+            ? { ...current, model: models[0] }
+            : current
+      )
     } catch (error) {
       setModelsError(errorMessage(error, "无法读取上游模型列表。"))
     } finally {
@@ -744,7 +752,9 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
               </Alert>
             ) : null}
             <div className="flex flex-wrap gap-2">
-              <Button type="submit" disabled={saving}>
+              {/* One mutation at a time: a clear racing a save can persist the
+                  key the user just erased. */}
+              <Button type="submit" disabled={saving || clearing}>
                 <Save className="size-4" />
                 <span>{saving ? "保存中…" : "保存配置"}</span>
               </Button>
@@ -761,7 +771,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
                 <Button
                   type="button"
                   variant="ghost"
-                  disabled={clearing}
+                  disabled={clearing || saving}
                   onClick={() => void clearConfig()}
                 >
                   <Trash2 className="size-4" />

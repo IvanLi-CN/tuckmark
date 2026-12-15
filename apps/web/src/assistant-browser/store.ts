@@ -225,6 +225,13 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
       context: input.context,
     }
     const { store, transaction } = await this.store("conversations", "readwrite")
+    // A second conversation with the same id would take over the first one's
+    // messages, jobs and approvals; refuse instead of overwriting.
+    const existing = await request(store.get(input.id))
+    if (existing !== undefined) {
+      transaction.abort()
+      throw new Error(`对话 ${input.id} 已存在。`)
+    }
     store.put(conversation)
     await transactionDone(transaction)
     return conversation
@@ -288,16 +295,20 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
     const database = await this.open()
     const transaction = database.transaction(["messages", "conversations"], "readwrite")
     const record: MessageRecord = { conversationId, messages: [...messages] }
-    transaction.objectStore("messages").put(record)
     const conversation = (await request(
       transaction.objectStore("conversations").get(conversationId)
     )) as BrowserConversation | undefined
-    if (conversation) {
-      transaction.objectStore("conversations").put({
-        ...conversation,
-        updatedAt: new Date().toISOString(),
-      })
+    // A deleted conversation must not come back as an orphaned message row
+    // that no clear or prune can reach.
+    if (!conversation) {
+      transaction.abort()
+      throw new Error(`对话 ${conversationId} 不存在，消息未保存。`)
     }
+    transaction.objectStore("messages").put(record)
+    transaction.objectStore("conversations").put({
+      ...conversation,
+      updatedAt: new Date().toISOString(),
+    })
     await transactionDone(transaction)
   }
 
