@@ -3,10 +3,15 @@ import { describe, expect, it, vi } from "vitest"
 import type { ApiClient } from "../api-client.js"
 import { createAssistantTools, WRITE_TOOL_NAMES } from "./tools.js"
 
+/** Every write tool says so in its own description. */
+const APPROVAL_MARKER = "Requires user approval"
+
 describe("browser assistant tools", () => {
   it("ships every write tool in the approval list", () => {
     // The transport derives its approval rules from this list: a renamed or
-    // missing write tool would silently run without asking the user.
+    // missing write tool would silently run without asking the user. The
+    // catalog is checked against what each tool says about itself, so a new
+    // write tool that forgets this list fails here instead of in production.
     const tools = createAssistantTools({
       surface: "browser-static",
       apiClient: {} as ApiClient,
@@ -16,9 +21,13 @@ describe("browser assistant tools", () => {
       printArtifact: async () => ({ status: "ready" }),
       getRuntimeStatus: async () => ({}),
     })
-    for (const name of WRITE_TOOL_NAMES) {
-      expect(tools[name]).toBeDefined()
-    }
+    const declared = Object.entries(tools)
+      .filter(([, definition]) => {
+        const description = definition.description
+        return typeof description === "string" && description.includes(APPROVAL_MARKER)
+      })
+      .map(([name]) => name)
+    expect(new Set(declared)).toEqual(new Set(WRITE_TOOL_NAMES))
   })
 
   it("delegates print.execute to the active runtime print path", async () => {

@@ -52,6 +52,10 @@ export type BrowserJob = {
   readonly startedAt: number
   readonly settledAt: number | null
   readonly errorCode: string | null
+  /** Model steps this turn ran; absent on rows written before it was counted. */
+  readonly modelSteps?: number
+  /** Tool calls this turn dispatched. */
+  readonly toolCalls?: number
 }
 
 export type BrowserApprovalStatus = "pending" | "confirmed" | "cancelled" | "failed" | "expired"
@@ -123,7 +127,6 @@ export interface BrowserAssistantStore {
   saveJob(job: BrowserJob): Promise<void>
   getJob(id: string): Promise<BrowserJob | null>
   listJobs(conversationId: string): Promise<BrowserJob[]>
-  interruptRunningJobs(now: number): Promise<number>
 
   saveApproval(approval: BrowserApproval): Promise<void>
   getApproval(id: string): Promise<BrowserApproval | null>

@@ -124,6 +124,9 @@ export async function testBrowserProvider(
       model: provider.chatModel(config.model),
       prompt: "Reply with OK.",
       maxOutputTokens: 4,
+      // The probe reports the provider's answer; an SDK retry would hide a
+      // rate limit behind two extra attempts and a longer wait.
+      maxRetries: 0,
       abortSignal: AbortSignal.timeout(15_000),
     })
     return {

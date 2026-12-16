@@ -2094,7 +2094,11 @@ function WorkbenchLayout({
       },
       onOpenPage: () => {
         assistantPanelOriginRef.current = assistantHref
-        void navigate("/assistant")
+        // The page keeps the query the panel was opened from (`?preset=`,
+        // `?templateId=`): dropping it re-runs the demo client on the default
+        // scene and loses the template the conversation was started from.
+        const search = new URL(assistantHref, "https://tuckmark.local").search
+        void navigate(`/assistant${search}`)
       },
       onOpenPanel: () => {
         requestAssistantPanelOpen()

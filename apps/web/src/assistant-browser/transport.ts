@@ -37,7 +37,15 @@ export type BrowserTransportOptions = {
   surface: AssistantSurface
   tools: ToolSet
   getConfig: () => Promise<BrowserProviderConfig | null>
-  onUsage?: (usage: { input: number; output: number; totalTokens: number; model: string }) => void
+  onUsage?: (usage: {
+    input: number
+    output: number
+    totalTokens: number
+    model: string
+    /** Conversation of the step: the job row counts the steps it belongs to. */
+    chatId: string
+    toolCalls: number
+  }) => void
   /**
    * Tool results carry the conversation they belong to: the chat id the SDK
    * hands to `sendMessages`, never the conversation the UI happens to show.
@@ -84,12 +92,10 @@ function limitToolCalls(tools: ToolSet, maxCalls: number): ToolSet {
 }
 
 function buildStopConditions(startedAt: number, maxTurnTokens: number | null) {
-  const conditions = [
-    isStepCount(MAX_STEPS),
-    ({ steps }: { steps: Array<StepResult<ToolSet>> }) =>
-      steps.reduce((count, step) => count + step.toolCalls.length, 0) >= MAX_TOOL_CALLS,
-    () => Date.now() - startedAt >= MAX_WALL_CLOCK_MS,
-  ]
+  // Tool calls are capped at dispatch by `limitToolCalls`; stopping on the same
+  // count would end the turn right after the last allowed call, denying the
+  // model the step that summarizes what it did.
+  const conditions = [isStepCount(MAX_STEPS), () => Date.now() - startedAt >= MAX_WALL_CLOCK_MS]
   if (maxTurnTokens !== null && maxTurnTokens > 0) {
     conditions.push(
       ({ steps }: { steps: Array<StepResult<ToolSet>> }) =>
@@ -146,6 +152,8 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
         toolApproval: WRITE_TOOL_APPROVALS,
         stopWhen: buildStopConditions(startedAt, config.maxTurnTokens),
         maxOutputTokens: stepOutputCap,
+        // A retried step replays its tool calls and spends the turn budget twice.
+        maxRetries: 0,
         // `stopWhen` only runs between steps, so a step could otherwise spend
         // the whole remaining turn budget. Each step is capped to what is left.
         prepareStep: ({ steps }) => {
@@ -164,6 +172,8 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
             output: step.usage.outputTokens ?? 0,
             totalTokens: stepTotalTokens(step),
             model: config.model,
+            chatId,
+            toolCalls: step.toolCalls.length,
           })
           options.onToolResults?.(step, chatId)
         },

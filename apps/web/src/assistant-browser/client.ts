@@ -420,7 +420,9 @@ function mapTurns(messages: AssistantMessage[], chatError?: unknown): AssistantT
               : assistant.status === "aborted"
                 ? "aborted"
                 : "completed",
-        modelSteps: 0,
+        // One assistant message is one model step; its own parts count the
+        // tool calls that step dispatched.
+        modelSteps: 1,
         toolCalls: assistant.parts.filter((part) => part.type === "tool-call").length,
         startedAt: now,
         settledAt: assistant.status === "streaming" ? null : now,
@@ -489,6 +491,8 @@ export class BrowserAssistantClient implements AssistantClient {
   private readonly providerErrors = new Map<string, unknown>()
   /** Jobs this page already settled, so `stop()` cannot rewrite their status. */
   private readonly settledJobs = new Set<string>()
+  /** Running job per conversation, so a step callback can count into it. */
+  private readonly activeJobs = new Map<string, string>()
 
   constructor(options: BrowserAssistantClientOptions) {
     this.store = options.store ?? createBrowserAssistantStore()
@@ -497,6 +501,10 @@ export class BrowserAssistantClient implements AssistantClient {
     this.tabId = options.tabId ?? readTabId()
     this.pageId = options.pageId ?? randomId()
     this.tools = createAssistantTools(options.toolRuntime)
+    // Retention runs on open: nothing else deletes old conversations, so the
+    // database would only grow and the 30-day / 200-conversation limits would
+    // never hold.
+    void this.store.prune(Date.now()).catch(() => undefined)
     this.transport = createBrowserChatTransport({
       surface: this.surface,
       tools: this.tools,
@@ -523,6 +531,9 @@ export class BrowserAssistantClient implements AssistantClient {
             tools: {},
           })
           .catch(() => undefined)
+        // What the turn actually did, for the task list: the counters live on
+        // the job row because that projection is rebuilt from the store.
+        void this.countStep(usage.chatId, usage.toolCalls).catch(() => undefined)
       },
       onToolResults: (step, chatId) => {
         for (const result of step.toolResults) {
@@ -608,6 +619,24 @@ export class BrowserAssistantClient implements AssistantClient {
   }
 
   /**
+   * Add one step of a turn to its job row.
+   *
+   * The chat callbacks only know the conversation they belong to, so the job id
+   * is remembered per conversation; a settled job is not counted further.
+   */
+  private async countStep(conversationId: string, toolCalls: number): Promise<void> {
+    const jobId = this.activeJobs.get(conversationId)
+    if (jobId === undefined) return
+    const job = await this.store.getJob(jobId)
+    if (!job || (job.status !== "running" && job.status !== "queued")) return
+    await this.store.saveJob({
+      ...job,
+      modelSteps: (job.modelSteps ?? 0) + 1,
+      toolCalls: (job.toolCalls ?? 0) + toolCalls,
+    })
+  }
+
+  /**
    * Move the conversation's open job to one terminal status, once.
    *
    * Completion and an abort can race: the stream may finish while the stop
@@ -634,6 +663,9 @@ export class BrowserAssistantClient implements AssistantClient {
     )
     if (!claimed || this.settledJobs.has(claimed.id)) return false
     this.settledJobs.add(claimed.id)
+    if (this.activeJobs.get(conversationId) === claimed.id) {
+      this.activeJobs.delete(conversationId)
+    }
     await this.store.saveJob({ ...claimed, status, settledAt: Date.now(), errorCode })
     return true
   }
@@ -693,9 +725,11 @@ export class BrowserAssistantClient implements AssistantClient {
     for (const message of messages) {
       for (const part of message.parts) {
         if (!isToolUIPart(part)) continue
-        if (part.state !== "approval-requested" && part.state !== "approval-responded") continue
-        const approvalId = part.approval?.id
-        if (!approvalId) continue
+        // Executed parts keep their approval, so the stored row is also updated
+        // with what the tool reported back, not only with the decision.
+        const approval = part.approval
+        if (!approval) continue
+        const approvalId = approval.id
         const previous = known.get(approvalId)
         const tool = getToolName(part)
         if (
@@ -728,13 +762,38 @@ export class BrowserAssistantClient implements AssistantClient {
         const decided =
           part.state === "approval-requested"
             ? "pending"
-            : part.approval?.approved
-              ? "confirmed"
-              : "cancelled"
+            : approval.approved === false
+              ? "cancelled"
+              : "confirmed"
+        // What the tool actually returned. The card may only claim success from
+        // this, never from the decision that started the run.
+        const output =
+          part.state === "output-available"
+            ? digest(part.output)
+            : part.state === "output-error"
+              ? part.errorText
+              : null
         // A decision or an expiry is final: the stored status wins over the
-        // part state, which stays "approval-requested" after an expiry.
+        // part state, which stays "approval-requested" after an expiry. A run
+        // that failed is the exception: a confirmed row must not keep reading
+        // as if it succeeded.
         const status =
-          previous !== undefined && previous.status !== "pending" ? previous.status : decided
+          previous !== undefined && previous.status !== "pending"
+            ? previous.status === "confirmed" && part.state === "output-error"
+              ? "failed"
+              : previous.status
+            : decided
+        const result = output ?? previous?.result ?? null
+        // A settled row that has not changed is not rewritten: every snapshot
+        // walks the whole transcript.
+        if (
+          previous !== undefined &&
+          previous.status === status &&
+          previous.result === result &&
+          previous.toolCallId === part.toolCallId
+        ) {
+          continue
+        }
         await this.store.saveApproval({
           id: approvalId,
           conversationId,
@@ -748,9 +807,9 @@ export class BrowserAssistantClient implements AssistantClient {
           status,
           createdAt: previous?.createdAt ?? now,
           expiresAt: previous?.expiresAt ?? now + APPROVAL_TTL_MS,
-          // A snapshot follows every decision: rewriting the stored result here
-          // would erase the receipt the user just saw.
-          result: previous?.result ?? null,
+          // The stored result is the tool's own outcome; an approval that was
+          // only confirmed has none until the run reports back.
+          result,
           batch: batchForTool(tool, part.input),
         })
       }
@@ -772,7 +831,7 @@ export class BrowserAssistantClient implements AssistantClient {
         summary: approval.summary,
         inputDigest: approval.inputDigest,
         status:
-          approval.status === "pending" && approval.expiresAt < now ? "expired" : approval.status,
+          approval.status === "pending" && approval.expiresAt <= now ? "expired" : approval.status,
         createdAt: approval.createdAt,
         expiresAt: approval.expiresAt,
         preview: this.approvalPreviews.get(approval.id) ?? null,
@@ -1012,6 +1071,9 @@ export class BrowserAssistantClient implements AssistantClient {
       this.runtimes.delete(conversationId)
     }
     await this.store.deleteConversation(conversationId)
+    for (const approval of await this.store.listApprovals(conversationId)) {
+      this.approvalPreviews.delete(approval.id)
+    }
   }
 
   async clearConversations(): Promise<{ deleted: number }> {
@@ -1024,6 +1086,7 @@ export class BrowserAssistantClient implements AssistantClient {
       }
     }
     this.runtimes.clear()
+    this.approvalPreviews.clear()
     return { deleted: await this.store.clearConversations() }
   }
 
@@ -1046,6 +1109,11 @@ export class BrowserAssistantClient implements AssistantClient {
         requestId: input.requestId,
       }
     }
+    const attachments = input.attachments ?? []
+    // Composing throws on an oversized attachment set: that is the user's own
+    // error and must not be reported as a service failure, nor leave a job row
+    // claiming a turn that never started.
+    const body = composeMessageText(input.content, attachments)
     const job: BrowserJob = {
       id: input.requestId,
       conversationId,
@@ -1066,7 +1134,7 @@ export class BrowserAssistantClient implements AssistantClient {
       throwStorageError(error)
     }
     runtime.job.id = job.id
-    const attachments = input.attachments ?? []
+    this.activeJobs.set(conversationId, job.id)
     const files = attachments.flatMap((attachment) =>
       attachment.kind === "image" && attachment.dataUrl
         ? [
@@ -1081,7 +1149,7 @@ export class BrowserAssistantClient implements AssistantClient {
     )
     try {
       await runtime.chat.sendMessage({
-        text: composeMessageText(input.content, attachments),
+        text: body,
         files: files.length > 0 ? files : undefined,
       })
     } catch (error) {
@@ -1161,7 +1229,9 @@ export class BrowserAssistantClient implements AssistantClient {
       })
       const next = await this.store.updateApproval(approvalId, {
         status: approved ? "confirmed" : "cancelled",
-        result: approved ? "approved" : "cancelled",
+        // The result is the tool's own output; recording the decision here made
+        // a failed run read as a success receipt.
+        result: null,
       })
       if (approved) {
         // Resuming the tool is a turn of its own: without a job row the write
@@ -1179,18 +1249,23 @@ export class BrowserAssistantClient implements AssistantClient {
         }
         await this.store.saveJob(resumed)
         runtime.job.id = resumed.id
+        this.activeJobs.set(conversationId, resumed.id)
       }
-      await this.store.addAudit({
-        id: createId(),
-        conversationId,
-        toolName: approval.toolName,
-        inputDigest: approval.inputDigest,
-        status: approved ? "ok" : "denied",
-        surface: this.surface,
-        target: approval.target,
-        revision: null,
-        createdAt: Date.now(),
-      })
+      if (!approved) {
+        // An approved run is audited when the tool reports back; recording "ok"
+        // here would claim a success that had not happened yet.
+        await this.store.addAudit({
+          id: createId(),
+          conversationId,
+          toolName: approval.toolName,
+          inputDigest: approval.inputDigest,
+          status: "denied",
+          surface: this.surface,
+          target: approval.target,
+          revision: null,
+          createdAt: Date.now(),
+        })
+      }
       return this.collectApprovals(conversationId, [next ?? approval])[0]
     } finally {
       this.confirming.delete(approvalId)
@@ -1222,8 +1297,8 @@ export class BrowserAssistantClient implements AssistantClient {
                     : "completed",
           createdAt: job.startedAt,
           updatedAt: job.settledAt ?? job.startedAt,
-          modelSteps: 0,
-          toolCalls: 0,
+          modelSteps: job.modelSteps ?? 0,
+          toolCalls: job.toolCalls ?? 0,
         })
       }
     }

@@ -59,7 +59,10 @@ test.describe("browser assistant BYOK and CORS", () => {
       expect(provider.requests.some((entry) => entry.authorization === "Bearer e2e-secret")).toBe(
         true
       )
-      expect(provider.requests.some((entry) => entry.origin === "http://127.0.0.1:4173")).toBe(true)
+      // The server port is configurable, so the expected origin comes from the
+      // page under test instead of a hard-coded one.
+      const pageOrigin = new URL(page.url()).origin
+      expect(provider.requests.some((entry) => entry.origin === pageOrigin)).toBe(true)
     } finally {
       await provider.close()
     }

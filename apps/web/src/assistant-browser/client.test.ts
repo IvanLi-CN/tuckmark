@@ -223,6 +223,7 @@ describe("browser assistant storage errors", () => {
       saveProviderConfig: async () => {
         throw new DOMException("quota", "QuotaExceededError")
       },
+      prune: async () => undefined,
     } as unknown as BrowserAssistantStore
     const client = new BrowserAssistantClient({
       store,

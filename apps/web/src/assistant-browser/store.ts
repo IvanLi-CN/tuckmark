@@ -360,24 +360,6 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
     return [...values].sort((left, right) => right.startedAt - left.startedAt)
   }
 
-  async interruptRunningJobs(now: number): Promise<number> {
-    const { store, transaction } = await this.store("jobs", "readwrite")
-    const values = (await request(store.getAll())) as BrowserJob[]
-    let count = 0
-    for (const job of values) {
-      if (job.status !== "queued" && job.status !== "running") continue
-      store.put({
-        ...job,
-        status: "interrupted",
-        settledAt: now,
-        errorCode: "interrupted",
-      } satisfies BrowserJob)
-      count += 1
-    }
-    await transactionDone(transaction)
-    return count
-  }
-
   async saveApproval(approval: BrowserApproval): Promise<void> {
     const database = await this.open()
     const transaction = database.transaction(["conversations", "approvals"], "readwrite")

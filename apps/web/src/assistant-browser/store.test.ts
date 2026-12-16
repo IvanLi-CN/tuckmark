@@ -116,34 +116,6 @@ describe("browser assistant store", () => {
     expect(await store.listAudit()).toHaveLength(1)
   })
 
-  it("marks running and queued jobs interrupted", async () => {
-    await store.createConversation({
-      id: "c1",
-      context: { route: "/templates", templateId: null, includeDraft: false },
-    })
-    await store.saveJob({
-      id: "running",
-      conversationId: "c1",
-      requestId: "r1",
-      status: "running",
-      startedAt: 1,
-      settledAt: null,
-      errorCode: null,
-    })
-    await store.saveJob({
-      id: "settled",
-      conversationId: "c1",
-      requestId: "r2",
-      status: "completed",
-      startedAt: 1,
-      settledAt: 2,
-      errorCode: null,
-    })
-    expect(await store.interruptRunningJobs(99)).toBe(1)
-    expect((await store.getJob("running"))?.status).toBe("interrupted")
-    expect((await store.getJob("settled"))?.status).toBe("completed")
-  })
-
   it("persists approvals and merges usage buckets", async () => {
     await store.createConversation({
       id: "c1",
