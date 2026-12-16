@@ -8,6 +8,7 @@
  */
 
 import type { TemplateDefinition, UserTemplatePackage } from "../../../../packages/core/src/web.js"
+import { randomId } from "./ids.js"
 
 const DOTS_PER_MILLIMETER = 8
 
@@ -87,7 +88,8 @@ export function createDraftFromUserTemplatePackage(
           locked: exportedLayer.locked,
         }
       : { name: layerName(element, field, index), visible: true, locked: false }
-    const id = exportedLayer?.id ?? `draft-${element.kind}-${crypto.randomUUID()}`
+    const id = exportedLayer?.id ?? `draft-${element.kind}-${randomId()}`
+
     const bindingKind =
       element.kind === "text" ||
       element.kind === "barcode" ||

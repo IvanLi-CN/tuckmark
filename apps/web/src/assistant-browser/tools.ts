@@ -22,6 +22,20 @@ import {
 import { takeApprovalVerdicts } from "./approval-decisions.js"
 import { createDraftFromUserTemplatePackage } from "./template-draft.js"
 
+/**
+ * Tools that must never run without the user confirming them.
+ *
+ * The transport turns this list into per-tool approval rules and the approval
+ * card titles below are keyed by the same names; `tools.test.ts` asserts the
+ * catalog cannot ship a write tool that is missing here.
+ */
+export const WRITE_TOOL_NAMES = [
+  "templates_save",
+  "inventory_save_material",
+  "inventory_import_materials",
+  "inventory_apply_adjustment",
+  "print_execute",
+] as const
 export type AssistantToolRuntime = {
   surface: "browser-static" | "server-http"
   apiClient: ApiClient
@@ -68,7 +82,9 @@ function requireText(input: unknown, key: string): string {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new Error(`工具入参 ${key} 必须是非空字符串。`)
   }
-  return value
+  // Ids and names are used as exact lookup keys: a stray space the model
+  // echoed back must not turn a found record into "not found".
+  return value.trim()
 }
 
 function optionalText(input: unknown, key: string): string | undefined {
@@ -148,6 +164,9 @@ function toInventorySaveArgs(item: InventoryImportItem): InventoryMaterialSaveAr
 }
 
 export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
+  /** Last probe per printer, so the tool cannot hammer a device the UI throttles. */
+  const lastProbeAt = new Map<string, number>()
+  const PROBE_INTERVAL_MS = 10_000
   const tools: ToolSet = {
     templates_list: tool({
       description:
@@ -241,7 +260,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         const candidate = parseUserTemplatePackage(asRecord(input)?.package)
         const result = await runtime.previewCandidate(candidate)
         return json({
-          artifact: artifactSummary(result.artifact),
+          artifact: artifactSummary(result.artifact, runtime.surface),
           package: {
             id: candidate.id,
             name: candidate.name,
@@ -288,12 +307,13 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
 
     inventory_list: tool({
       description:
-        "List inventory materials. Read-only. Returns stable IDs, stock, bindings and inventory links.",
+        "List inventory materials. Read-only. Returns stable IDs, stock, bindings and inventory links. Paged: narrow with query, or raise limit up to 200.",
       inputSchema: jsonSchema({
         type: "object",
         properties: {
           query: { type: "string" },
           includeArchived: { type: "boolean" },
+          limit: { type: "number", minimum: 1, maximum: 200 },
         },
         additionalProperties: false,
       }),
@@ -302,8 +322,14 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         const materials = await listInventoryMaterials(query, {
           includeArchived: optionalBoolean(input, "includeArchived") ?? false,
         })
+        // A whole inventory in one result would flood the turn budget; the total
+        // tells the model to narrow instead of re-listing.
+        const limit = Math.min(Math.max(1, Math.trunc(optionalNumber(input, "limit") ?? 50)), 200)
+        const page = materials.slice(0, limit)
         return json({
-          materials: materials.map((material) => ({
+          total: materials.length,
+          returned: page.length,
+          materials: page.map((material) => ({
             id: material.id,
             fullName: material.fullName,
             quantity: material.currentQuantity,
@@ -441,7 +467,6 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
           quantity: { type: "number" },
           targetQuantity: { type: "number" },
           note: { type: "string" },
-          actor: { type: "string" },
         },
         required: ["materialId", "kind"],
         additionalProperties: false,
@@ -457,7 +482,9 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
           quantity: optionalNumber(input, "quantity"),
           targetQuantity: optionalNumber(input, "targetQuantity"),
           note: optionalText(input, "note") ?? "",
-          actor: optionalText(input, "actor") ?? "assistant",
+          // The operator is fixed, never model-supplied: a stock movement must
+          // not be attributable to a person the model made up.
+          actor: "assistant",
         })
         if (!parsed.success) {
           throw new Error(parsed.error.issues.map((issue) => issue.message).join("; "))
@@ -499,7 +526,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
 
     printers_probe: tool({
       description:
-        "Probe one printer for readiness. Read-only; the same printer is rate-limited to once every 10 seconds by the UI.",
+        "Probe one printer for readiness. Read-only; the same printer is probed at most once every 10 seconds.",
       inputSchema: jsonSchema({
         type: "object",
         properties: {
@@ -512,6 +539,13 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       execute: async (input) => {
         const args = { printerId: requireText(input, "printerId") }
         const printerName = optionalText(input, "printerName")
+        const now = Date.now()
+        const previous = lastProbeAt.get(args.printerId)
+        if (previous !== undefined && now - previous < PROBE_INTERVAL_MS) {
+          const wait = Math.ceil((PROBE_INTERVAL_MS - (now - previous)) / 1000)
+          return json({ ok: false, message: `该打印机刚探测过，请 ${wait} 秒后再试。` })
+        }
+        lastProbeAt.set(args.printerId, now)
         try {
           const result = await runtime.apiClient.probePrinter({
             ...args,
@@ -581,7 +615,17 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         const artifact = await runtime.getArtifact?.(artifactId)
         if (!artifact) throw new Error(`Artifact ${artifactId} was not found.`)
         const data = await runtime.apiClient.readArtifactData(artifact)
-        return json({ artifact: artifactSummary(artifact), data })
+        // The preview image and the print packets are megabytes: report their
+        // shape instead of copying them into the turn.
+        return json({
+          artifact: artifactSummary(artifact, runtime.surface),
+          preview: { kind: data.preview.kind },
+          packets: {
+            available: (data.packets?.packetCount ?? 0) > 0,
+            count: data.packets?.packetCount ?? 0,
+            totalBytes: data.packets?.totalBytes ?? 0,
+          },
+        })
       },
     })
   }
@@ -589,14 +633,23 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
   return tools
 }
 
-function artifactSummary(artifact: PreviewArtifact): Record<string, unknown> {
+function artifactSummary(
+  artifact: PreviewArtifact,
+  surface: AssistantToolRuntime["surface"]
+): Record<string, unknown> {
   return {
     id: artifact.id,
     name: artifact.name,
     source: artifact.source ?? null,
     width: artifact.width,
     height: artifact.height,
-    pngUrl: `/api/artifacts/${encodeURIComponent(artifact.id)}/png`,
-    svgUrl: `/api/artifacts/${encodeURIComponent(artifact.id)}/svg`,
+    // Only the DEVD surface serves artifact bytes over HTTP; on browser-static
+    // the artifact lives in the local store, so an /api URL would never resolve.
+    ...(surface === "browser-static"
+      ? {}
+      : {
+          pngUrl: `/api/artifacts/${encodeURIComponent(artifact.id)}/png`,
+          svgUrl: `/api/artifacts/${encodeURIComponent(artifact.id)}/svg`,
+        }),
   }
 }

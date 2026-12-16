@@ -40,6 +40,7 @@ import {
   ATTACHMENT_LIMITS,
   attachmentCharCount,
   attachmentKindLabel,
+  composeMessageText,
   formatAttachmentSize,
   readAttachment,
   splitMessageText,
@@ -679,8 +680,10 @@ function AssistantPanelBody({
       if (files.length === 0) {
         return Promise.resolve()
       }
+      // Captured before the queue: a task that only starts after a conversation
+      // switch still belongs to the conversation the files were dropped into.
+      const epoch = intakeEpoch.current
       const task = intakeQueue.current.then(async () => {
-        const epoch = intakeEpoch.current
         setAttachmentBusy(true)
         setAttachmentError(null)
         const accepted: AssistantAttachment[] = []
@@ -947,15 +950,21 @@ function AssistantPanelBody({
       setConversations(remaining)
       if (activeId === target.id) {
         const nextActive = remaining[0] ?? null
+        // The deleted conversation's attachments and any parse still queued for
+        // it must not follow the user into the next conversation.
+        intakeEpoch.current += 1
         setActiveId(nextActive?.id ?? null)
         storeConversationId(nextActive?.id ?? null)
         setSnapshot(null)
         setLastSubmission(null)
+        setComposer("")
+        replaceAttachments([])
+        setAttachmentError(null)
       }
     } catch (error) {
       setActionError(noticeFromError(error))
     }
-  }, [activeId, client, conversations, deleteTarget])
+  }, [activeId, client, conversations, deleteTarget, replaceAttachments])
 
   const retryLastSubmission = React.useCallback(() => {
     if (!lastSubmission) {
@@ -974,6 +983,11 @@ function AssistantPanelBody({
     ? splitMessageText(failedTurnText)
         .flatMap((segment) => (segment.kind === "text" ? [segment.text] : []))
         .join("\n")
+    : null
+  // The stored user message is the serialized turn, attachments included, so
+  // the retry comparison has to serialize the last submission the same way.
+  const lastSubmissionText = lastSubmission
+    ? composeMessageText(lastSubmission.content, lastSubmission.attachments)
     : null
   const fillFailedTurn = React.useCallback(() => {
     if (failedTurnProse) {
@@ -1218,12 +1232,12 @@ function AssistantPanelBody({
                 <AssistantNoticeBanner
                   notice={noticeFromAssistantError(failedTurn.error)}
                   onRetry={
-                    failedTurnText && lastSubmission?.content === failedTurnText
+                    failedTurnText && lastSubmissionText === failedTurnText
                       ? retryLastSubmission
                       : undefined
                   }
                   onFillComposer={
-                    failedTurnText && lastSubmission?.content !== failedTurnText
+                    failedTurnText && lastSubmissionText !== failedTurnText
                       ? fillFailedTurn
                       : undefined
                   }
@@ -1408,6 +1422,30 @@ const ASSISTANT_PANEL_DEFAULT_WIDTH = 720
 const ASSISTANT_PANEL_STEP = 32
 const ASSISTANT_PANEL_MIN_HEIGHT = 240
 
+/**
+ * `localStorage` throws in some privacy modes and when the origin budget is
+ * full; a blocked store must only lose the remembered layout, never the panel.
+ */
+function readStoredValue(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeStoredValue(key: string, value: string | null): void {
+  try {
+    if (value === null) {
+      window.localStorage.removeItem(key)
+    } else {
+      window.localStorage.setItem(key, value)
+    }
+  } catch {
+    // Remembering the layout is optional; the panel still works without it.
+  }
+}
+
 /** Panel width stays readable but never eats the whole page. */
 function clampAssistantPanelWidth(value: number): number {
   const viewportMax =
@@ -1420,7 +1458,7 @@ function readAssistantPanelWidth(): number {
   if (typeof window === "undefined") {
     return ASSISTANT_PANEL_DEFAULT_WIDTH
   }
-  const stored = window.localStorage.getItem(ASSISTANT_PANEL_WIDTH_KEY)
+  const stored = readStoredValue(ASSISTANT_PANEL_WIDTH_KEY)
   const parsed = stored === null ? Number.NaN : Number.parseInt(stored, 10)
   return Number.isFinite(parsed) ? clampAssistantPanelWidth(parsed) : ASSISTANT_PANEL_DEFAULT_WIDTH
 }
@@ -1453,7 +1491,7 @@ function readAssistantPanelPosition(): AssistantPanelPosition | null {
   if (typeof window === "undefined") {
     return null
   }
-  const stored = window.localStorage.getItem(ASSISTANT_PANEL_POSITION_KEY)
+  const stored = readStoredValue(ASSISTANT_PANEL_POSITION_KEY)
   if (!stored) {
     return null
   }
@@ -1546,17 +1584,20 @@ export function AssistantPanel({
   const anchorTop = useAssistantPanelTop(open)
 
   React.useEffect(() => {
-    window.localStorage.setItem(ASSISTANT_PANEL_WIDTH_KEY, String(width))
+    writeStoredValue(ASSISTANT_PANEL_WIDTH_KEY, String(width))
   }, [width])
 
   React.useEffect(() => {
     if (position) {
-      window.localStorage.setItem(ASSISTANT_PANEL_POSITION_KEY, JSON.stringify(position))
+      writeStoredValue(ASSISTANT_PANEL_POSITION_KEY, JSON.stringify(position))
     }
   }, [position])
 
   React.useEffect(() => {
     const clampToViewport = () => {
+      // A wide panel must also shrink when the window does, or it would hang
+      // past the right edge until the next manual resize.
+      setWidth((current) => clampAssistantPanelWidth(current))
       setPosition((current) => (current ? clampAssistantPanelPosition(current, width) : current))
     }
     clampToViewport()

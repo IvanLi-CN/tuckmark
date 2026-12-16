@@ -258,8 +258,16 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
    * instead of showing a verdict for a provider the user already left.
    */
   const configEpochRef = React.useRef(0)
-  const baseUrlRef = React.useRef("")
-  baseUrlRef.current = form.baseUrl
+
+  /**
+   * Edit one provider field and invalidate every answer requested for the
+   * previous configuration, so a late connection test or model list cannot
+   * report on values the user already changed.
+   */
+  const editForm = React.useCallback((patch: Partial<typeof form>) => {
+    configEpochRef.current += 1
+    setForm((current) => ({ ...current, ...patch }))
+  }, [])
 
   const loadStatus = React.useCallback(async () => {
     if (!assistantClient) {
@@ -516,7 +524,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
         model: form.model.trim(),
         ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
       })
-      if (epoch !== configEpochRef.current || baseUrlRef.current.trim() !== requestedBaseUrl) {
+      if (epoch !== configEpochRef.current) {
         return
       }
       setModelOptions(models)
@@ -531,8 +539,12 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
             : current
       )
     } catch (error) {
-      setModelsError(errorMessage(error, "无法读取上游模型列表。"))
+      // An error from a configuration the user already left must not reappear.
+      if (epoch === configEpochRef.current) {
+        setModelsError(errorMessage(error, "无法读取上游模型列表。"))
+      }
     } finally {
+      // The spinner belongs to this panel, not to the request: always release it.
       setModelsLoading(false)
     }
   }, [assistantClient, form.apiKey, form.baseUrl, form.model])
@@ -656,7 +668,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
                 spellCheck={false}
                 onChange={(event) => {
                   const value = event.currentTarget.value
-                  setForm((current) => ({ ...current, baseUrl: value }))
+                  editForm({ baseUrl: value })
                   setFormError(null)
                   setSaveNotice(null)
                 }}
@@ -674,7 +686,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
                 autoComplete="new-password"
                 onChange={(event) => {
                   const value = event.currentTarget.value
-                  setForm((current) => ({ ...current, apiKey: value }))
+                  editForm({ apiKey: value })
                   setFormError(null)
                   setSaveNotice(null)
                 }}
@@ -709,12 +721,12 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
                 expandLabel="展开模型选项"
                 collapseLabel="收起模型选项"
                 onValueChange={(value) => {
-                  setForm((current) => ({ ...current, model: value }))
+                  editForm({ model: value })
                   setFormError(null)
                   setSaveNotice(null)
                 }}
                 onValueCommit={(value) => {
-                  setForm((current) => ({ ...current, model: value }))
+                  editForm({ model: value })
                 }}
               />
               {modelsError ? (

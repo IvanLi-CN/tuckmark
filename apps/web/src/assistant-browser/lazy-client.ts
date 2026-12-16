@@ -40,15 +40,25 @@ export class LazyBrowserAssistantClient implements AssistantClient {
   }
 
   private getClient(): Promise<BrowserAssistantClient> {
-    this.clientPromise ??= import("./client.js").then(async ({ BrowserAssistantClient }) => {
+    this.clientPromise ??= this.openClient()
+    return this.clientPromise
+  }
+
+  private async openClient(): Promise<BrowserAssistantClient> {
+    try {
+      const { BrowserAssistantClient } = await import("./client.js")
       const client = new BrowserAssistantClient({
         surface: this.surface,
         toolRuntime: this.createRuntime(),
       })
       await client.markInterruptedJobs()
       return client
-    })
-    return this.clientPromise
+    } catch (error) {
+      // A blocked store or a failed chunk load must not poison the surface for
+      // the life of the page: the next call retries instead of rethrowing.
+      this.clientPromise = null
+      throw error
+    }
   }
 
   async getStatus(): Promise<AssistantStatus> {

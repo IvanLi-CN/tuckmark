@@ -52,6 +52,7 @@ import type {
   BrowserProviderConfig,
   BrowserUsage,
 } from "./contracts.js"
+import { randomId } from "./ids.js"
 import {
   AssistantProviderError,
   listBrowserModels,
@@ -90,18 +91,18 @@ export type BrowserAssistantClientOptions = {
 }
 
 function createId(): string {
-  return crypto.randomUUID()
+  return randomId()
 }
 
 function readTabId(): string {
   try {
     const existing = window.sessionStorage.getItem("tuckmark.assistant.tab")
     if (existing) return existing
-    const id = crypto.randomUUID()
+    const id = randomId()
     window.sessionStorage.setItem("tuckmark.assistant.tab", id)
     return id
   } catch {
-    return crypto.randomUUID()
+    return randomId()
   }
 }
 
@@ -187,7 +188,15 @@ function classifyRuntimeError(raw: unknown): AssistantError {
     }
   }
   const lower = error.message.toLowerCase()
-  if (error instanceof TypeError || lower.includes("failed to fetch") || lower.includes("cors")) {
+  // A bare `TypeError` is not evidence of a network failure: tool runtimes and
+  // part mapping throw them too. Only the shapes browsers use for a blocked or
+  // unreachable cross-origin request are reported as connectivity.
+  const networkShaped =
+    lower.includes("failed to fetch") ||
+    lower.includes("networkerror") ||
+    lower.includes("load failed") ||
+    lower.includes("cors")
+  if (networkShaped) {
     return {
       code: "provider-invalid-response",
       message: "浏览器无法直连 provider。",
@@ -370,7 +379,10 @@ function mapMessage(message: UIMessage, index: number, running: boolean): Assist
   return {
     id: message.id,
     role: message.role === "user" ? "user" : "assistant",
-    status: hasToolError ? "failed" : hasTextStreaming && running ? "streaming" : "complete",
+    // A tool error is a part-level fact: while the turn is still streaming the
+    // model may recover in the next step, so it must not settle the message.
+    status:
+      hasToolError && !running ? "failed" : hasTextStreaming && running ? "streaming" : "complete",
     parts: parts.length > 0 ? parts : [{ type: "text", text: "" }],
     createdAt: Date.now() - (index + 1),
   }
@@ -449,7 +461,14 @@ function mapTurns(messages: AssistantMessage[], chatError?: unknown): AssistantT
     } else {
       const last = turns[turns.length - 1]
       if (last) {
-        turns[turns.length - 1] = { ...last, status: "failed", error }
+        turns[turns.length - 1] = {
+          ...last,
+          status: "failed",
+          job: last.job
+            ? { ...last.job, status: "failed", settledAt: last.job.settledAt ?? last.updatedAt }
+            : last.job,
+          error,
+        }
       }
     }
   }
@@ -476,7 +495,7 @@ export class BrowserAssistantClient implements AssistantClient {
     this.surface = options.surface ?? (isServerHttpDataSurface() ? "server-http" : "browser-static")
     this.toolRuntime = options.toolRuntime
     this.tabId = options.tabId ?? readTabId()
-    this.pageId = options.pageId ?? crypto.randomUUID()
+    this.pageId = options.pageId ?? randomId()
     this.tools = createAssistantTools(options.toolRuntime)
     this.transport = createBrowserChatTransport({
       surface: this.surface,
@@ -489,39 +508,51 @@ export class BrowserAssistantClient implements AssistantClient {
         this.providerErrors.set(chatId, error)
       },
       onUsage: (usage) => {
-        void this.store.addUsage({
-          input: usage.input,
-          output: usage.output,
-          cacheRead: 0,
-          cacheWrite: 0,
-          reasoning: 0,
-          totalTokens: usage.totalTokens,
-          requests: 1,
-          models: { [usage.model]: 1 },
-          tools: {},
-        })
+        // Usage is a ledger, not the turn: a quota failure here must not become
+        // an unhandled rejection, and the turn's own persistence reports it.
+        void this.store
+          .addUsage({
+            input: usage.input,
+            output: usage.output,
+            cacheRead: 0,
+            cacheWrite: 0,
+            reasoning: 0,
+            totalTokens: usage.totalTokens,
+            requests: 1,
+            models: { [usage.model]: 1 },
+            tools: {},
+          })
+          .catch(() => undefined)
       },
       onToolResults: (step, chatId) => {
         for (const result of step.toolResults) {
           const tool = String(result.toolName)
-          void this.store.addAudit({
-            id: createId(),
-            conversationId: chatId,
-            toolName: tool,
-            inputDigest: digest(result),
-            status: "ok",
-            surface: this.surface,
-            target: targetForTool(tool, this.surface),
-            revision: null,
-            createdAt: Date.now(),
-          })
+          const call = step.toolCalls.find((entry) => entry.toolCallId === result.toolCallId)
+          const outputType = (result.output as { type?: unknown } | null | undefined)?.type
+          const failed = typeof outputType === "string" && outputType.startsWith("error")
+          void this.store
+            .addAudit({
+              id: createId(),
+              conversationId: chatId,
+              toolName: tool,
+              // The receipt describes what was requested; the result carries
+              // its own success flag instead of being stored as an input digest.
+              inputDigest: digest(call?.input ?? null),
+              status: failed ? "error" : "ok",
+              surface: this.surface,
+              target: targetForTool(tool, this.surface),
+              revision: null,
+              createdAt: Date.now(),
+            })
+            .catch(() => undefined)
         }
       },
     })
   }
 
   private readonly transport: BrowserChatTransport
-  private currentConversationId: string | null = null
+  /** Approvals this page is executing, so a double click cannot run one twice. */
+  private readonly confirming = new Set<string>()
 
   private async ensureRuntime(conversationId: string): Promise<Runtime> {
     const existing = this.runtimes.get(conversationId)
@@ -558,6 +589,14 @@ export class BrowserAssistantClient implements AssistantClient {
         unsubscribe: unsubscribers,
       }
     })()
+    // A failed first load (blocked IndexedDB, missing conversation) must not
+    // poison the conversation for the life of the page: drop the rejected
+    // promise so the next call retries instead of rethrowing forever.
+    created.catch(() => {
+      if (this.runtimes.get(conversationId) === created) {
+        this.runtimes.delete(conversationId)
+      }
+    })
     this.runtimes.set(conversationId, created)
     return created
   }
@@ -580,16 +619,23 @@ export class BrowserAssistantClient implements AssistantClient {
     jobId: string | null,
     status: BrowserJob["status"],
     errorCode: string | null
-  ): Promise<void> {
+  ): Promise<boolean> {
+    if (jobId === null) {
+      // Nothing here belongs to this page. Settling "the first open job" would
+      // rewrite another tab's live turn and hide its real outcome.
+      return false
+    }
     const jobs = await this.store.listJobs(conversationId)
     // Only this page's job settles here: another tab can be running its own
     // turn for the same conversation, and "the first open job" would settle
     // that one instead of the one that just finished.
-    const open = jobs.filter((job) => job.status === "running" || job.status === "queued")
-    const claimed = jobId === null ? open[0] : open.find((job) => job.id === jobId)
-    if (!claimed || this.settledJobs.has(claimed.id)) return
+    const claimed = jobs.find(
+      (job) => job.id === jobId && (job.status === "running" || job.status === "queued")
+    )
+    if (!claimed || this.settledJobs.has(claimed.id)) return false
     this.settledJobs.add(claimed.id)
     await this.store.saveJob({ ...claimed, status, settledAt: Date.now(), errorCode })
+    return true
   }
 
   private async persistFinished(
@@ -731,16 +777,27 @@ export class BrowserAssistantClient implements AssistantClient {
         expiresAt: approval.expiresAt,
         preview: this.approvalPreviews.get(approval.id) ?? null,
         batch: approval.batch ?? null,
+        // Only a confirmed write produced anything. A cancelled or expired one
+        // must not read as an ok receipt.
         ...(approval.result === null
           ? {}
-          : { result: { status: "ok" as const, data: approval.result } }),
+          : approval.status === "confirmed"
+            ? { result: { status: "ok" as const, data: approval.result } }
+            : {
+                result: {
+                  status: "error" as const,
+                  code: (approval.status === "expired"
+                    ? "approval-expired"
+                    : "tool-error") as AssistantErrorCode,
+                  message: approval.result,
+                },
+              }),
       })
     )
   }
 
   async getSnapshot(conversationId: string): Promise<AssistantSnapshot> {
     const runtime = await this.ensureRuntime(conversationId)
-    this.currentConversationId = conversationId
     const running = runtime.chat.status === "streaming" || runtime.chat.status === "submitted"
     const messages = runtime.chat.messages.map((message, index) =>
       mapMessage(message, index, running)
@@ -976,7 +1033,13 @@ export class BrowserAssistantClient implements AssistantClient {
   ): Promise<AssistantSubmission> {
     const runtime = await this.ensureRuntime(conversationId)
     const jobs = await this.store.listJobs(conversationId)
-    if (jobs.some((job) => job.requestId === input.requestId)) {
+    // A retry after a failure keeps the request id so the UI cannot double-send
+    // one turn; a job that already settled must not block the new attempt.
+    const inFlight = jobs.some(
+      (job) =>
+        job.requestId === input.requestId && (job.status === "queued" || job.status === "running")
+    )
+    if (inFlight) {
       return {
         conversationId,
         submissionId: `browser-submission-${input.requestId}`,
@@ -1041,8 +1104,8 @@ export class BrowserAssistantClient implements AssistantClient {
     await runtime.chat.stop()
     // The stream may have finished while the abort was in flight; unclaimed
     // jobs are settled here, already-settled ones keep their outcome.
-    await this.settleJob(conversationId, runtime.job.id, "aborted", "interrupted")
-    return { conversationId, aborted: true }
+    const settled = await this.settleJob(conversationId, runtime.job.id, "aborted", "interrupted")
+    return { conversationId, aborted: settled }
   }
 
   async confirmApproval(
@@ -1055,6 +1118,11 @@ export class BrowserAssistantClient implements AssistantClient {
     const approval = await this.store.getApproval(approvalId)
     if (!approval) {
       throw new AssistantClientError("approval-expired", "审批不存在或已过期。", false, 404)
+    }
+    // A card left over from another conversation must not inject a response
+    // into this one, nor write its audit row here.
+    if (approval.conversationId !== conversationId) {
+      throw new AssistantClientError("invalid-request", "审批不属于当前会话。", false, 409)
     }
     if (approval.status !== "pending") {
       return this.collectApprovals(conversationId, [approval])[0]
@@ -1071,35 +1139,62 @@ export class BrowserAssistantClient implements AssistantClient {
         410
       )
     }
-    const approved = decision === "confirm"
-    const reason =
-      approved && verdicts.length > 0 ? describeVerdicts(approval.batch, verdicts) : null
-    if (approved && verdicts.length > 0) {
-      // The stream resumes with the original tool input, so the per-row verdicts
-      // reach the tool through this registry instead of the arguments.
-      setApprovalVerdicts(approval.toolCallId, verdicts)
+    // Claim the approval before the first await: two clicks both read "pending"
+    // and would otherwise send two responses and write two audit rows.
+    if (this.confirming.has(approvalId)) {
+      throw new AssistantClientError("invalid-request", "该审批正在处理中。", false, 409)
     }
-    await runtime.chat.addToolApprovalResponse({
-      id: approvalId,
-      approved,
-      ...(reason === null ? {} : { reason }),
-    })
-    const next = await this.store.updateApproval(approvalId, {
-      status: approved ? "confirmed" : "cancelled",
-      result: approved ? "approved" : "cancelled",
-    })
-    await this.store.addAudit({
-      id: createId(),
-      conversationId,
-      toolName: approval.toolName,
-      inputDigest: approval.inputDigest,
-      status: approved ? "ok" : "denied",
-      surface: this.surface,
-      target: approval.target,
-      revision: null,
-      createdAt: Date.now(),
-    })
-    return this.collectApprovals(conversationId, [next ?? approval])[0]
+    this.confirming.add(approvalId)
+    try {
+      const approved = decision === "confirm"
+      const reason =
+        approved && verdicts.length > 0 ? describeVerdicts(approval.batch, verdicts) : null
+      if (approved && verdicts.length > 0) {
+        // The stream resumes with the original tool input, so the per-row verdicts
+        // reach the tool through this registry instead of the arguments.
+        setApprovalVerdicts(approval.toolCallId, verdicts)
+      }
+      await runtime.chat.addToolApprovalResponse({
+        id: approvalId,
+        approved,
+        ...(reason === null ? {} : { reason }),
+      })
+      const next = await this.store.updateApproval(approvalId, {
+        status: approved ? "confirmed" : "cancelled",
+        result: approved ? "approved" : "cancelled",
+      })
+      if (approved) {
+        // Resuming the tool is a turn of its own: without a job row the write
+        // never appears in `getTasks` and its finish has nothing to settle.
+        const resumed: BrowserJob = {
+          id: createId(),
+          conversationId,
+          requestId: createId(),
+          tabId: this.tabId,
+          pageId: this.pageId,
+          status: "running",
+          startedAt: Date.now(),
+          settledAt: null,
+          errorCode: null,
+        }
+        await this.store.saveJob(resumed)
+        runtime.job.id = resumed.id
+      }
+      await this.store.addAudit({
+        id: createId(),
+        conversationId,
+        toolName: approval.toolName,
+        inputDigest: approval.inputDigest,
+        status: approved ? "ok" : "denied",
+        surface: this.surface,
+        target: approval.target,
+        revision: null,
+        createdAt: Date.now(),
+      })
+      return this.collectApprovals(conversationId, [next ?? approval])[0]
+    } finally {
+      this.confirming.delete(approvalId)
+    }
   }
 
   async getUsage(): Promise<AssistantUsage> {

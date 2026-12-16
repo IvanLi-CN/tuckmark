@@ -159,6 +159,7 @@ import {
   type WorkbenchStoryStateOverrides,
 } from "./workbench-controller.js"
 import {
+  useWorkbenchHref,
   useWorkbenchNavigate,
   useWorkbenchPathname,
   useWorkbenchSearchParams,
@@ -2017,6 +2018,14 @@ function WorkbenchLayout({
               if (!current.browserPrinter) {
                 throw new Error("请先在设备抽屉连接 browser-direct 打印机。")
               }
+              // The user approved one printer. Printing to whatever is
+              // connected now would run a different action than the confirmed
+              // one, so a mismatch is refused instead of redirected.
+              if (current.browserPrinter.deviceId !== input.printerId) {
+                throw new Error(
+                  `已批准的打印机是 ${input.printerName ?? input.printerId}，当前连接的是 ${current.browserPrinter.name}；请重新连接该打印机或重新发起打印审批。`
+                )
+              }
               const stored = await readBrowserArtifact(input.artifactId)
               if (!stored.data.packets) {
                 throw new Error("该 artifact 没有可打印的 packet。")
@@ -2068,8 +2077,11 @@ function WorkbenchLayout({
     },
     [navigate]
   )
-  // Expanding the panel remembers the route so going back to it does not drop the user elsewhere.
-  const assistantPanelOriginRef = React.useRef(pathname)
+
+  // Expanding the panel remembers the full route so going back keeps the query
+  // (`?templateId=`, `?preset=`) instead of landing on a bare pathname.
+  const assistantHref = useWorkbenchHref()
+  const assistantPanelOriginRef = React.useRef(assistantHref)
   const assistantRuntime = React.useMemo<WorkbenchAssistantRuntime>(
     () => ({
       client: assistantBrowserClient ?? assistantDemoClient ?? null,
@@ -2081,7 +2093,7 @@ function WorkbenchLayout({
         void navigate("/system")
       },
       onOpenPage: () => {
-        assistantPanelOriginRef.current = pathname
+        assistantPanelOriginRef.current = assistantHref
         void navigate("/assistant")
       },
       onOpenPanel: () => {
@@ -2096,9 +2108,9 @@ function WorkbenchLayout({
       assistantBrowserClient,
       assistantDemoClient,
       assistantRouteContext,
+      assistantHref,
       controller.context.apiBasePath,
       navigate,
-      pathname,
     ]
   )
   const navigationProgress =

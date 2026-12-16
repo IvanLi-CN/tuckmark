@@ -117,6 +117,10 @@ describe("browser assistant store", () => {
   })
 
   it("marks running and queued jobs interrupted", async () => {
+    await store.createConversation({
+      id: "c1",
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
     await store.saveJob({
       id: "running",
       conversationId: "c1",
@@ -141,6 +145,10 @@ describe("browser assistant store", () => {
   })
 
   it("persists approvals and merges usage buckets", async () => {
+    await store.createConversation({
+      id: "c1",
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
     await store.saveApproval(approval("approval-1", "c1"))
     expect((await store.listApprovals("c1"))[0]?.status).toBe("pending")
     await store.updateApproval("approval-1", { status: "confirmed", result: "ok" })
@@ -160,6 +168,25 @@ describe("browser assistant store", () => {
     expect(merged.requests).toBe(2)
     expect(merged.models).toEqual({ "demo-model": 1, "other-model": 1 })
     expect(merged.tools).toEqual({ templates_list: 1, inventory_list: 2 })
+  })
+
+  it("rejects jobs and approvals that point at a missing conversation", async () => {
+    // Such rows are unreachable for clear/prune and would bring deleted history
+    // back into getTasks, so they never reach the store.
+    await expect(
+      store.saveJob({
+        id: "orphan-job",
+        conversationId: "missing",
+        requestId: "r-orphan",
+        status: "running",
+        startedAt: 1,
+        settledAt: null,
+        errorCode: null,
+      })
+    ).rejects.toThrow(/不存在的会话/u)
+    await expect(store.saveApproval(approval("approval-orphan", "missing"))).rejects.toThrow(
+      /不存在的会话/u
+    )
   })
 
   it("prunes old conversations and audit entries but keeps usage", async () => {

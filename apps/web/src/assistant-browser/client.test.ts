@@ -172,6 +172,51 @@ describe("browser assistant job interruption scope", () => {
 })
 
 describe("browser assistant storage errors", () => {
+  it("resubmits a request id whose job already settled", async () => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-retry-test-${crypto.randomUUID()}`,
+    })
+    const client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    try {
+      const conversation = await client.createConversation({
+        context: { route: "/templates", templateId: null, includeDraft: false },
+      })
+      await store.saveJob({
+        id: "retry-1",
+        conversationId: conversation.id,
+        requestId: "retry-1",
+        tabId: "tab",
+        pageId: "page",
+        status: "failed",
+        startedAt: 1,
+        settledAt: 2,
+        errorCode: "provider-timeout",
+      })
+      // The provider is unconfigured here, so the turn fails again; what matters
+      // is that the retry reached the store instead of returning early.
+      await client
+        .submitMessage(conversation.id, { requestId: "retry-1", content: "ping" })
+        .catch(() => undefined)
+      expect((await store.getJob("retry-1"))?.startedAt).not.toBe(1)
+    } finally {
+      client.close()
+    }
+  })
+
   it("maps IndexedDB quota failures to storage-quota", async () => {
     const store = {
       getProviderConfig: async () => null,

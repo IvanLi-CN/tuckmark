@@ -323,7 +323,9 @@ export const DemoScenarios: Story = {
               </h2>
               <p className="text-xs leading-5 text-muted-foreground">{preset.proves}</p>
             </header>
-            <div className="h-[640px] overflow-hidden rounded-xl border border-border/70">
+            {/* The panel is `position: fixed`; a transform makes this box its
+                containing block so each scenario stays in its own frame. */}
+            <div className="h-[640px] overflow-hidden rounded-xl border border-border/70 [transform:translateZ(0)]">
               <AssistantPanel
                 open
                 onOpenChange={() => undefined}

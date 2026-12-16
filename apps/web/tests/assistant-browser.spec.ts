@@ -179,6 +179,14 @@ test.describe("browser assistant turn control", () => {
       await page.getByLabel("助手消息").fill("读一下附件")
       await page.getByRole("button", { name: "发送", exact: true }).click()
       await expect(page.getByText("pong")).toBeVisible({ timeout: 15_000 })
+      // The document must reach the provider, not only the transcript.
+      await expect
+        .poll(() =>
+          provider.requests.some(
+            (entry) => entry.body.includes("notes.md") && entry.body.includes("# 备注")
+          )
+        )
+        .toBe(true)
     } finally {
       await provider.close()
     }
@@ -213,7 +221,9 @@ test.describe("browser assistant real provider", () => {
     await page.goto("/system")
     await saveProvider(page, baseUrl, apiKey, model)
     await sendToAssistant(page, "Reply with exactly: pong")
-    await expect(page.locator("[data-assistant-role='assistant']").last()).toContainText(/\S/u, {
+    // Any non-empty bubble would also match an error notice, so the answer
+    // itself is asserted.
+    await expect(page.locator("[data-assistant-role='assistant']").last()).toContainText(/pong/iu, {
       timeout: 30_000,
     })
   })
@@ -272,6 +282,10 @@ test.describe("browser assistant read tools", () => {
       await expect(page.getByText("引用：/templates?template=shipping-compact")).toBeVisible({
         timeout: 15_000,
       })
+      // The follow-up request must carry the tool result the model cited.
+      await expect
+        .poll(() => provider.requests.some((entry) => entry.body.includes("shipping-compact")))
+        .toBe(true)
     } finally {
       await provider.close()
     }

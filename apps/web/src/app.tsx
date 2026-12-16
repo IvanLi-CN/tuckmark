@@ -93,7 +93,9 @@ export function App(props: AppProps = {}) {
 
   // Depth-one route: the static build uses a relative asset base, so a nested
   // path such as `/demo/assistant` would resolve `./assets` under `/demo/`.
-  if (pathname === "/inspector" || pathname === "/inspector/") {
+  // Owner-only inspector for the scripted scenes: a real deployment must not
+  // serve fake provider status and scripted conversations at this path.
+  if (context.mode === "demo" && (pathname === "/inspector" || pathname === "/inspector/")) {
     return <AssistantDemoInspector />
   }
   if (/^\/agent-import\/[^/]+/u.test(pathname)) {

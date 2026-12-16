@@ -6,6 +6,8 @@
  * is uploaded anywhere until the user submits the turn.
  */
 
+import { randomId } from "./ids.js"
+
 export type AssistantAttachmentKind = "text" | "pdf" | "spreadsheet" | "image"
 
 export type AssistantAttachment = {
@@ -157,21 +159,30 @@ function spreadsheetUncompressedBytes(bytes: Uint8Array): number {
   const earliest = Math.max(0, bytes.length - 0xffff - 22)
   let endOfDirectory = -1
   for (let offset = bytes.length - 22; offset >= earliest; offset -= 1) {
-    if (view.getUint32(offset, true) === 0x06054b50) {
-      endOfDirectory = offset
-      break
-    }
+    if (view.getUint32(offset, true) !== 0x06054b50) continue
+    // A comment can carry a forged end-of-directory record. Only the record
+    // whose comment ends exactly at the end of the file describes this archive;
+    // accepting any later signature would let such a record claim zero entries
+    // and report a bogus total.
+    if (offset + 22 + view.getUint16(offset + 20, true) !== bytes.length) continue
+    endOfDirectory = offset
+    break
   }
   if (endOfDirectory < 0) return -1
   const count = view.getUint16(endOfDirectory + 10, true)
   // 0xffff is the zip64 saturation marker, not a count: the real total lives
   // in the zip64 end-of-directory record this scan deliberately does not walk.
   if (count === 0xffff) return -1
+  const directorySize = view.getUint32(endOfDirectory + 12, true)
   let offset = view.getUint32(endOfDirectory + 16, true)
+  if (offset + directorySize > bytes.length) return -1
   const decoder = new TextDecoder()
   let total = 0
-  for (let index = 0; index < count && offset + 46 <= bytes.length; index += 1) {
-    if (view.getUint32(offset, true) !== 0x02014b50) break
+  for (let index = 0; index < count; index += 1) {
+    // A partial or malformed directory is unknown, not empty: the caller turns
+    // -1 into a refusal instead of letting the parser inflate the archive.
+    if (offset + 46 > bytes.length) return -1
+    if (view.getUint32(offset, true) !== 0x02014b50) return -1
     const uncompressed = view.getUint32(offset + 24, true)
     const nameLength = view.getUint16(offset + 28, true)
     const extraLength = view.getUint16(offset + 30, true)
@@ -321,7 +332,7 @@ export async function readAttachment(file: File): Promise<AssistantAttachment> {
           ? { ...(await readSpreadsheet(file, limit)), dataUrl: null }
           : { ...(await readPlainText(file, limit)), dataUrl: null }
   return {
-    id: crypto.randomUUID(),
+    id: randomId(),
     name,
     mediaType,
     size: file.size,
@@ -356,6 +367,10 @@ function escapeAttribute(value: string): string {
 }
 
 function escapeBody(value: string): string {
+  // Only the closing sentinel is escaped: doubling every backslash would
+  // corrupt the common body (paths, LaTeX, JSON escapes) the model reads, while
+  // a body that already contains the escaped form is the rarer case and only
+  // displays without its backslash.
   return value.replaceAll("</attachment>", "<\\/attachment>")
 }
 
@@ -375,6 +390,12 @@ export function composeMessageText(
   content: string,
   attachments: readonly AssistantAttachment[]
 ): string {
+  const totalChars = attachmentCharCount(attachments)
+  if (totalChars > ATTACHMENT_LIMITS.maxTextCharsTotal) {
+    throw new AssistantAttachmentError(
+      `附件文本合计 ${totalChars} 字符，超过单条消息 ${ATTACHMENT_LIMITS.maxTextCharsTotal} 字符上限；请移除部分附件后重试。`
+    )
+  }
   const blocks = attachments.map(attachmentBlock)
   return [content.trim(), ...blocks].filter((part) => part.length > 0).join("\n\n")
 }
@@ -414,7 +435,9 @@ export function splitMessageText(text: string): AssistantMessageSegment[] {
       // Attachment bodies escape their own closing tag so they cannot end
       // the block early; the escaped form is reversed here so the text the
       // user sees is the text that was attached.
-      text: match[4].trim().replaceAll("<\\/attachment>", "</attachment>"),
+      // Not trimmed: the framing newlines are already consumed by the pattern,
+      // and trimming here would silently strip whitespace the file really had.
+      text: match[4].replaceAll("<\\/attachment>", "</attachment>"),
     })
     cursor = index + match[0].length
   }

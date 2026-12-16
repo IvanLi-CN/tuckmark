@@ -48,6 +48,7 @@ writes, and revision checks around it without writing its own loop.
   The CLI, MCP, and HTTP agent surfaces remain unchanged.
 - v1 tools: read tools for templates, artifacts, inventory, printers, and
   runtime state; write tools `templates_save`, `inventory_save_material`,
+  `inventory_import_materials` (a batch the user approves row by row),
   `inventory_apply_adjustment`, and `print_execute`. No shell, filesystem,
   data-directory, archive, backup, delete, or archive-template tools.
 

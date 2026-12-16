@@ -173,6 +173,13 @@ function verdictsByRow(
   const known = new Set(items.map((item) => item.id))
   const byItem = new Map<string, AssistantApprovalItemVerdict>()
   for (const verdict of verdicts) {
+    if (
+      verdict.decision !== "add" &&
+      verdict.decision !== "skip" &&
+      verdict.decision !== "problem"
+    ) {
+      throw new Error(`审批结果第 ${verdict.itemId} 行的决定无法识别，未写入任何物料。`)
+    }
     if (!known.has(verdict.itemId)) {
       throw new Error(`审批结果包含本批次没有的行 ${verdict.itemId}，未写入任何物料。`)
     }
@@ -214,7 +221,7 @@ export async function runInventoryImport(
       skipped.push({ label: row.label, reason })
     } else if (verdict.decision === "problem") {
       problems.push({ label: row.label, reason })
-    } else {
+    } else if (verdict.decision === "add") {
       try {
         const material = await save(item)
         saved.push({ id: material.id, fullName: material.fullName })

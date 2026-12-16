@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net"
 
 export type Provider = {
   baseUrl: string
-  requests: Array<{ authorization: string | null; origin: string | null }>
+  requests: Array<{ authorization: string | null; origin: string | null; body: string }>
   /** Streams the client closed before the provider finished them. */
   aborted: number
   close: () => Promise<void>
@@ -14,9 +14,16 @@ export async function startProvider(options: { cors: boolean; slow?: boolean }):
   const requests: Provider["requests"] = []
   let aborted = 0
   const server = createServer((request, response) => {
-    requests.push({
+    const entry = {
       authorization: request.headers.authorization ?? null,
       origin: request.headers.origin ?? null,
+      body: "",
+    }
+    requests.push(entry)
+    // The body is what the client actually sent: a test can assert that an
+    // attachment reached the provider instead of only seeing it in the UI.
+    request.on("data", (chunk: Buffer) => {
+      entry.body += chunk.toString("utf8")
     })
     if (request.method === "OPTIONS") {
       response.writeHead(

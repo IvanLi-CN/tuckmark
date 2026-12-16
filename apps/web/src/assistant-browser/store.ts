@@ -161,9 +161,16 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
         audit.createIndex("createdAt", "createdAt")
       }
     }
+    // A blocked upgrade or a transient open failure must not stay cached: the
+    // blocking tab can close, and the next call must retry instead of reusing a
+    // permanently rejected promise.
+    const fail = (error: unknown) => {
+      if (this.databasePromise === promise) this.databasePromise = null
+      reject(error instanceof Error ? error : new Error("IndexedDB open failed."))
+    }
     open.onsuccess = () => resolve(open.result)
-    open.onerror = () => reject(open.error ?? new Error("IndexedDB open failed."))
-    open.onblocked = () => reject(new Error("IndexedDB upgrade is blocked by another tab."))
+    open.onerror = () => fail(open.error)
+    open.onblocked = () => fail(new Error("IndexedDB upgrade is blocked by another tab."))
     this.databasePromise = promise
     return this.databasePromise
   }
@@ -277,11 +284,21 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
   }
 
   async clearConversations(): Promise<number> {
-    const conversations = await this.listConversations()
-    for (const conversation of conversations) {
-      await this.deleteConversation(conversation.id)
-    }
-    return conversations.length
+    const database = await this.open()
+    // One transaction: per-conversation deletes let a conversation created in
+    // another tab survive a clear that already reported success.
+    const transaction = database.transaction(
+      ["conversations", "messages", "jobs", "approvals"],
+      "readwrite"
+    )
+    const conversations = transaction.objectStore("conversations")
+    const ids = (await request(conversations.getAllKeys())) as IDBValidKey[]
+    conversations.clear()
+    transaction.objectStore("messages").clear()
+    transaction.objectStore("jobs").clear()
+    transaction.objectStore("approvals").clear()
+    await transactionDone(transaction)
+    return ids.length
   }
 
   async loadMessages(conversationId: string): Promise<unknown[]> {
@@ -313,8 +330,17 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
   }
 
   async saveJob(job: BrowserJob): Promise<void> {
-    const { store, transaction } = await this.store("jobs", "readwrite")
-    store.put(job)
+    const database = await this.open()
+    const transaction = database.transaction(["conversations", "jobs"], "readwrite")
+    const conversation = await request(
+      transaction.objectStore("conversations").getKey(job.conversationId)
+    )
+    if (conversation === undefined) {
+      // A job without its conversation is out of reach for clear/prune and
+      // would reappear in getTasks after the history was deleted.
+      throw new Error(`作业引用了不存在的会话 ${job.conversationId}。`)
+    }
+    transaction.objectStore("jobs").put(job)
     await transactionDone(transaction)
   }
 
@@ -353,8 +379,15 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
   }
 
   async saveApproval(approval: BrowserApproval): Promise<void> {
-    const { store, transaction } = await this.store("approvals", "readwrite")
-    store.put(approval)
+    const database = await this.open()
+    const transaction = database.transaction(["conversations", "approvals"], "readwrite")
+    const conversation = await request(
+      transaction.objectStore("conversations").getKey(approval.conversationId)
+    )
+    if (conversation === undefined) {
+      throw new Error(`审批引用了不存在的会话 ${approval.conversationId}。`)
+    }
+    transaction.objectStore("approvals").put(approval)
     await transactionDone(transaction)
   }
 

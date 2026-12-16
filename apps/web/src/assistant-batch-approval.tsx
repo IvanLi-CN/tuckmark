@@ -59,6 +59,20 @@ function isFormField(target: EventTarget | null): boolean {
 }
 
 /**
+ * Row ids key the per-row drafts, so a repeated id makes two rows share one
+ * decision. The writer refuses such a batch; the card has to say so instead of
+ * letting the user triage rows that will never be written.
+ */
+function firstDuplicateItemId(items: readonly AssistantApprovalItem[]): string | null {
+  const seen = new Set<string>()
+  for (const item of items) {
+    if (seen.has(item.id)) return item.id
+    seen.add(item.id)
+  }
+  return null
+}
+
+/**
  * Triage state for one batch write.
  *
  * The compact card and the full view are two renderings of the same state, so a
@@ -175,6 +189,11 @@ function useBatchApproval(
   }
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>, view: BatchView) => {
+    // Buttons and inputs are disabled once the approval is running; shortcuts
+    // must not keep changing a decision that was already submitted.
+    if (disabled) {
+      return
+    }
     if (event.metaKey || event.ctrlKey) {
       if (event.key === "Enter") {
         event.preventDefault()
@@ -420,6 +439,7 @@ export function AssistantBatchApproval({
   const state = useBatchApproval(items, disabled, onConfirm)
   const [fullOpen, setFullOpen] = React.useState(false)
   const usesTable = items.length >= TABLE_LAYOUT_MIN_ITEMS
+  const duplicateRowId = firstDuplicateItemId(items)
 
   const decisionOf = (item: AssistantApprovalItem): Decision =>
     state.drafts[item.id]?.decision ?? "add"
@@ -483,6 +503,15 @@ export function AssistantBatchApproval({
       data-assistant-batch-surface="compact"
     >
       <TallyLine itemCount={items.length} source={batch.source} tally={state.tally} />
+      {duplicateRowId === null ? null : (
+        <p
+          role="alert"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
+        >
+          这批数据存在重复的行标识（{duplicateRowId}
+          ），逐项决定会互相覆盖，写入会被拒绝；请让助手重新整理这一批。
+        </p>
+      )}
 
       {usesTable ? (
         <div
@@ -530,7 +559,7 @@ export function AssistantBatchApproval({
                       </td>
                     </tr>
                     {decision === "add" ? null : (
-                      <tr>
+                      <tr data-row-index={index}>
                         <td />
                         <td colSpan={2} className="px-2 pb-1.5">
                           <ReasonInput
@@ -595,7 +624,7 @@ export function AssistantBatchApproval({
                 </div>
 
                 {decision === "add" ? null : (
-                  <div className="pl-6">
+                  <div className="pl-6" data-row-index={index}>
                     <ReasonInput
                       inputRef={state.reasonRef("compact", item.id)}
                       index={index}
@@ -754,7 +783,7 @@ export function AssistantBatchApproval({
                           </td>
                         </tr>
                         {decision === "add" ? null : (
-                          <tr>
+                          <tr data-row-index={index}>
                             <td />
                             <td colSpan={3} className="px-3 pb-2">
                               <ReasonInput

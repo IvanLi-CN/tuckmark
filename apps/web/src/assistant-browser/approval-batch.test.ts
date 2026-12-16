@@ -148,6 +148,16 @@ describe("inventory import batch", () => {
         save
       )
     ).rejects.toThrow(/重复标记/)
+    await expect(
+      runInventoryImport(
+        items,
+        [
+          { itemId: "item-0", decision: "maybe", reason: null },
+          { itemId: "item-1", decision: "add", reason: null },
+        ] as never,
+        save
+      )
+    ).rejects.toThrow(/无法识别/)
     expect(save).not.toHaveBeenCalled()
   })
 

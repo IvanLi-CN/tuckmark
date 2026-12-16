@@ -13,9 +13,16 @@ export default defineConfig({
     channel: process.env.TUCKMARK_E2E_BROWSER_CHANNEL === "chrome" ? "chrome" : undefined,
   },
   webServer: {
-    command: `bun ../../scripts/serve-pages-preview.ts --root dist --base / --port ${port}`,
+    // The suite exercises the static (pages) build, and it runs from a clean
+    // checkout: build the packages and the web app before serving them.
+    command: [
+      "bun run build:packages",
+      "bun --cwd apps/web run build:pages",
+      `bun scripts/serve-pages-preview.ts --root apps/web/dist --base / --port ${port}`,
+    ].join(" && "),
+    cwd: "../..",
     url: `${baseURL}/`,
-    timeout: 30_000,
+    timeout: 600_000,
     reuseExistingServer: false,
   },
 })

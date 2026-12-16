@@ -10,7 +10,7 @@ export type ToolMode =
 
 export type ToolProvider = {
   baseUrl: string
-  requests: Array<{ authorization: string | null; origin: string | null }>
+  requests: Array<{ authorization: string | null; origin: string | null; body: string }>
   close: () => Promise<void>
 }
 
@@ -45,9 +45,14 @@ export async function startToolProvider(mode: ToolMode): Promise<ToolProvider> {
   const requests: ToolProvider["requests"] = []
   let chatCount = 0
   const server = createServer((request, response) => {
-    requests.push({
+    const entry = {
       authorization: request.headers.authorization ?? null,
       origin: request.headers.origin ?? null,
+      body: "",
+    }
+    requests.push(entry)
+    request.on("data", (chunk: Buffer) => {
+      entry.body += chunk.toString("utf8")
     })
     if (request.method === "OPTIONS") {
       response.writeHead(204, {
