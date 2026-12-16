@@ -370,6 +370,9 @@ export class FixtureAssistantClient implements AssistantClient {
     decision: "confirm" | "cancel",
     verdicts: readonly AssistantApprovalItemVerdict[] = []
   ): Promise<AssistantApproval> {
+    // Verdicts are recorded, not folded into the receipt: the browser client sends
+    // them with the approval response and later shows the resumed tool's own
+    // result, so `{ saved: true }` stands in for that result in this double.
     this.#record("confirmApproval", conversationId, approvalId, decision, verdicts)
     const snapshot = this.snapshots.get(conversationId)
     const approval = snapshot?.approvals.find((entry) => entry.id === approvalId)
