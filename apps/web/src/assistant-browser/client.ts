@@ -80,6 +80,8 @@ type Runtime = {
   job: { id: string | null }
   sequence: number
   unsubscribe: (() => void)[]
+  /** Assistant message the user aborted, so the projection can say so. */
+  abortedMessageId: string | null
 }
 
 export type BrowserAssistantClientOptions = {
@@ -162,7 +164,10 @@ function digest(value: unknown): string {
 function classifyRuntimeError(raw: unknown): AssistantError {
   const error = raw instanceof Error ? raw : new Error(String(raw))
   if (error instanceof AssistantProviderError) {
-    return { code: mapProviderCode(error.code), message: error.message, retryable: true }
+    const code = mapProviderCode(error.code)
+    // Wrong credentials or missing configuration fail the same way again:
+    // offering a retry there loops the user instead of sending them to settings.
+    return { code, message: error.message, retryable: RETRYABLE_ERROR_CODES.has(code) }
   }
   const status = (error as { statusCode?: unknown }).statusCode
   const body = (error as { responseBody?: unknown }).responseBody
@@ -208,6 +213,13 @@ function classifyRuntimeError(raw: unknown): AssistantError {
   }
   return { code: "provider-invalid-response", message: error.message, retryable: true }
 }
+
+/** Failures a plain retry can fix; the rest need the user to change a setting. */
+const RETRYABLE_ERROR_CODES: ReadonlySet<AssistantErrorCode> = new Set([
+  "provider-rate-limit",
+  "provider-timeout",
+  "provider-invalid-response",
+])
 
 function mapProviderCode(code: string): AssistantErrorCode {
   switch (code) {
@@ -366,7 +378,20 @@ function mapPart(part: AnyUIMessagePart): AssistantMessagePart | null {
   return null
 }
 
-function mapMessage(message: UIMessage, index: number, running: boolean): AssistantMessage {
+/** Last assistant message of a turn: the one an abort interrupted. */
+function lastAssistantMessageId(messages: readonly UIMessage[]): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === "assistant") return messages[index].id
+  }
+  return null
+}
+
+function mapMessage(
+  message: UIMessage,
+  index: number,
+  running: boolean,
+  abortedMessageId: string | null
+): AssistantMessage {
   const parts = message.parts
     .map(mapPart)
     .filter((part): part is AssistantMessagePart => part !== null)
@@ -381,8 +406,16 @@ function mapMessage(message: UIMessage, index: number, running: boolean): Assist
     role: message.role === "user" ? "user" : "assistant",
     // A tool error is a part-level fact: while the turn is still streaming the
     // model may recover in the next step, so it must not settle the message.
+    // An aborted turn keeps its partial text, so the abort flag outranks the
+    // parts: without it a stopped answer would be projected as complete.
     status:
-      hasToolError && !running ? "failed" : hasTextStreaming && running ? "streaming" : "complete",
+      message.id === abortedMessageId && !running
+        ? "aborted"
+        : hasToolError && !running
+          ? "failed"
+          : hasTextStreaming && running
+            ? "streaming"
+            : "complete",
     parts: parts.length > 0 ? parts : [{ type: "text", text: "" }],
     createdAt: Date.now() - (index + 1),
   }
@@ -493,6 +526,10 @@ export class BrowserAssistantClient implements AssistantClient {
   private readonly settledJobs = new Set<string>()
   /** Running job per conversation, so a step callback can count into it. */
   private readonly activeJobs = new Map<string, string>()
+  /** Conversations with a submit in flight, claimed before the first await. */
+  private readonly submitting = new Set<string>()
+  /** Set by `close()`: a snapshot started before teardown must not report. */
+  private closed = false
 
   constructor(options: BrowserAssistantClientOptions) {
     this.store = options.store ?? createBrowserAssistantStore()
@@ -573,7 +610,8 @@ export class BrowserAssistantClient implements AssistantClient {
       if (!conversation) {
         throw new AssistantClientError("conversation-not-found", "会话不存在。", false, 404)
       }
-      const history = (await this.store.loadMessages(conversationId)) as UIMessage[]
+      const record = await this.store.loadMessageRecord(conversationId)
+      const history = record.messages as UIMessage[]
       const job = { id: null as string | null }
       const chat = new Chat<UIMessage>({
         id: conversationId,
@@ -598,6 +636,7 @@ export class BrowserAssistantClient implements AssistantClient {
         job,
         sequence: 0,
         unsubscribe: unsubscribers,
+        abortedMessageId: record.abortedMessageId,
       }
     })()
     // A failed first load (blocked IndexedDB, missing conversation) must not
@@ -613,6 +652,7 @@ export class BrowserAssistantClient implements AssistantClient {
   }
 
   private notify(conversationId: string): void {
+    if (this.closed) return
     for (const subscriber of this.subscribers.get(conversationId) ?? []) {
       subscriber()
     }
@@ -680,11 +720,12 @@ export class BrowserAssistantClient implements AssistantClient {
     if (!isError) {
       this.providerErrors.delete(conversationId)
     }
+    const abortedMessageId = isAbort ? lastAssistantMessageId(messages) : null
     try {
-      await this.store.saveMessages(conversationId, messages)
+      await this.store.saveMessages(conversationId, messages, abortedMessageId)
     } catch (error) {
-      // The user can delete the conversation while its turn is still
-      // streaming: the deletion wins and there is no row left to update.
+      // The user can delete the conversation while its turn is still streaming:
+      // the deletion wins and there is no row left to update.
       if ((await this.store.getConversation(conversationId)) !== null) {
         // Anything else is a real storage failure. Reporting the turn as
         // completed would tell the user the answer was kept when it was not.
@@ -694,6 +735,13 @@ export class BrowserAssistantClient implements AssistantClient {
         this.notify(conversationId)
         return
       }
+    }
+    // The snapshot reads the flag from the runtime, so an abort in this page
+    // shows before the next reload re-reads the record.
+    const pendingRuntime = this.runtimes.get(conversationId)
+    if (pendingRuntime) {
+      const runtime = await pendingRuntime.catch(() => null)
+      if (runtime) runtime.abortedMessageId = abortedMessageId
     }
     await this.settleJob(
       conversationId,
@@ -859,7 +907,7 @@ export class BrowserAssistantClient implements AssistantClient {
     const runtime = await this.ensureRuntime(conversationId)
     const running = runtime.chat.status === "streaming" || runtime.chat.status === "submitted"
     const messages = runtime.chat.messages.map((message, index) =>
-      mapMessage(message, index, running)
+      mapMessage(message, index, running, runtime.abortedMessageId)
     )
     await this.syncApprovals(conversationId, runtime.chat.messages)
     const approvals = await this.store.listApprovals(conversationId)
@@ -907,7 +955,7 @@ export class BrowserAssistantClient implements AssistantClient {
     let scheduled = false
     let dirty = false
     const emit = () => {
-      if (!active) return
+      if (!active || this.closed) return
       // A notify that lands while a snapshot fetch is in flight would otherwise
       // be dropped, leaving the panel on a mid-stream snapshot forever, so the
       // coalesced run repeats once for every update it swallowed.
@@ -919,10 +967,10 @@ export class BrowserAssistantClient implements AssistantClient {
       void Promise.resolve()
         .then(() => this.getSnapshot(conversationId))
         .then((snapshot) => {
-          if (active) onSnapshot(snapshot)
+          if (active && !this.closed) onSnapshot(snapshot)
         })
         .catch((error: unknown) => {
-          if (active) onError(error)
+          if (active && !this.closed) onError(error)
         })
         .finally(() => {
           scheduled = false
@@ -1094,6 +1142,28 @@ export class BrowserAssistantClient implements AssistantClient {
     conversationId: string,
     input: AssistantSubmitInput
   ): Promise<AssistantSubmission> {
+    // Claim synchronously: two clicks both read the store before either job is
+    // written, and a turn already streaming here owns the conversation's job.
+    if (this.submitting.has(conversationId) || this.activeJobs.has(conversationId)) {
+      return {
+        conversationId,
+        submissionId: `browser-submission-${input.requestId}`,
+        requestId: input.requestId,
+      }
+    }
+    this.submitting.add(conversationId)
+    try {
+      return await this.submitClaimed(conversationId, input)
+    } finally {
+      this.submitting.delete(conversationId)
+    }
+  }
+
+  /** The turn itself; `submitMessage` owns the per-conversation claim. */
+  private async submitClaimed(
+    conversationId: string,
+    input: AssistantSubmitInput
+  ): Promise<AssistantSubmission> {
     const runtime = await this.ensureRuntime(conversationId)
     const jobs = await this.store.listJobs(conversationId)
     // A retry after a failure keeps the request id so the UI cannot double-send
@@ -1115,7 +1185,10 @@ export class BrowserAssistantClient implements AssistantClient {
     // claiming a turn that never started.
     const body = composeMessageText(input.content, attachments)
     const job: BrowserJob = {
-      id: input.requestId,
+      // A fresh row per attempt: the request id dedupes the turn, but reusing it
+      // as the row id made a retry inherit the first attempt's settlement and
+      // never settle at all.
+      id: createId(),
       conversationId,
       requestId: input.requestId,
       tabId: this.tabId,
@@ -1154,6 +1227,10 @@ export class BrowserAssistantClient implements AssistantClient {
       })
     } catch (error) {
       await this.store.saveJob({ ...job, status: "failed", settledAt: Date.now() })
+      this.settledJobs.add(job.id)
+      if (this.activeJobs.get(conversationId) === job.id) {
+        this.activeJobs.delete(conversationId)
+      }
       throw new AssistantClientError(
         "service-unavailable",
         error instanceof Error ? error.message : "生成失败。",
@@ -1215,6 +1292,27 @@ export class BrowserAssistantClient implements AssistantClient {
     this.confirming.add(approvalId)
     try {
       const approved = decision === "confirm"
+      // Claim the row in the store before anything can resume it: the set above
+      // only sees this page, while another page shows the same pending approval.
+      const next = await this.store.updateApproval(
+        approvalId,
+        {
+          status: approved ? "confirmed" : "cancelled",
+          // The result is the tool's own output; recording the decision here made
+          // a failed run read as a success receipt.
+          result: null,
+        },
+        "pending"
+      )
+      if (!next) {
+        const current = await this.store.getApproval(approvalId)
+        if (!current) {
+          throw new AssistantClientError("approval-expired", "审批不存在或已过期。", false, 404)
+        }
+        // Another page claimed it first: report its outcome instead of running
+        // the write a second time.
+        return this.collectApprovals(conversationId, [current])[0]
+      }
       const reason =
         approved && verdicts.length > 0 ? describeVerdicts(approval.batch, verdicts) : null
       if (approved && verdicts.length > 0) {
@@ -1222,34 +1320,47 @@ export class BrowserAssistantClient implements AssistantClient {
         // reach the tool through this registry instead of the arguments.
         setApprovalVerdicts(approval.toolCallId, verdicts)
       }
-      await runtime.chat.addToolApprovalResponse({
-        id: approvalId,
-        approved,
-        ...(reason === null ? {} : { reason }),
-      })
-      const next = await this.store.updateApproval(approvalId, {
-        status: approved ? "confirmed" : "cancelled",
-        // The result is the tool's own output; recording the decision here made
-        // a failed run read as a success receipt.
-        result: null,
-      })
-      if (approved) {
-        // Resuming the tool is a turn of its own: without a job row the write
-        // never appears in `getTasks` and its finish has nothing to settle.
-        const resumed: BrowserJob = {
-          id: createId(),
-          conversationId,
-          requestId: createId(),
-          tabId: this.tabId,
-          pageId: this.pageId,
-          status: "running",
-          startedAt: Date.now(),
-          settledAt: null,
-          errorCode: null,
-        }
+      // Resuming the tool is a turn of its own: its job row must exist before the
+      // response can restart the stream, or a fast completion would settle the
+      // id the runtime still held and leave this run unclaimed forever.
+      const resumed: BrowserJob | null = approved
+        ? {
+            id: createId(),
+            conversationId,
+            requestId: createId(),
+            tabId: this.tabId,
+            pageId: this.pageId,
+            status: "running",
+            startedAt: Date.now(),
+            settledAt: null,
+            errorCode: null,
+          }
+        : null
+      if (resumed) {
         await this.store.saveJob(resumed)
         runtime.job.id = resumed.id
         this.activeJobs.set(conversationId, resumed.id)
+      }
+      try {
+        await runtime.chat.addToolApprovalResponse({
+          id: approvalId,
+          approved,
+          ...(reason === null ? {} : { reason }),
+        })
+      } catch (error) {
+        // The response never reached the stream, so nothing ran: settle this
+        // attempt's job and hand the approval back for the user to retry.
+        if (resumed) {
+          await this.settleJob(conversationId, resumed.id, "failed", "tool-error").catch(() => {})
+        }
+        await this.store
+          .updateApproval(approvalId, { status: "pending", result: null })
+          .catch(() => undefined)
+        throw new AssistantClientError(
+          "service-unavailable",
+          error instanceof Error ? error.message : "审批响应未送达。",
+          true
+        )
       }
       if (!approved) {
         // An approved run is audited when the tool reports back; recording "ok"
@@ -1266,7 +1377,7 @@ export class BrowserAssistantClient implements AssistantClient {
           createdAt: Date.now(),
         })
       }
-      return this.collectApprovals(conversationId, [next ?? approval])[0]
+      return this.collectApprovals(conversationId, [next])[0]
     } finally {
       this.confirming.delete(approvalId)
     }
@@ -1323,6 +1434,8 @@ export class BrowserAssistantClient implements AssistantClient {
   }
 
   close(): void {
+    this.closed = true
+    this.subscribers.clear()
     for (const runtime of this.runtimes.values()) {
       void runtime.then(async (resolved) => {
         for (const unsubscribe of resolved.unsubscribe) unsubscribe()

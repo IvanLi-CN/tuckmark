@@ -39,6 +39,8 @@ type StoreName =
 type MessageRecord = {
   conversationId: string
   messages: unknown[]
+  /** Assistant message the user interrupted; the next finished turn clears it. */
+  abortedMessageId?: string | null
 }
 
 type UsageRecord = BrowserUsage & { id: "usage" }
@@ -308,10 +310,31 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
     return value?.messages ?? []
   }
 
-  async saveMessages(conversationId: string, messages: readonly unknown[]): Promise<void> {
+  async loadMessageRecord(conversationId: string): Promise<{
+    messages: unknown[]
+    abortedMessageId: string | null
+  }> {
+    const { store, transaction } = await this.store("messages")
+    const value = (await request(store.get(conversationId))) as MessageRecord | undefined
+    await transactionDone(transaction)
+    return {
+      messages: value?.messages ?? [],
+      abortedMessageId: value?.abortedMessageId ?? null,
+    }
+  }
+
+  async saveMessages(
+    conversationId: string,
+    messages: readonly unknown[],
+    abortedMessageId: string | null = null
+  ): Promise<void> {
     const database = await this.open()
     const transaction = database.transaction(["messages", "conversations"], "readwrite")
-    const record: MessageRecord = { conversationId, messages: [...messages] }
+    const record: MessageRecord = {
+      conversationId,
+      messages: [...messages],
+      abortedMessageId,
+    }
     const conversation = (await request(
       transaction.objectStore("conversations").get(conversationId)
     )) as BrowserConversation | undefined
@@ -391,11 +414,14 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
 
   async updateApproval(
     id: string,
-    patch: Partial<Pick<BrowserApproval, "status" | "result">>
+    patch: Partial<Pick<BrowserApproval, "status" | "result">>,
+    expectedStatus?: BrowserApproval["status"]
   ): Promise<BrowserApproval | null> {
     const { store, transaction } = await this.store("approvals", "readwrite")
     const existing = (await request(store.get(id))) as BrowserApproval | undefined
-    if (!existing) {
+    // The read and the write share one transaction, so two pages cannot both
+    // see "pending" and both claim the same approval.
+    if (!existing || (expectedStatus !== undefined && existing.status !== expectedStatus)) {
       await transactionDone(transaction)
       return null
     }

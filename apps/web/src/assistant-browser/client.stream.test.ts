@@ -47,13 +47,17 @@ const apiClient = {
   },
 } satisfies ApiClient
 
+/** Per-request reply: a resume needs a different answer than the first call. */
+type FakeProviderKind = "text" | "tool" | ((index: number) => "text" | "tool")
+
 function startFakeProvider(
-  kind: "text" | "tool" = "text",
+  kind: FakeProviderKind = "text",
   onRequest?: (body: unknown) => void
 ): Promise<{
   baseUrl: string
   close: () => Promise<void>
 }> {
+  let requestIndex = 0
   const server = createServer((request, response) => {
     if (request.method === "OPTIONS") {
       response.writeHead(204, {
@@ -74,6 +78,8 @@ function startFakeProvider(
           onRequest(null)
         }
       }
+      const requestKind = typeof kind === "function" ? kind(requestIndex) : kind
+      requestIndex += 1
       response.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -89,7 +95,7 @@ function startFakeProvider(
           {
             index: 0,
             delta:
-              kind === "tool"
+              requestKind === "tool"
                 ? {
                     role: "assistant",
                     tool_calls: [
@@ -119,7 +125,9 @@ function startFakeProvider(
       }
       const finish = {
         ...chunk,
-        choices: [{ index: 0, delta: {}, finish_reason: kind === "tool" ? "tool_calls" : "stop" }],
+        choices: [
+          { index: 0, delta: {}, finish_reason: requestKind === "tool" ? "tool_calls" : "stop" },
+        ],
       }
       response.write(`data: ${JSON.stringify(chunk)}\n\n`)
       response.write(`data: ${JSON.stringify(finish)}\n\n`)
@@ -338,6 +346,66 @@ describe("browser assistant streaming", () => {
       tool: "templates_save",
       status: "pending",
     })
+  })
+
+  it("settles the resumed turn as its own job", async () => {
+    provider = await startFakeProvider((index) => (index === 0 ? "tool" : "text"))
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-resume-test-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    await client.saveConfig({
+      baseUrl: provider.baseUrl,
+      model: "demo",
+      apiKey: "test-key",
+      maxTurnTokens: null,
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
+    const approval = new Promise<AssistantSnapshot>((resolve, reject) => {
+      client?.subscribeSnapshot?.(
+        conversation.id,
+        (snapshot) => {
+          if (snapshot.approvals.length > 0) resolve(snapshot)
+        },
+        reject
+      )
+    })
+    await client.submitMessage(conversation.id, { requestId: "request-resume", content: "保存" })
+    const pending = await approval
+    const approvalId = pending.approvals[0]?.id
+    expect(approvalId).toBeTruthy()
+    await client.confirmApproval(conversation.id, approvalId ?? "", "confirm")
+    // The resumed run streams on its own, so wait for both job rows to settle
+    // instead of trusting the first idle snapshot, which can arrive before it starts.
+    const deadline = Date.now() + 2000
+    const settled = async () => {
+      const jobs = await store.listJobs(conversation.id)
+      return jobs.length === 2 && jobs.every((job) => job.status !== "running") ? jobs : null
+    }
+    let jobs = await settled()
+    while (jobs === null && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      jobs = await settled()
+    }
+    // The resumed run owns a row of its own and reaches a terminal status:
+    // resuming before that row existed left it running with nothing to settle it.
+    expect(jobs?.map((job) => job.status)).toEqual(["completed", "completed"])
   })
 
   it("sends parsed documents and images with the turn", async () => {

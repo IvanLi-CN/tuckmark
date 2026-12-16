@@ -122,7 +122,21 @@ export interface BrowserAssistantStore {
   clearConversations(): Promise<number>
 
   loadMessages(conversationId: string): Promise<unknown[]>
-  saveMessages(conversationId: string, messages: readonly unknown[]): Promise<void>
+  /**
+   * Messages of one conversation plus the assistant message the user aborted.
+   *
+   * An interrupted turn keeps its partial text, so the flag cannot be derived
+   * from the parts and is stored beside them instead.
+   */
+  loadMessageRecord(conversationId: string): Promise<{
+    messages: unknown[]
+    abortedMessageId: string | null
+  }>
+  saveMessages(
+    conversationId: string,
+    messages: readonly unknown[],
+    abortedMessageId?: string | null
+  ): Promise<void>
 
   saveJob(job: BrowserJob): Promise<void>
   getJob(id: string): Promise<BrowserJob | null>
@@ -133,7 +147,9 @@ export interface BrowserAssistantStore {
   listApprovals(conversationId: string): Promise<BrowserApproval[]>
   updateApproval(
     id: string,
-    patch: Partial<Pick<BrowserApproval, "status" | "result">>
+    patch: Partial<Pick<BrowserApproval, "status" | "result">>,
+    /** Refuses the write unless the stored status still equals this one. */
+    expectedStatus?: BrowserApproval["status"]
   ): Promise<BrowserApproval | null>
 
   getUsage(): Promise<BrowserUsage>

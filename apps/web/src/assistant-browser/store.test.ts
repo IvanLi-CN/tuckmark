@@ -123,8 +123,19 @@ describe("browser assistant store", () => {
     })
     await store.saveApproval(approval("approval-1", "c1"))
     expect((await store.listApprovals("c1"))[0]?.status).toBe("pending")
-    await store.updateApproval("approval-1", { status: "confirmed", result: "ok" })
-    expect((await store.getApproval("approval-1"))?.status).toBe("confirmed")
+    // Two pages can show the same pending row: only the first claim may win, or
+    // both would resume the write and run it twice.
+    const claimed = await store.updateApproval(
+      "approval-1",
+      { status: "confirmed", result: "ok" },
+      "pending"
+    )
+    expect(claimed?.status).toBe("confirmed")
+    expect(await store.updateApproval("approval-1", { status: "cancelled" }, "pending")).toBeNull()
+    expect(await store.getApproval("approval-1")).toMatchObject({
+      status: "confirmed",
+      result: "ok",
+    })
 
     await store.addUsage(usage())
     const merged = await store.addUsage(
