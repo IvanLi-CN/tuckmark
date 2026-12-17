@@ -47,11 +47,11 @@ function readQuantity(value: unknown, index: number): number | null {
   if (value === null || value === undefined || value === "") {
     return null
   }
-  if (typeof value !== "number" && typeof value !== "string") {
+  if (typeof value !== "number" && !(typeof value === "string" && /^\d+$/u.test(value.trim()))) {
     throw new Error(`第 ${index + 1} 个条目的 quantity 必须是正整数。`)
   }
   const quantity = typeof value === "number" ? value : Number(value.trim())
-  if (!Number.isInteger(quantity) || quantity <= 0) {
+  if (!Number.isSafeInteger(quantity) || quantity <= 0) {
     throw new Error(`第 ${index + 1} 个条目的 quantity 必须是正整数。`)
   }
   return quantity
@@ -250,11 +250,12 @@ export async function runInventoryImport(
     } else if (verdict.decision === "problem") {
       problems.push({ label: row.label, reason })
     } else if (verdict.decision === "add") {
+      let material: { id: string; fullName: string } | undefined
       try {
         if (item.quantity !== null && restock === undefined) {
           throw new Error("该批次没有配置入库数量写入。")
         }
-        const material = await save(item)
+        material = await save(item)
         const stored =
           item.quantity === null || restock === undefined ? material : await restock(item, material)
         saved.push({ id: stored.id, fullName: stored.fullName, quantity: item.quantity })
@@ -262,10 +263,14 @@ export async function runInventoryImport(
         // A batch is not one transaction: the rows before this one are already
         // stored. Say exactly how far it got so the next step is a check of the
         // material list, not a blind replay that writes those rows twice.
+        const detail = error instanceof Error ? error.message : String(error)
+        const current =
+          material === undefined
+            ? "本行未写入。"
+            : `本行物料 ${material.id} 已保存，库存调整可能未生效；请先核对物料当前库存，重试该行时带上该物料 id。`
         throw new Error(
-          `第 ${index + 1} 行「${row.label}」写入失败：${
-            error instanceof Error ? error.message : String(error)
-          }。此前已写入 ${saved.length} 项，本批其余行未写入；请核对物料列表后再决定是否重试。`
+          `第 ${index + 1} 行「${row.label}」写入失败：${detail}。` +
+            `此前已写入 ${saved.length} 项，本批其余行未写入。${current}请核对物料列表后再决定是否重试。`
         )
       }
     }
