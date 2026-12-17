@@ -14,6 +14,8 @@ import {
 import { assertDemoWriteAllowed, getDemoRuntime, recordDemoMutation } from "./demo/demo-runtime.js"
 import type { DemoDataMode, DemoNetworkMode } from "./demo/demo-types.js"
 import { fallbackTemplates, seededPrinters } from "./demo-data.js"
+import { logApiRequest, logPrintStage } from "./logging/helpers.js"
+import { diagnostics } from "./logging/index.js"
 import type {
   AppContext,
   ArtifactData,
@@ -79,12 +81,81 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(input, init)
-  const json = (await response.json()) as T & JsonResponse
-  if (!response.ok) {
-    throw new Error(json.error ?? `Request failed: ${response.status}`)
+  const traceId = diagnostics.createTraceId("api")
+  const startedAt = Date.now()
+  let status: number | null = null
+  let ok = false
+  try {
+    const response = await fetch(input, init)
+    status = response.status
+    ok = response.ok
+    const json = (await response.json()) as T & JsonResponse
+    if (!response.ok) {
+      throw new Error(json.error ?? `Request failed: ${response.status}`)
+    }
+    return json
+  } finally {
+    logApiRequest(diagnostics, {
+      client: "service-api",
+      method: init?.method ?? "GET",
+      path: input,
+      status,
+      ok,
+      durationMs: Date.now() - startedAt,
+      traceId,
+    })
   }
-  return json
+}
+
+function readPrintErrorCode(error: unknown): string | null {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = error.code
+    return typeof code === "string" ? code : null
+  }
+  return null
+}
+
+/**
+ * Record both ends of a service-api print: which printer and artifact were
+ * submitted, and whether the service accepted it. Label content stays out.
+ */
+async function runServicePrintStage<T>(
+  printer: { id: string; name?: string },
+  artifactId: string | null,
+  task: () => Promise<T>
+): Promise<T> {
+  const printerName = printer.name ?? null
+  logPrintStage(diagnostics, {
+    path: "service-api",
+    stage: "submit",
+    result: "ok",
+    printerId: printer.id,
+    printerName,
+    artifactId,
+  })
+  try {
+    const result = await task()
+    logPrintStage(diagnostics, {
+      path: "service-api",
+      stage: "result",
+      result: "ok",
+      printerId: printer.id,
+      printerName,
+      artifactId,
+    })
+    return result
+  } catch (error) {
+    logPrintStage(diagnostics, {
+      path: "service-api",
+      stage: "result",
+      result: "failed",
+      printerId: printer.id,
+      printerName,
+      artifactId,
+      errorCode: readPrintErrorCode(error),
+    })
+    throw error
+  }
 }
 
 export interface ApiClient {
@@ -172,35 +243,46 @@ export class HttpApiClient implements ApiClient {
   }
 
   printArtifact(input: PrintArtifactInput): Promise<PrintResult> {
-    return requestJson(`${this.context.apiBasePath}/print/artifact`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(input),
-    })
+    return runServicePrintStage(
+      { id: input.printerId, name: input.printerName },
+      input.artifactId,
+      () =>
+        requestJson(`${this.context.apiBasePath}/print/artifact`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(input),
+        })
+    )
   }
 
   printTemplate(input: PrintTemplateInput): Promise<PrintResult> {
-    return requestJson(`${this.context.apiBasePath}/print/template`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(input),
-    })
+    return runServicePrintStage({ id: input.printerId, name: input.printerName }, null, () =>
+      requestJson(`${this.context.apiBasePath}/print/template`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+      })
+    )
   }
 
   printCanvas(input: PrintCanvasInput): Promise<PrintResult> {
-    return requestJson(`${this.context.apiBasePath}/print/canvas`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(input),
-    })
+    return runServicePrintStage({ id: input.printerId, name: input.printerName }, null, () =>
+      requestJson(`${this.context.apiBasePath}/print/canvas`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+      })
+    )
   }
 
   printSafeText(input: PrintSafeTextInput): Promise<PrintResult> {
-    return requestJson(`${this.context.apiBasePath}/print/safe-text`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(input),
-    })
+    return runServicePrintStage({ id: input.printerId, name: input.printerName }, null, () =>
+      requestJson(`${this.context.apiBasePath}/print/safe-text`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+      })
+    )
   }
 
   async readArtifactData(artifact: PreviewArtifact): Promise<ArtifactData> {

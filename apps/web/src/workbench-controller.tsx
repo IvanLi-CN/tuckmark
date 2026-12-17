@@ -55,6 +55,10 @@ import {
 } from "./lib/canvas-dimensions.js"
 import { canvasDotsToMillimeters, canvasMillimetersToDots } from "./lib/canvas-units.js"
 import { loadRecentActivity, type RecentActivityState } from "./lib/recent-activity.js"
+import type { DataDirectoryStage } from "./logging/helpers.js"
+import { diagnostics } from "./logging/index.js"
+import { sanitizeDiagnosticText } from "./logging/sanitize.js"
+import { DIAGNOSTIC_CODES } from "./logging/types.js"
 import {
   clampModelPresetToCapability,
   defaultDocumentRenderOptions,
@@ -107,6 +111,22 @@ import { archivedUserTemplatesQueryOptions, userTemplatesQueryOptions } from "./
 
 type UiPrintResult = PrintResult | BrowserPrintResult
 const SYNC_PRESET_IDS = ["shipping-wide", "ops-tag", "compact-note"] as const
+
+const DATA_DIRECTORY_TASK_STAGES: Readonly<Record<string, DataDirectoryStage>> = {
+  "pick-data-directory": "attach",
+  "replace-runtime-data": "replace",
+  "request-data-directory-permission": "permission",
+  "sync-data-directory": "sync",
+  "backup-data-directory": "backup",
+  "export-runtime-archive": "archive-export",
+  "inspect-import-archive": "archive-import",
+  "inspect-restore-backup": "restore",
+}
+
+function toDataDirectoryStage(key: string): DataDirectoryStage {
+  return DATA_DIRECTORY_TASK_STAGES[key] ?? "status"
+}
+
 const DATA_DIRECTORY_DEBOUNCE_MS = 900
 const STARTUP_RESTORE_SOFT_TIMEOUT_MS = 1500
 const PAINT_FRAME_FALLBACK_TIMEOUT_MS = 120
@@ -527,6 +547,7 @@ export function useWorkbenchController({
     runtimeStartup ? "runtime-shell" : null
   )
   const [startupCompletedStepIds, setStartupCompletedStepIds] = React.useState<StartupStepId[]>([])
+  const lastLoggedDataDirectoryErrorRef = React.useRef<string | null>(null)
   const dataDirectorySyncTimerRef = React.useRef<number | null>(null)
   const startupSplash = React.useMemo(
     () =>
@@ -594,6 +615,19 @@ export function useWorkbenchController({
     }
     const next = await getDataDirectoryStatus(coordinator.getState())
     setDataDirectoryStatus(next)
+    // The service keeps only the latest failure string; absorb it once per
+    // distinct message so /system can show why the directory stopped syncing.
+    if (next.lastError && next.lastError !== lastLoggedDataDirectoryErrorRef.current) {
+      lastLoggedDataDirectoryErrorRef.current = next.lastError
+      diagnostics.warn("data-dir", DIAGNOSTIC_CODES.dataDirectoryError, {
+        message: "数据目录状态记录了错误。",
+        data: {
+          stage: "status",
+          result: "failed",
+          errorMessage: sanitizeDiagnosticText(next.lastError),
+        },
+      })
+    }
     return next
   }, [coordinator, storyStateOverrides?.dataDirectoryStatus])
 
@@ -1006,11 +1040,21 @@ export function useWorkbenchController({
 
   const runDataDirectoryTask = React.useCallback(
     async <T,>(key: string, task: () => Promise<T>): Promise<T | undefined> => {
+      const stage = toDataDirectoryStage(key)
       setDataDirectoryBusy(key)
       setError(null)
       try {
-        return await task()
+        const result = await task()
+        diagnostics.info("data-dir", DIAGNOSTIC_CODES.dataDirectoryStage, {
+          message: "数据目录操作完成。",
+          data: { stage, result: "ok" },
+        })
+        return result
       } catch (cause) {
+        diagnostics.errorFrom("data-dir", DIAGNOSTIC_CODES.dataDirectoryError, cause, {
+          message: "数据目录操作失败。",
+          data: { stage, result: "failed" },
+        })
         setError(cause instanceof Error ? cause.message : String(cause))
         await refreshDataDirectoryStatus().catch(() => undefined)
         return undefined

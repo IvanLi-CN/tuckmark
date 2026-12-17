@@ -129,12 +129,15 @@ import { getInventoryDataDirectoryReady } from "./inventory-data-store.js"
 import { formatCanvasDimension } from "./lib/canvas-dimensions.js"
 import { canvasDotsToMillimeters, canvasMillimetersToDots } from "./lib/canvas-units.js"
 import { cn } from "./lib/utils.js"
+import { reportRouteChange, reportRouteError } from "./logging/capture.js"
+import { diagnostics } from "./logging/index.js"
 import { OutputSettingsControls, PositionedPreview } from "./output-settings-ui.js"
 import type { PwaUpdateSnapshot } from "./pwa-lifecycle.js"
 import { usePwaOfflineReadiness } from "./pwa-offline-readiness.js"
 import { applyPwaUpdate, PwaUpdateToast, usePwaUpdate } from "./pwa-update-toast.js"
 import { buildStartupSplashState, type WorkbenchHydrationState } from "./startup-contract.js"
 import { SystemDataStorageCard } from "./system-data-storage-card.js"
+import { SystemDiagnosticsCard } from "./system-diagnostics-card.js"
 import type {
   AppContext,
   CanvasDocumentPreset,
@@ -3592,6 +3595,8 @@ function SystemPage({ controller }: { controller: ReturnType<typeof useWorkbench
           onTakeOverWrites={controller.takeOverDataDirectoryWrites}
         />
 
+        <SystemDiagnosticsCard />
+
         <ArchivedTemplateManagementCard controller={controller} />
 
         <Card className="tm-panel">
@@ -4749,6 +4754,13 @@ function WorkbenchRouterErrorBoundary({ error, reset }: ErrorComponentProps) {
     queryErrorResetBoundary.reset()
   }, [queryErrorResetBoundary])
 
+  React.useEffect(() => {
+    reportRouteError(diagnostics, error, {
+      route: typeof window === "undefined" ? "/" : window.location.pathname,
+      boundary: "router",
+    })
+  }, [error])
+
   const handleRetry = React.useCallback(() => {
     queryErrorResetBoundary.reset()
     reset()
@@ -4767,11 +4779,16 @@ function WorkbenchRouterErrorBoundary({ error, reset }: ErrorComponentProps) {
     window.location.reload()
   }, [])
 
+  const handleExportDiagnostics = React.useCallback(() => {
+    void diagnostics.downloadBundle().catch(() => undefined)
+  }, [])
+
   const pathLabel = typeof window !== "undefined" ? window.location.pathname : undefined
 
   return (
     <WorkbenchRouteErrorPanel
       error={error}
+      onExportDiagnostics={handleExportDiagnostics}
       onGoHome={handleGoHome}
       onReload={handleReload}
       onRetry={handleRetry}
@@ -5023,6 +5040,16 @@ function WorkbenchRootRouteComponent() {
     }
     syncDemoSceneToPath(pathname, basePath)
   }, [basePath, pathname, runtimeMode])
+
+  const previousDiagnosticPathRef = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    const previous = previousDiagnosticPathRef.current
+    previousDiagnosticPathRef.current = pathname
+    diagnostics.setDescriptor({ route: pathname })
+    if (previous !== null) {
+      reportRouteChange(diagnostics, { from: previous, to: pathname })
+    }
+  }, [pathname])
 
   return (
     <>

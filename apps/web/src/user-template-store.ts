@@ -26,6 +26,8 @@ import { assertDemoWriteAllowed } from "./demo/demo-runtime.js"
 import { isRuntimeIndexedDbAvailable } from "./demo/runtime-storage.js"
 import { HttpRuntimeStore, isServerHttpDataSurface } from "./devd-data-client.js"
 import { normalizeCanvasDraftDocumentUnits } from "./lib/canvas-units.js"
+import { diagnostics } from "./logging/index.js"
+import { DIAGNOSTIC_CODES } from "./logging/types.js"
 import {
   createDefaultRuntimeAppSettings,
   normalizeRuntimeAppSettings,
@@ -1574,7 +1576,7 @@ async function resolveConfiguredDirectoryStore(): Promise<RuntimeStore | null> {
   return new DirectoryUserTemplateStore(handle)
 }
 
-async function resolveStore() {
+async function resolveStoreCandidate(): Promise<RuntimeStore> {
   if (isDemoRuntimeMode()) {
     // Demo keeps its own database: cross-tab draft handling behaves like the
     // product, while runtime templates and drafts stay unreachable.
@@ -1624,6 +1626,41 @@ async function resolveStore() {
     })()
   }
   return await storePromise
+}
+
+function describeRuntimeStore(store: RuntimeStore): string {
+  if (store instanceof HttpRuntimeStore) return "devd"
+  if (store instanceof DirectoryUserTemplateStore) return "data-directory"
+  if (store instanceof IndexedDbUserTemplateStore) return "indexeddb"
+  if (store instanceof MemoryUserTemplateStore) return "memory"
+  if (store.constructor.name.includes("Sqlite")) return "sqlite"
+  return "custom"
+}
+
+const loggedRuntimeStores = new WeakSet<RuntimeStore>()
+
+async function resolveStore(): Promise<RuntimeStore> {
+  try {
+    const store = await resolveStoreCandidate()
+    // `resolveStore` is on every data call; record each resolved instance once.
+    if (!loggedRuntimeStores.has(store)) {
+      loggedRuntimeStores.add(store)
+      diagnostics.info("store", DIAGNOSTIC_CODES.storeResolved, {
+        message: "运行时存储已选择。",
+        data: {
+          kind: describeRuntimeStore(store),
+          surface: isServerHttpDataSurface() ? "server-http" : "browser-static",
+          demo: isDemoRuntimeMode(),
+        },
+      })
+    }
+    return store
+  } catch (error) {
+    diagnostics.errorFrom("store", DIAGNOSTIC_CODES.storeResolveFailed, error, {
+      message: "运行时存储选择失败。",
+    })
+    throw error
+  }
 }
 
 export function getCanvasDraftSourceKey(source: CanvasDraftSource): string {

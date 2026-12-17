@@ -9,18 +9,39 @@ import { buildSvg, getTemplateById } from "../../../packages/core/src/web.js"
 
 import { compileDraftToFilledCanvasDefinition } from "./canvas-editor-model.js"
 import { HttpRuntimeStore } from "./devd-data-client.js"
+import { logApiRequest } from "./logging/helpers.js"
+import { diagnostics } from "./logging/index.js"
 
 type TemplateRuntimeStore = Pick<HttpRuntimeStore, "readTemplate">
 
 type SessionResponse = { session: AgentImportSession }
 
 async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(input, init)
-  const payload = (await response.json().catch(() => ({}))) as T & { error?: string }
-  if (!response.ok) {
-    throw new Error(payload.error ?? `Request failed: ${response.status}`)
+  const traceId = diagnostics.createTraceId("agent-import")
+  const startedAt = Date.now()
+  let status: number | null = null
+  let ok = false
+  try {
+    const response = await fetch(input, init)
+    status = response.status
+    ok = response.ok
+    const payload = (await response.json().catch(() => ({}))) as T & { error?: string }
+    if (!response.ok) {
+      throw new Error(payload.error ?? `Request failed: ${response.status}`)
+    }
+    return payload
+  } finally {
+    // The agent-import key travels in a header; only method/path/status leave here.
+    logApiRequest(diagnostics, {
+      client: "agent-import",
+      method: init?.method ?? "GET",
+      path: input,
+      status,
+      ok,
+      durationMs: Date.now() - startedAt,
+      traceId,
+    })
   }
-  return payload
 }
 
 export interface AgentImportClient {

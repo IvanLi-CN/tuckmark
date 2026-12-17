@@ -1,3 +1,6 @@
+import { logApiRequest, sanitizeApiPath } from "./logging/helpers.js"
+import { diagnostics } from "./logging/index.js"
+import { DIAGNOSTIC_CODES } from "./logging/types.js"
 import {
   createDefaultRuntimeAppSettings,
   normalizeRuntimeAppSettings,
@@ -35,6 +38,29 @@ type PendingAutosave = {
     resolve: (value: CanvasWorkingCopyIndexEntry) => void
     reject: (error: unknown) => void
   }>
+}
+
+type DevdFailureBody = {
+  readonly code?: string
+  readonly actualRevision?: number
+  readonly error?: string
+}
+
+function readDevdFailureBody(value: unknown): DevdFailureBody {
+  if (typeof value !== "object" || value === null) {
+    return {}
+  }
+  const failure: { code?: string; actualRevision?: number; error?: string } = {}
+  if ("code" in value && typeof value.code === "string") {
+    failure.code = value.code
+  }
+  if ("actualRevision" in value && typeof value.actualRevision === "number") {
+    failure.actualRevision = value.actualRevision
+  }
+  if ("error" in value && typeof value.error === "string") {
+    failure.error = value.error
+  }
+  return failure
 }
 
 const AUTOSAVE_COALESCE_MS = 150
@@ -96,16 +122,47 @@ export class DevdDataClient {
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
-    const response = await fetch(`/api/data${path}`, init)
-    const body = (await response.json()) as any
-    if (!response.ok) {
-      if (response.status === 409 && body.code === "revision_conflict") {
-        this.rememberRevision(body.actualRevision)
-        throw new DevdDataConflictError(body.actualRevision, body.error)
+    const traceId = diagnostics.createTraceId("devd")
+    const startedAt = Date.now()
+    const requestPath = sanitizeApiPath(`/api/data${path}`)
+    let status: number | null = null
+    let ok = false
+    try {
+      const response = await fetch(`/api/data${path}`, init)
+      status = response.status
+      ok = response.ok
+      const body: unknown = await response.json()
+      if (!response.ok) {
+        const failure = readDevdFailureBody(body)
+        if (response.status === 409 && failure.code === "revision_conflict") {
+          const actualRevision = failure.actualRevision ?? this.revision ?? 0
+          this.rememberRevision(actualRevision)
+          diagnostics.warn("store", DIAGNOSTIC_CODES.storeRevisionConflict, {
+            message: "DEVD 数据修订冲突。",
+            traceId,
+            data: {
+              source: "devd-data",
+              path: requestPath,
+              method: init?.method ?? "GET",
+            },
+          })
+          throw new DevdDataConflictError(actualRevision, failure.error ?? "DEVD 数据修订冲突。")
+        }
+        throw new Error(failure.error ?? `DEVD data request failed (${response.status}).`)
       }
-      throw new Error(body.error ?? `DEVD data request failed (${response.status}).`)
+      // The DEVD contract owns this shape; callers read it through typed APIs.
+      return body as T
+    } finally {
+      logApiRequest(diagnostics, {
+        client: "devd-data",
+        method: init?.method ?? "GET",
+        path: requestPath,
+        status,
+        ok,
+        durationMs: Date.now() - startedAt,
+        traceId,
+      })
     }
-    return body as T
   }
 
   private enqueueMutation<T>(operation: () => Promise<T>): Promise<T> {
