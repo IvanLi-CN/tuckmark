@@ -18,6 +18,8 @@ export type InventoryImportItem = {
   readonly deviceDetails: string
   readonly matrixCode: string
   readonly packagingRemark: string
+  /** Inbound stock to add after the material is saved; null means metadata only. */
+  readonly quantity: number | null
 }
 
 const ITEM_TEXT_FIELDS = [
@@ -39,6 +41,20 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function readText(value: unknown): string {
   return typeof value === "string" ? value.trim() : ""
+}
+
+function readQuantity(value: unknown, index: number): number | null {
+  if (value === null || value === undefined || value === "") {
+    return null
+  }
+  if (typeof value !== "number" && !(typeof value === "string" && /^\d+$/u.test(value.trim()))) {
+    throw new Error(`第 ${index + 1} 个条目的 quantity 必须是正整数。`)
+  }
+  const quantity = typeof value === "number" ? value : Number(value.trim())
+  if (!Number.isSafeInteger(quantity) || quantity <= 0) {
+    throw new Error(`第 ${index + 1} 个条目的 quantity 必须是正整数。`)
+  }
+  return quantity
 }
 
 /** Row identity inside one batch; the view and the verdicts share it. */
@@ -81,6 +97,7 @@ export function readInventoryImportItems(input: unknown): InventoryImportItem[] 
       deviceDetails: readText(row.deviceDetails),
       matrixCode: readText(row.matrixCode),
       packagingRemark: readText(row.packagingRemark),
+      quantity: readQuantity(row.quantity, index),
     }
   })
 }
@@ -100,7 +117,12 @@ export function buildInventoryImportBatch(
     kind: "inventory-import",
     source,
     items: items.map((item, index): AssistantApprovalItem => {
-      const detail = [item.baseName, item.packageName, item.variantName]
+      const detail = [
+        item.baseName,
+        item.packageName,
+        item.variantName,
+        item.quantity === null ? "" : `数量 ${item.quantity}`,
+      ]
         .filter((value) => value.length > 0)
         .join(" · ")
       const fields: Record<string, string> = {}
@@ -112,6 +134,9 @@ export function buildInventoryImportBatch(
         if (value) {
           fields[key] = value
         }
+      }
+      if (item.quantity !== null) {
+        fields.quantity = String(item.quantity)
       }
       return { id: inventoryItemId(index), label: item.fullName, detail: detail || null, fields }
     }),
@@ -152,7 +177,11 @@ export function tallyVerdicts(
 }
 
 export type InventoryImportOutcome = {
-  readonly saved: readonly { readonly id: string; readonly fullName: string }[]
+  readonly saved: readonly {
+    readonly id: string
+    readonly fullName: string
+    readonly quantity: number | null
+  }[]
   readonly skipped: readonly { readonly label: string; readonly reason: string | null }[]
   readonly problems: readonly { readonly label: string; readonly reason: string | null }[]
 }
@@ -201,11 +230,15 @@ function verdictsByRow(
 export async function runInventoryImport(
   items: readonly InventoryImportItem[],
   verdicts: readonly AssistantApprovalItemVerdict[],
-  save: (item: InventoryImportItem) => Promise<{ readonly id: string; readonly fullName: string }>
+  save: (item: InventoryImportItem) => Promise<{ readonly id: string; readonly fullName: string }>,
+  restock?: (
+    item: InventoryImportItem,
+    material: { readonly id: string; readonly fullName: string }
+  ) => Promise<{ readonly id: string; readonly fullName: string }>
 ): Promise<InventoryImportOutcome> {
   const batch = buildInventoryImportBatch(items, null)
   const byItem = verdictsByRow(batch.items, verdicts)
-  const saved: { id: string; fullName: string }[] = []
+  const saved: { id: string; fullName: string; quantity: number | null }[] = []
   const skipped: { label: string; reason: string | null }[] = []
   const problems: { label: string; reason: string | null }[] = []
   for (const [index, item] of items.entries()) {
@@ -217,17 +250,27 @@ export async function runInventoryImport(
     } else if (verdict.decision === "problem") {
       problems.push({ label: row.label, reason })
     } else if (verdict.decision === "add") {
+      let material: { id: string; fullName: string } | undefined
       try {
-        const material = await save(item)
-        saved.push({ id: material.id, fullName: material.fullName })
+        if (item.quantity !== null && restock === undefined) {
+          throw new Error("该批次没有配置入库数量写入。")
+        }
+        material = await save(item)
+        const stored =
+          item.quantity === null || restock === undefined ? material : await restock(item, material)
+        saved.push({ id: stored.id, fullName: stored.fullName, quantity: item.quantity })
       } catch (error) {
         // A batch is not one transaction: the rows before this one are already
         // stored. Say exactly how far it got so the next step is a check of the
         // material list, not a blind replay that writes those rows twice.
+        const detail = error instanceof Error ? error.message : String(error)
+        const current =
+          material === undefined
+            ? "本行未写入。"
+            : `本行物料 ${material.id} 已保存，库存调整可能未生效；请先核对物料当前库存，重试该行时带上该物料 id。`
         throw new Error(
-          `第 ${index + 1} 行「${row.label}」保存失败：${
-            error instanceof Error ? error.message : String(error)
-          }。此前已写入 ${saved.length} 项，本批其余行未写入；请核对物料列表后再决定是否重试。`
+          `第 ${index + 1} 行「${row.label}」写入失败：${detail}。` +
+            `此前已写入 ${saved.length} 项，本批其余行未写入。${current}请核对物料列表后再决定是否重试。`
         )
       }
     }

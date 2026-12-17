@@ -12,7 +12,6 @@ import {
   agentImportEventSchema,
   agentImportItemSchema,
   agentImportProposalSchema,
-  agentImportRecommendedUseSchema,
   agentImportSessionSchema,
   agentImportTemplateSchema,
   applyInventoryAdjustment,
@@ -23,19 +22,10 @@ import {
 } from "@tuckmark/inventory"
 import { z } from "zod"
 
-import { DevdDataService } from "./devd-data-service.js"
+import { DevdDataService, templateRecordSchema } from "./devd-data-service.js"
 
 const SESSION_TTL_MS = 30 * 60 * 1000
 const SECRET_BYTES = 32
-const sharedTemplateRecordSchema = z
-  .object({
-    id: z.string().min(1),
-    name: z.string().min(1),
-    archivedAt: z.string().nullable().optional(),
-    currentVersionId: z.string().min(1),
-    recommendedUse: agentImportRecommendedUseSchema.optional(),
-  })
-  .strict()
 
 const sharedTemplateVersionSchema = z.object({
   document: z.object({
@@ -446,7 +436,7 @@ export class AgentImportService {
         templateIds.map(async (templateId) => {
           const root = path.join(this.dataDir, "templates", safeFilename(templateId))
           try {
-            const record = sharedTemplateRecordSchema.parse(
+            const record = templateRecordSchema.parse(
               JSON.parse(await readFile(path.join(root, "template.json"), "utf8"))
             )
             if (record.archivedAt) {
@@ -468,7 +458,7 @@ export class AgentImportService {
                 ...field,
                 required: false,
               })),
-              recommendedUse: record.recommendedUse,
+              recommendedUse: record.recommendedUse?.trim() || undefined,
             })
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code === "ENOENT") {

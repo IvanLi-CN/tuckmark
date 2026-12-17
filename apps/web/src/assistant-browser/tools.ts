@@ -432,7 +432,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
 
     inventory_import_materials: tool({
       description:
-        "Create or update several inventory materials in one approved batch. The user reviews every row in the approval card and marks it add, skip, or problem with an optional reason; only add rows are saved, and skipped or problem rows come back with the user's reason so the corrected row can be resubmitted. Prefer this over repeated inventory_save_material calls whenever a turn creates or updates more than one material. Requires user approval before execution.",
+        "Create or update several inventory materials in one approved batch. Each item may carry a positive quantity, which is recorded as an inbound stock adjustment after the material is saved; omit it for metadata-only rows. The user reviews every row in the approval card and marks it add, skip, or problem with an optional reason; only add rows are written, and skipped or problem rows come back with the user's reason so the corrected row can be resubmitted. Prefer this over repeated inventory_save_material calls whenever a turn creates or updates more than one material. Requires user approval before execution.",
       inputSchema: jsonSchema({
         type: "object",
         properties: {
@@ -453,6 +453,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
                 deviceDetails: { type: "string" },
                 matrixCode: { type: "string" },
                 packagingRemark: { type: "string" },
+                quantity: { type: "integer", minimum: 1 },
               },
               required: ["fullName"],
               additionalProperties: false,
@@ -476,14 +477,33 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         }
         // A batch can stop halfway and the error names how far it got; the
         // verdicts are already gone, so retrying needs a fresh approval.
-        const outcome = await runInventoryImport(items, verdicts, (item) =>
-          saveInventoryMaterial(toInventorySaveArgs(item))
+        const source = readInventoryImportSource(input)
+        const outcome = await runInventoryImport(
+          items,
+          verdicts,
+          (item) => saveInventoryMaterial(toInventorySaveArgs(item)),
+          async (item, material) => {
+            if (item.quantity === null) {
+              return material
+            }
+            const adjusted = await applyInventoryMaterialAdjustment({
+              materialId: material.id,
+              input: {
+                kind: "in",
+                quantity: item.quantity,
+                note: source ?? "",
+                actor: "assistant",
+              },
+            })
+            return adjusted.material
+          }
         )
         return json({
-          source: readInventoryImportSource(input),
+          source,
           saved: outcome.saved.map((material) => ({
             id: material.id,
             fullName: material.fullName,
+            quantity: material.quantity,
             link: `/inventory/${encodeURIComponent(material.id)}`,
           })),
           skipped: outcome.skipped,

@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net"
 export type ToolMode =
   | "templates_save"
   | "inventory_save_material"
+  | "inventory_import_materials"
   | "print_execute"
   | "templates_list"
 
@@ -81,7 +82,19 @@ export async function startToolProvider(mode: ToolMode): Promise<ToolProvider> {
               ? // `print_execute` takes an artifact and a printer; the inventory
                 // arguments below would fail schema use before the print path.
                 { artifactId: "e2e-artifact", printerId: "e2e-printer" }
-              : { fullName: "E2E Material", baseName: "E2E" }
+              : mode === "inventory_import_materials"
+                ? {
+                    source: "e2e-orders.xlsx",
+                    items: [
+                      {
+                        fullName: "E2E Imported Material",
+                        baseName: "E2E-IMPORT",
+                        packageName: "SOT-23",
+                        quantity: 39,
+                      },
+                    ],
+                  }
+                : { fullName: "E2E Material", baseName: "E2E" }
         const chunk = {
           id: "chatcmpl-tool-e2e",
           object: "chat.completion.chunk",

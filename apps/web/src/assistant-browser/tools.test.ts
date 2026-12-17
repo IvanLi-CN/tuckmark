@@ -1,7 +1,31 @@
 import { describe, expect, it, vi } from "vitest"
 
 import type { ApiClient } from "../api-client.js"
+import { setApprovalVerdicts } from "./approval-decisions.js"
 import { createAssistantTools, WRITE_TOOL_NAMES } from "./tools.js"
+
+const inventoryStore = vi.hoisted(() => ({
+  save: vi.fn(async (args: { fullName: string }) => ({
+    id: `material-${args.fullName}`,
+    fullName: args.fullName,
+    currentQuantity: 0,
+  })),
+  adjust: vi.fn(async (args: { materialId: string; input: { quantity: number } }) => ({
+    material: {
+      id: args.materialId,
+      fullName: "TPS62933DRLR",
+      currentQuantity: args.input.quantity,
+    },
+    adjustment: { id: "adjustment-1" },
+  })),
+}))
+
+vi.mock("../inventory-data-store.js", () => ({
+  saveInventoryMaterial: inventoryStore.save,
+  applyInventoryMaterialAdjustment: inventoryStore.adjust,
+  listInventoryMaterials: vi.fn(async () => []),
+  readInventoryMaterial: vi.fn(async () => null),
+}))
 
 /** Every write tool says so in its own description. */
 const APPROVAL_MARKER = "Requires user approval"
@@ -132,5 +156,34 @@ describe("browser assistant tools", () => {
     await expect(
       execute?.({ package: TEMPLATE_PACKAGE, templateId: "shipping-compact" })
     ).rejects.toThrow(/不存在/u)
+  })
+
+  it("records the imported quantity after saving the material", async () => {
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+    })
+    setApprovalVerdicts("call-import", [])
+    const execute = tools.inventory_import_materials?.execute as
+      | ((input: unknown, options: unknown) => Promise<unknown>)
+      | undefined
+    const result = await execute?.(
+      { source: "订单数据 (3).xlsx", items: [{ fullName: "TPS62933DRLR", quantity: 39 }] },
+      { toolCallId: "call-import" }
+    )
+    expect(inventoryStore.save).toHaveBeenCalledWith({ fullName: "TPS62933DRLR" })
+    expect(inventoryStore.adjust).toHaveBeenCalledWith({
+      materialId: "material-TPS62933DRLR",
+      input: { kind: "in", quantity: 39, note: "订单数据 (3).xlsx", actor: "assistant" },
+    })
+    expect(result).toMatchObject({
+      saved: [{ id: "material-TPS62933DRLR", fullName: "TPS62933DRLR", quantity: 39 }],
+      counts: { saved: 1 },
+    })
   })
 })
