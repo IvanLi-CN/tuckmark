@@ -1,4 +1,9 @@
-import { logApiRequest, sanitizeApiPath } from "./logging/helpers.js"
+import {
+  logApiRequest,
+  readEchoedDiagnosticRequestId,
+  sanitizeApiPath,
+  withDiagnosticRequestId,
+} from "./logging/helpers.js"
 import { diagnostics } from "./logging/index.js"
 import { DIAGNOSTIC_CODES } from "./logging/types.js"
 import {
@@ -127,8 +132,10 @@ export class DevdDataClient {
     const requestPath = sanitizeApiPath(`/api/data${path}`)
     let status: number | null = null
     let ok = false
+    let requestId: string | null = null
     try {
-      const response = await fetch(`/api/data${path}`, init)
+      const response = await fetch(`/api/data${path}`, withDiagnosticRequestId(init, traceId))
+      requestId = readEchoedDiagnosticRequestId(response)
       status = response.status
       ok = response.ok
       const body: unknown = await response.json()
@@ -161,6 +168,7 @@ export class DevdDataClient {
         ok,
         durationMs: Date.now() - startedAt,
         traceId,
+        requestId,
       })
     }
   }

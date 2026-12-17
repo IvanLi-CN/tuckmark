@@ -42,6 +42,9 @@ built-in.
   - `drafts/preset-template/<presetId>.json`
   - `backups/manual/*.zip`
   - `backups/protection/*.zip`
+  - `logs/devd-YYYYMMDD*.jsonl` and `logs/web-YYYYMMDD*.jsonl` for bounded,
+    metadata-only diagnostics (5 MB segments, 7-day retention); `logs/` is
+    excluded from export archives, backups, restore and archive replacement
 - `manifest.json` records schema version, timestamps, source metadata, and
   aggregate counts for the current runtime and inventory snapshot: templates,
   versions, working copies, materials, and adjustments.

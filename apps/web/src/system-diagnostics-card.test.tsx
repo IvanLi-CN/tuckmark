@@ -44,7 +44,19 @@ describe("system diagnostics card", () => {
     expect(document.body.textContent).toContain("最近错误")
     expect(document.body.textContent).toContain("导出诊断包")
     expect(document.body.textContent).toContain("清除诊断日志")
+    await act(async () => {
+      await flush(16)
+    })
+
     expect(document.body.textContent).toContain("不会自动上传")
+    expect(document.body.textContent).toContain("数据目录日志")
+    expect(document.body.textContent).toContain("数据目录模式")
+
+    const toggle = document.querySelector('[role="switch"]')
+    expect(toggle).not.toBeNull()
+    expect(toggle?.getAttribute("aria-checked")).toBe("false")
+    expect(document.body.textContent).toContain("日志文件")
+    expect(document.body.textContent).toContain("尚未写入")
   })
 
   it("asks for confirmation before clearing diagnostics", async () => {

@@ -597,6 +597,9 @@ output.
     - `drafts/preset-template/<presetId>.json`
     - `backups/manual/*.zip`
     - `backups/protection/*.zip`
+    - `logs/web-YYYYMMDD*.jsonl` for optional, metadata-only diagnostics (5 MB
+      segments, 7-day retention); `logs/` is excluded from ZIP export, backups
+      and restore
   - `manifest.json` records the schema version, snapshot timestamps, source,
     and aggregate counts for the current runtime template snapshot: templates,
     versions, and working copies

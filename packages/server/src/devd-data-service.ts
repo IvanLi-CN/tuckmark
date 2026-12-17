@@ -860,6 +860,11 @@ export class DevdDataService {
     return root ? new DevdDataService(path.resolve(root)) : null
   }
 
+  /** Absolute root the diagnostics service uses for its `logs/` directory. */
+  get dataDirectory(): string {
+    return this.dataDir
+  }
+
   subscribe(listener: (event: DevdDataRevisionEvent) => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
@@ -1914,6 +1919,11 @@ export class DevdDataService {
     const normalized = relativePath.replaceAll("\\", "/")
     if (normalized.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
       throw new Error("Invalid data path.")
+    }
+    // Diagnostic logs are service-owned: business transactions, backups and
+    // restores must never read, replace or delete them.
+    if (normalized === "logs" || normalized.startsWith("logs/")) {
+      throw new Error("Diagnostic logs are outside the business data tree.")
     }
     const resolved = path.resolve(this.dataDir, normalized)
     if (!resolved.startsWith(`${path.resolve(this.dataDir)}${path.sep}`))

@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest"
-
+import type { DiagnosticEvent } from "./diagnostics.js"
 import {
   describeDiagnosticError,
+  diagnosticLogFileName,
+  parseDiagnosticEvent,
+  parseDiagnosticLogFileName,
   sanitizeDiagnosticData,
   sanitizeDiagnosticEvent,
   sanitizeDiagnosticMessage,
+  sanitizeDiagnosticRequestId,
   sanitizeDiagnosticText,
   sanitizeDiagnosticUrl,
-} from "./sanitize.js"
-import type { DiagnosticEvent } from "./types.js"
+} from "./diagnostics.js"
 
 describe("diagnostic sanitization", () => {
   it("strips query, fragment and userinfo from URL-shaped values", () => {
@@ -40,6 +43,7 @@ describe("diagnostic sanitization", () => {
       templateText: "秘密模板内容",
       inventory: "库存内容",
       label: "标签内容",
+      headers: "authorization: bearer",
       nested: { unsafe: true } as never,
       undefinedValue: undefined as never,
     })
@@ -80,5 +84,68 @@ describe("diagnostic sanitization", () => {
     const sanitized = sanitizeDiagnosticEvent(event)
     expect(sanitized.message).not.toContain("sk-test-abcdefg")
     expect(sanitized.data).toEqual({ path: "/api/templates" })
+  })
+})
+
+describe("diagnostic request id and log file helpers", () => {
+  it("accepts bounded opaque request ids and rejects anything else", () => {
+    expect(sanitizeDiagnosticRequestId("api-m4x9-1")).toBe("api-m4x9-1")
+    expect(sanitizeDiagnosticRequestId("  trace-0123-abcdef  ")).toBe("trace-0123-abcdef")
+    expect(sanitizeDiagnosticRequestId("short")).toBeNull()
+    expect(sanitizeDiagnosticRequestId("has spaces in it")).toBeNull()
+    expect(sanitizeDiagnosticRequestId("bad/id")).toBeNull()
+    expect(sanitizeDiagnosticRequestId("a".repeat(81))).toBeNull()
+    expect(sanitizeDiagnosticRequestId(null)).toBeNull()
+  })
+
+  it("names daily segments and parses them back", () => {
+    const date = new Date("2026-12-17T23:59:59.000Z")
+    expect(diagnosticLogFileName("devd", date)).toBe("devd-20261217.jsonl")
+    expect(diagnosticLogFileName("web", date, 1)).toBe("web-20261217-01.jsonl")
+    expect(parseDiagnosticLogFileName("devd-20261217.jsonl")).toEqual({
+      source: "devd",
+      dateStamp: "20261217",
+      segment: 0,
+    })
+    expect(parseDiagnosticLogFileName("web-20261217-12.jsonl")).toEqual({
+      source: "web",
+      dateStamp: "20261217",
+      segment: 12,
+    })
+    expect(parseDiagnosticLogFileName("other-20261217.jsonl")).toBeNull()
+    expect(parseDiagnosticLogFileName("../devd-20261217.jsonl")).toBeNull()
+  })
+
+  it("parses untrusted events, normalizes timestamps and drops denied data", () => {
+    const parsed = parseDiagnosticEvent({
+      id: "event-1",
+      timestamp: "2026-12-17T08:00:00+08:00",
+      level: "warn",
+      scope: "api",
+      code: "api.request",
+      message: "Bearer SENTINEL-TOKEN",
+      traceId: "trace-1",
+      data: {
+        method: "GET",
+        path: "/api/data/status?token=SENTINEL",
+        apiKey: "SENTINEL-KEY",
+        headers: "SENTINEL-HEADERS",
+        nested: { nope: true },
+      },
+    })
+    expect(parsed).toEqual({
+      id: "event-1",
+      timestamp: "2026-12-17T00:00:00.000Z",
+      level: "warn",
+      scope: "api",
+      code: "api.request",
+      message: "credential [redacted]",
+      traceId: "trace-1",
+      data: { method: "GET", path: "/api/data/status" },
+    })
+    expect(parseDiagnosticEvent({ ...parsed, level: "critical" })).toBeNull()
+    expect(parseDiagnosticEvent({ ...parsed, scope: "network" })).toBeNull()
+    expect(parseDiagnosticEvent({ ...parsed, timestamp: "not-a-date" })).toBeNull()
+    expect(parseDiagnosticEvent("nope")).toBeNull()
   })
 })

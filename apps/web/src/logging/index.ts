@@ -1,11 +1,32 @@
+import {
+  sanitizeDiagnosticText,
+  sanitizeDiagnosticUrl,
+} from "../../../../packages/core/src/diagnostics.js"
 import type { AppMode, AppSurface } from "../types.js"
 import { installGlobalDiagnosticCapture } from "./capture.js"
+import { DiagnosticsDataDirectoryPersistence } from "./data-directory.js"
 import { readDiagnosticBuildMetadata } from "./environment.js"
 import { DiagnosticLogger } from "./logger.js"
-import { sanitizeDiagnosticText, sanitizeDiagnosticUrl } from "./sanitize.js"
 import { DIAGNOSTIC_CODES } from "./types.js"
 
 export const diagnostics = new DiagnosticLogger()
+
+/**
+ * Opt-in persistence into the DEVD data directory. Off by default; the `/system`
+ * card flips it, and a failed sink degrades to browser-only with one warn.
+ */
+export const diagnosticsDataDirectory = new DiagnosticsDataDirectoryPersistence({
+  onChange: () => diagnostics.notifyStatusChanged(),
+  onDegraded: (reason) => {
+    diagnostics.warn("app", DIAGNOSTIC_CODES.diagnosticsPersistDegraded, {
+      message: "数据目录诊断日志不可用，已回退为仅浏览器日志。",
+      data: { reason, mode: "browser-only" },
+    })
+  },
+})
+
+diagnostics.setSecondarySink(diagnosticsDataDirectory)
+diagnostics.setServerEventsSource(() => diagnosticsDataDirectory.readServerEvents())
 
 let bootstrapped = false
 
@@ -30,6 +51,7 @@ export function initializeDiagnostics(input: {
     mode: input.mode,
     route,
   })
+  diagnosticsDataDirectory.configure({ surface: input.surface, mode: input.mode })
   if (bootstrapped) {
     return
   }
@@ -51,12 +73,13 @@ export function initializeDiagnostics(input: {
   void diagnostics.start()
 }
 
+export * from "../../../../packages/core/src/diagnostics.js"
 export * from "./bundle.js"
 export * from "./capture.js"
+export * from "./data-directory.js"
 export * from "./environment.js"
 export * from "./helpers.js"
 export * from "./idb-sink.js"
 export * from "./logger.js"
 export * from "./ring-buffer.js"
-export * from "./sanitize.js"
 export * from "./types.js"

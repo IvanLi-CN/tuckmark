@@ -1,5 +1,5 @@
+import { sanitizeDiagnosticUrl } from "../../../../packages/core/src/diagnostics.js"
 import type { AppMode, AppSurface } from "../types.js"
-import { sanitizeDiagnosticUrl } from "./sanitize.js"
 import type { DiagnosticRuntimeDescriptor } from "./types.js"
 import { DIAGNOSTICS_ENVIRONMENT_SCHEMA } from "./types.js"
 

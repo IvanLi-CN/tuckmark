@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { InventoryAdjustment, InventoryMaterial } from "@tuckmark/inventory"
 import React from "react"
-
+import { sanitizeDiagnosticText } from "../../../packages/core/src/diagnostics.js"
 import { type ApiClient, createApiClient, loadSetup } from "./api-client.js"
 import type { AppLaunchSplashStep } from "./app-launch-splash.js"
 import {
@@ -57,7 +57,6 @@ import { canvasDotsToMillimeters, canvasMillimetersToDots } from "./lib/canvas-u
 import { loadRecentActivity, type RecentActivityState } from "./lib/recent-activity.js"
 import type { DataDirectoryStage } from "./logging/helpers.js"
 import { diagnostics } from "./logging/index.js"
-import { sanitizeDiagnosticText } from "./logging/sanitize.js"
 import { DIAGNOSTIC_CODES } from "./logging/types.js"
 import {
   clampModelPresetToCapability,

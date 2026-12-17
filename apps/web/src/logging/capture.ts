@@ -1,5 +1,8 @@
+import {
+  describeDiagnosticError,
+  sanitizeDiagnosticUrl,
+} from "../../../../packages/core/src/diagnostics.js"
 import type { DiagnosticLogger } from "./logger.js"
-import { describeDiagnosticError, sanitizeDiagnosticUrl } from "./sanitize.js"
 import { DIAGNOSTIC_CODES } from "./types.js"
 
 export type DiagnosticCaptureTarget = {

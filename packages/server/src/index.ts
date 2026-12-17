@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http"
 import { createConnection, type Socket as TcpSocket } from "node:net"
@@ -8,8 +9,18 @@ import {
   type BatchPreviewRequest,
   type CanvasDraftRecord,
   compileCanvasDraftToDirectCanvas,
+  DIAGNOSTIC_CODES,
+  DIAGNOSTIC_LOG_RETENTION_DAYS,
+  DIAGNOSTIC_LOG_SEGMENT_BYTES,
+  DIAGNOSTIC_REQUEST_ID_HEADER,
+  DIAGNOSTICS_BATCH_MAX_BYTES,
+  DIAGNOSTICS_BATCH_MAX_EVENTS,
+  DIAGNOSTICS_EVENTS_DEFAULT_LIMIT,
+  DIAGNOSTICS_EVENTS_MAX_LIMIT,
+  DIAGNOSTICS_LOG_DIR,
   type DirectCanvasPreviewRequest,
   directCanvasSchema,
+  isDiagnosticScope,
   type PreviewRequest,
   type PrintBatchRequest,
   type PrintByArtifactRequest,
@@ -20,6 +31,7 @@ import {
   type SafeTextLabelInput,
   type SyncState,
   safeTextLabelSchema,
+  sanitizeDiagnosticRequestId,
   syncRecordSchema,
   syncStateSchema,
   type TemplateUsageRecord,
@@ -43,6 +55,7 @@ import {
   DevdDataService,
   DevdDataUnavailableError,
 } from "./devd-data-service.js"
+import { DevdDiagnosticsService } from "./diagnostics.js"
 import {
   EMBEDDED_WEB_CONTROL_PATHS,
   resolveEmbeddedWebAssets,
@@ -240,8 +253,86 @@ const fulfillAgentImportTemplateSchema = z.object({
   input: z.record(z.string(), z.string()),
 })
 
+const diagnosticsEventSchema = z
+  .object({
+    id: z.string().min(1).max(120),
+    timestamp: z.string().min(1).max(64),
+    level: z.enum(["debug", "info", "warn", "error"]),
+    scope: z.string().refine(isDiagnosticScope, "Unknown diagnostic scope."),
+    code: z.string().min(1).max(120),
+    message: z.string().max(4_000).nullish(),
+    traceId: z.string().max(120).nullish(),
+    data: z
+      .record(z.string(), z.union([z.string().max(2_000), z.number(), z.boolean(), z.null()]))
+      .optional(),
+  })
+  .strict()
+
+const diagnosticsBatchSchema = z
+  .object({ events: z.array(diagnosticsEventSchema).max(DIAGNOSTICS_BATCH_MAX_EVENTS) })
+  .strict()
+
+function parseDiagnosticsLimit(value: unknown): number | null {
+  if (value === undefined) {
+    return DIAGNOSTICS_EVENTS_DEFAULT_LIMIT
+  }
+  if (typeof value !== "string" || !/^\d+$/u.test(value)) {
+    return null
+  }
+  const limit = Number.parseInt(value, 10)
+  return limit >= 1 && limit <= DIAGNOSTICS_EVENTS_MAX_LIMIT ? limit : null
+}
+
+type DiagnosticsLocals = {
+  diagnosticsService?: DevdDiagnosticsService | null
+  diagnosticRequestId?: string
+}
+
+function resolveDataDirectoryStage(pathname: string): string {
+  if (pathname.includes("/archive/import")) return "archive-import"
+  if (pathname.includes("/archive")) return "archive-export"
+  if (pathname.includes("/backups")) return "backup"
+  if (pathname.includes("/runtime") || pathname.includes("/inventory")) return "sync"
+  return "status"
+}
+
+/**
+ * Record a handler failure as sanitized metadata only: name, code, message and
+ * the request path. Request/response bodies and headers never enter here.
+ */
+function recordHandlerFailure(
+  res: express.Response,
+  error: unknown,
+  scope: "api" | "data-dir",
+  level: "warn" | "error"
+): void {
+  const locals = res.locals as DiagnosticsLocals
+  const service = locals.diagnosticsService ?? null
+  if (!service || error instanceof z.ZodError) {
+    return
+  }
+  const pathname = res.req?.path ?? ""
+  service.recordFailure({
+    scope,
+    code: scope === "data-dir" ? DIAGNOSTIC_CODES.dataDirectoryError : DIAGNOSTIC_CODES.serverError,
+    level,
+    error,
+    requestId: locals.diagnosticRequestId ?? null,
+    message: scope === "data-dir" ? "数据目录操作失败。" : "服务请求处理失败。",
+    data: {
+      method: res.req?.method ?? "",
+      path: pathname,
+      ...(locals.diagnosticRequestId === undefined
+        ? {}
+        : { requestId: locals.diagnosticRequestId }),
+      ...(scope === "data-dir" ? { stage: resolveDataDirectoryStage(pathname) } : {}),
+    },
+  })
+}
+
 function sendError(res: express.Response, error: unknown): void {
   const message = error instanceof Error ? error.message : "Unknown error"
+  recordHandlerFailure(res, error, "api", "warn")
   res.status(400).json({ status: "error", error: message })
 }
 
@@ -250,6 +341,7 @@ export type CreateAppOptions = {
   clientAddress?: (request: express.Request) => string | undefined
   devdConfigService?: DevdConfigService | null
   devdDataService?: DevdDataService | null
+  diagnosticsService?: DevdDiagnosticsService | null
 }
 
 function requireDevdDataService(service: DevdDataService | null): DevdDataService {
@@ -277,6 +369,7 @@ function sendDataError(res: express.Response, error: unknown): void {
     return
   }
   if (error instanceof DevdDataUnavailableError) {
+    recordHandlerFailure(res, error, "data-dir", "warn")
     res.status(503).json({ status: "error", code: error.code, error: error.message })
     return
   }
@@ -284,7 +377,9 @@ function sendDataError(res: express.Response, error: unknown): void {
     res.status(400).json({ status: "error", code: "validation_error", error: error.message })
     return
   }
-  sendError(res, error)
+  recordHandlerFailure(res, error, "data-dir", "error")
+  const message = error instanceof Error ? error.message : "Unknown error"
+  res.status(400).json({ status: "error", error: message })
 }
 
 const runtimeDataCommandSchema = z.enum([
@@ -365,6 +460,48 @@ export function createApp(
   app.use(cors())
   app.use(express.json({ limit: "10mb" }))
 
+  const diagnosticsService =
+    options.diagnosticsService ??
+    (devdDataService ? new DevdDiagnosticsService(devdDataService.dataDirectory) : null)
+
+  // Request correlation: accept an opaque Web-generated id or generate one,
+  // echo it on every response, and record metadata-only request events.
+  app.use((req, res, next) => {
+    const requestId =
+      sanitizeDiagnosticRequestId(req.header(DIAGNOSTIC_REQUEST_ID_HEADER)) ?? randomUUID()
+    const locals = res.locals as DiagnosticsLocals
+    locals.diagnosticRequestId = requestId
+    locals.diagnosticsService = diagnosticsService
+    res.setHeader(DIAGNOSTIC_REQUEST_ID_HEADER, requestId)
+    next()
+  })
+
+  app.use((req, res, next) => {
+    if (!diagnosticsService) {
+      next()
+      return
+    }
+    const { path } = req
+    const tracked =
+      (path.startsWith("/api/data") || path.startsWith("/api/agent-import")) &&
+      path !== "/api/data/events"
+    if (!tracked) {
+      next()
+      return
+    }
+    const startedAt = Date.now()
+    res.on("finish", () => {
+      diagnosticsService.recordRequest({
+        method: req.method,
+        path,
+        status: res.statusCode,
+        durationMs: Date.now() - startedAt,
+        requestId: (res.locals as DiagnosticsLocals).diagnosticRequestId ?? randomUUID(),
+      })
+    })
+    next()
+  })
+
   const requireLocalAppOrigin: express.RequestHandler = (req, res, next) => {
     if (isIpcSocket(req.socket)) {
       next()
@@ -392,9 +529,126 @@ export function createApp(
   }
   app.use("/api/data", requireLocalAppOrigin)
   app.use("/api/agent-import", requireLocalAppOrigin)
+  app.use("/api/diagnostics", requireLocalAppOrigin)
 
   app.get("/health", (_req, res) => {
     res.json({ status: "ok", name: "tuckmark" })
+  })
+
+  app.get("/api/diagnostics/status", async (_req, res) => {
+    try {
+      if (!diagnosticsService) {
+        res.json({
+          enabled: false,
+          logDirectory: DIAGNOSTICS_LOG_DIR,
+          files: [],
+          eventCounts: { server: 0, web: 0 },
+          retainedEventCount: 0,
+          segmentBytes: DIAGNOSTIC_LOG_SEGMENT_BYTES,
+          retentionDays: DIAGNOSTIC_LOG_RETENTION_DAYS,
+          lastError: null,
+          degradedReason: "data-dir-unavailable",
+        })
+        return
+      }
+      res.json(await diagnosticsService.status())
+    } catch (error) {
+      sendDataError(res, error)
+    }
+  })
+
+  app.get("/api/diagnostics/events", async (req, res) => {
+    const limit = parseDiagnosticsLimit(req.query.limit)
+    if (limit === null) {
+      res.status(400).json({
+        status: "error",
+        code: "invalid_limit",
+        error: `limit must be an integer between 1 and ${DIAGNOSTICS_EVENTS_MAX_LIMIT}.`,
+      })
+      return
+    }
+    const rawSince = req.query.since
+    if (rawSince !== undefined && typeof rawSince !== "string") {
+      res.status(400).json({ status: "error", code: "invalid_since", error: "Invalid since." })
+      return
+    }
+    if (typeof rawSince === "string" && rawSince.length > 0) {
+      if (!Number.isFinite(Date.parse(rawSince))) {
+        res.status(400).json({ status: "error", code: "invalid_since", error: "Invalid since." })
+        return
+      }
+    }
+    if (!diagnosticsService) {
+      res.json({ events: [], total: 0, truncated: false, limit })
+      return
+    }
+    try {
+      res.json(
+        await diagnosticsService.listEvents({
+          limit,
+          since: typeof rawSince === "string" && rawSince.length > 0 ? rawSince : null,
+        })
+      )
+    } catch (error) {
+      sendDataError(res, error)
+    }
+  })
+
+  app.post("/api/diagnostics/events", (req, res) => {
+    if (!diagnosticsService) {
+      res.status(503).json({
+        status: "error",
+        code: "diagnostics_unavailable",
+        error: "Diagnostics require TUCKMARK_DATA_DIR in server-http mode.",
+      })
+      return
+    }
+    const contentLength = Number(req.header("content-length") ?? 0)
+    if (Number.isFinite(contentLength) && contentLength > DIAGNOSTICS_BATCH_MAX_BYTES) {
+      res.status(400).json({
+        status: "error",
+        code: "batch_too_large",
+        error: `Diagnostics batches are limited to ${DIAGNOSTICS_BATCH_MAX_BYTES} bytes.`,
+      })
+      return
+    }
+    const body: unknown = req.body
+    let candidateEvents: unknown
+    if (typeof body === "object" && body !== null && "events" in body) {
+      candidateEvents = body.events
+    }
+    if (Array.isArray(candidateEvents) && candidateEvents.length > DIAGNOSTICS_BATCH_MAX_EVENTS) {
+      res.status(400).json({
+        status: "error",
+        code: "batch_too_large",
+        error: `Diagnostics batches are limited to ${DIAGNOSTICS_BATCH_MAX_EVENTS} events.`,
+      })
+      return
+    }
+    try {
+      const payload = diagnosticsBatchSchema.parse(body)
+      const encodedBytes = Buffer.byteLength(JSON.stringify(payload), "utf8")
+      if (encodedBytes > DIAGNOSTICS_BATCH_MAX_BYTES) {
+        res.status(400).json({
+          status: "error",
+          code: "batch_too_large",
+          error: `Diagnostics batches are limited to ${DIAGNOSTICS_BATCH_MAX_BYTES} bytes.`,
+        })
+        return
+      }
+      const result = diagnosticsService.acceptWebEvents(payload.events)
+      res.json(result)
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        res.status(400).json({
+          status: "error",
+          code: "validation_error",
+          error: error.message,
+        })
+        return
+      }
+      sendDataError(res, error)
+    }
   })
 
   app.get("/api/data/status", async (_req, res) => {
@@ -991,6 +1245,30 @@ export function createApp(
       next(error)
     }
   })
+
+  app.use(
+    (error: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+      if (res.headersSent) {
+        next(error)
+        return
+      }
+      if (error instanceof SyntaxError && "body" in error) {
+        res.status(400).json({
+          status: "error",
+          code: "invalid_json",
+          error: "Malformed JSON request body.",
+        })
+        return
+      }
+      recordHandlerFailure(
+        res,
+        error,
+        req.path.startsWith("/api/data") ? "data-dir" : "api",
+        "error"
+      )
+      res.status(500).json({ status: "error", error: "Internal server error." })
+    }
+  )
 
   return app
 }

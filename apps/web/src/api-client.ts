@@ -14,7 +14,12 @@ import {
 import { assertDemoWriteAllowed, getDemoRuntime, recordDemoMutation } from "./demo/demo-runtime.js"
 import type { DemoDataMode, DemoNetworkMode } from "./demo/demo-types.js"
 import { fallbackTemplates, seededPrinters } from "./demo-data.js"
-import { logApiRequest, logPrintStage } from "./logging/helpers.js"
+import {
+  logApiRequest,
+  logPrintStage,
+  readEchoedDiagnosticRequestId,
+  withDiagnosticRequestId,
+} from "./logging/helpers.js"
 import { diagnostics } from "./logging/index.js"
 import type {
   AppContext,
@@ -85,8 +90,10 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
   const startedAt = Date.now()
   let status: number | null = null
   let ok = false
+  let requestId: string | null = null
   try {
-    const response = await fetch(input, init)
+    const response = await fetch(input, withDiagnosticRequestId(init, traceId))
+    requestId = readEchoedDiagnosticRequestId(response)
     status = response.status
     ok = response.ok
     const json = (await response.json()) as T & JsonResponse
@@ -103,6 +110,7 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
       ok,
       durationMs: Date.now() - startedAt,
       traceId,
+      requestId,
     })
   }
 }

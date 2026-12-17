@@ -1,12 +1,12 @@
 import { strToU8, zipSync } from "fflate"
-
+import { sanitizeDiagnosticEvent } from "../../../../packages/core/src/diagnostics.js"
 import type { DiagnosticsEnvironment } from "./environment.js"
-import { sanitizeDiagnosticEvent } from "./sanitize.js"
 import type {
   DiagnosticEvent,
   DiagnosticLevel,
   DiagnosticRetentionPolicy,
   DiagnosticScope,
+  DiagnosticsServerEventsState,
 } from "./types.js"
 import {
   DIAGNOSTIC_LEVELS,
@@ -16,6 +16,7 @@ import {
   DIAGNOSTICS_ENVIRONMENT_FILE,
   DIAGNOSTICS_EVENTS_FILE,
   DIAGNOSTICS_MANIFEST_FILE,
+  DIAGNOSTICS_SERVER_EVENTS_FILE,
   DIAGNOSTICS_SUMMARY_FILE,
 } from "./types.js"
 
@@ -38,6 +39,9 @@ export type DiagnosticsBundleManifest = {
   readonly mode: string
   readonly route: string
   readonly eventCount: number
+  /** `none` keeps the optional `server-events.jsonl` out of the bundle. */
+  readonly serverEvents: DiagnosticsServerEventsState
+  readonly serverEventCount: number
   readonly levelCounts: Readonly<Record<DiagnosticLevel, number>>
   readonly scopeCounts: Readonly<Record<DiagnosticScope, number>>
   readonly oldestEventAt: string | null
@@ -104,6 +108,8 @@ export function generateDiagnosticsSummary(input: {
   persistence: DiagnosticsBundlePersistence
   retention: DiagnosticRetentionPolicy
   manifestCreatedAt: string
+  serverEventsState?: DiagnosticsServerEventsState
+  serverEventCount?: number
 }): string {
   const { environment, events, persistence, retention } = input
   const levels = countByLevel(events)
@@ -134,6 +140,13 @@ export function generateDiagnosticsSummary(input: {
   lines.push(
     `- 保留策略：最多 ${retention.maxEvents} 条 / ${Math.round(retention.maxAgeMs / 86_400_000)} 天 / 约 ${Math.round(retention.maxBytes / (1024 * 1024))} MB`
   )
+  const serverEventCount = input.serverEventCount ?? 0
+  const serverEventsState = input.serverEventsState ?? "none"
+  lines.push(
+    serverEventsState === "unavailable"
+      ? "- 服务端事件：不可用（DEVD 未响应或未启用诊断）"
+      : `- 服务端事件：${serverEventCount} 条（${serverEventsState === "included" ? "含于 server-events.jsonl" : "无"}）`
+  )
   lines.push("")
   lines.push("## 最近错误")
   lines.push("")
@@ -152,7 +165,7 @@ export function generateDiagnosticsSummary(input: {
   lines.push("## 隐私")
   lines.push("")
   lines.push(
-    "本诊断包只包含元数据事件：范围、稳定代码、方法/路径、状态码、耗时、错误分类与显式允许的字段。不包含 API key、授权头、Cookie、提示词、模型回复、模板/库存/订单内容或绝对文件路径。日志保存在本机浏览器，本包由用户手动导出，不会自动上传。"
+    "本诊断包只包含元数据事件：范围、稳定代码、方法/路径、状态码、耗时、错误分类与显式允许的字段。不包含 API key、授权头、Cookie、提示词、模型回复、模板/库存/订单内容或绝对文件路径。浏览器日志保存在本机浏览器，服务端事件来自 DEVD 数据目录的 logs/ 且同样只含元数据；本包由用户手动导出，不会自动上传。"
   )
   lines.push("")
   return lines.join("\n")
@@ -160,6 +173,8 @@ export function generateDiagnosticsSummary(input: {
 
 export function buildDiagnosticsBundle(input: {
   events: readonly DiagnosticEvent[]
+  serverEvents?: readonly DiagnosticEvent[]
+  serverEventsState?: DiagnosticsServerEventsState
   environment: DiagnosticsEnvironment
   persistence: DiagnosticsBundlePersistence
   retention?: DiagnosticRetentionPolicy
@@ -171,6 +186,13 @@ export function buildDiagnosticsBundle(input: {
   const events = input.events
     .map(sanitizeDiagnosticEvent)
     .sort((left, right) => left.timestamp.localeCompare(right.timestamp))
+  // DEVD events are re-sanitized here too: a server file or response is not
+  // trusted just because it came from the service.
+  const serverEvents = (input.serverEvents ?? [])
+    .map(sanitizeDiagnosticEvent)
+    .sort((left, right) => left.timestamp.localeCompare(right.timestamp))
+  const serverEventsState =
+    input.serverEventsState ?? (serverEvents.length > 0 ? "included" : "none")
   const manifestCreatedAt = exportedAt.toISOString()
   const summary = generateDiagnosticsSummary({
     environment: input.environment,
@@ -178,12 +200,19 @@ export function buildDiagnosticsBundle(input: {
     persistence: input.persistence,
     retention,
     manifestCreatedAt,
+    serverEventsState,
+    serverEventCount: serverEvents.length,
   })
   const eventsJsonl =
     events.length === 0 ? "" : `${events.map((event) => JSON.stringify(event)).join("\n")}\n`
+  const serverEventsJsonl =
+    serverEvents.length === 0
+      ? ""
+      : `${serverEvents.map((event) => JSON.stringify(event)).join("\n")}\n`
   const environmentBytes = strToU8(`${JSON.stringify(input.environment, null, 2)}\n`)
   const eventBytes = strToU8(eventsJsonl)
   const summaryBytes = strToU8(summary)
+  const serverEventBytes = strToU8(serverEventsJsonl)
   const manifest: DiagnosticsBundleManifest = {
     schema: DIAGNOSTICS_BUNDLE_SCHEMA,
     createdAt: manifestCreatedAt,
@@ -193,6 +222,8 @@ export function buildDiagnosticsBundle(input: {
     mode: input.environment.mode,
     route: input.environment.route,
     eventCount: events.length,
+    serverEvents: serverEvents.length > 0 ? "included" : serverEventsState,
+    serverEventCount: serverEvents.length,
     levelCounts: countByLevel(events),
     scopeCounts: countByScope(events),
     oldestEventAt: events[0]?.timestamp ?? null,
@@ -202,6 +233,9 @@ export function buildDiagnosticsBundle(input: {
     files: [
       { path: DIAGNOSTICS_ENVIRONMENT_FILE, bytes: environmentBytes.byteLength },
       { path: DIAGNOSTICS_EVENTS_FILE, bytes: eventBytes.byteLength },
+      ...(serverEvents.length > 0
+        ? [{ path: DIAGNOSTICS_SERVER_EVENTS_FILE, bytes: serverEventBytes.byteLength }]
+        : []),
       { path: DIAGNOSTICS_SUMMARY_FILE, bytes: summaryBytes.byteLength },
     ],
   }
@@ -209,6 +243,7 @@ export function buildDiagnosticsBundle(input: {
     [DIAGNOSTICS_MANIFEST_FILE]: strToU8(`${JSON.stringify(manifest, null, 2)}\n`),
     [DIAGNOSTICS_ENVIRONMENT_FILE]: environmentBytes,
     [DIAGNOSTICS_EVENTS_FILE]: eventBytes,
+    ...(serverEvents.length > 0 ? { [DIAGNOSTICS_SERVER_EVENTS_FILE]: serverEventBytes } : {}),
     [DIAGNOSTICS_SUMMARY_FILE]: summaryBytes,
   }
   const zip = zipSync(finalFiles, { level: 6 })
