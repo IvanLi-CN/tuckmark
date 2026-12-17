@@ -32,6 +32,7 @@ import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
 import { Badge } from "./components/ui/badge.js"
 import { Button } from "./components/ui/button.js"
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card.js"
+import { Combobox } from "./components/ui/combobox.js"
 import { ConfirmDialog } from "./components/ui/dialog.js"
 import { Input } from "./components/ui/input.js"
 import { Label } from "./components/ui/label.js"
@@ -236,6 +237,9 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
   const [formError, setFormError] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
   const [testing, setTesting] = React.useState(false)
+  const [modelOptions, setModelOptions] = React.useState<string[]>([])
+  const [modelsLoading, setModelsLoading] = React.useState(false)
+  const [modelsError, setModelsError] = React.useState<string | null>(null)
   const [saveNotice, setSaveNotice] = React.useState<string | null>(null)
   const [testResult, setTestResult] = React.useState<AssistantConnectionTest | null>(null)
   const [tasks, setTasks] = React.useState<AssistantTaskSummary[]>([])
@@ -248,6 +252,37 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
   const [clearNotice, setClearNotice] = React.useState<{ ok: boolean; message: string } | null>(
     null
   )
+  /**
+   * Answers belong to the configuration they were requested for. Clearing or
+   * editing the provider while a request is in flight must drop its result
+   * instead of showing a verdict for a provider the user already left.
+   */
+  const configEpochRef = React.useRef(0)
+  /**
+   * Bumped only by the provider fields. A model list and a connection verdict
+   * describe the provider they were requested for, while the model name is a
+   * value the user edits *while* reading those answers.
+   */
+  const providerEpochRef = React.useRef(0)
+
+  /**
+   * Edit one provider field and invalidate every answer requested for the
+   * previous configuration, so a late connection test or model list cannot
+   * report on values the user already changed.
+   */
+  const editForm = React.useCallback((patch: Partial<typeof form>) => {
+    configEpochRef.current += 1
+    if (patch.baseUrl !== undefined || patch.apiKey !== undefined) {
+      providerEpochRef.current += 1
+      // Answers already on screen describe the provider the user just left:
+      // the option list would offer models this baseUrl never served, and a
+      // settled verdict would vouch for a configuration never tested.
+      setModelOptions([])
+      setModelsError(null)
+      setTestResult(null)
+    }
+    setForm((current) => ({ ...current, ...patch }))
+  }, [])
 
   const loadStatus = React.useCallback(async () => {
     if (!assistantClient) {
@@ -429,29 +464,113 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
     setSaveNotice(null)
     setTesting(true)
     setTestResult(null)
+    const epoch = configEpochRef.current
     try {
-      setTestResult(
-        await assistantClient.testConfig({
-          baseUrl: form.baseUrl.trim(),
-          model: form.model.trim(),
-          ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
-        })
-      )
-    } catch (error) {
-      setTestResult({
-        ok: false,
-        code: "provider-unreachable",
-        message: isAssistantClientError(error)
-          ? error.message
-          : error instanceof Error
-            ? error.message
-            : "连接测试失败。",
-        hint: "检查 baseUrl、网络与 API Key 后重试。",
+      const result = await assistantClient.testConfig({
+        baseUrl: form.baseUrl.trim(),
+        model: form.model.trim(),
+        ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
       })
+      if (epoch === configEpochRef.current) setTestResult(result)
+    } catch (error) {
+      // The verdict belongs to baseUrl, model and key, so any edit to them
+      // invalidates it.
+      if (epoch === configEpochRef.current) {
+        setTestResult({
+          ok: false,
+          code: "provider-unreachable",
+          message: isAssistantClientError(error)
+            ? error.message
+            : error instanceof Error
+              ? error.message
+              : "连接测试失败。",
+          hint: "检查 baseUrl、网络与 API Key 后重试。",
+        })
+      }
     } finally {
+      // The pending flag belongs to this panel's request, not to the
+      // configuration the answer describes: editing a field mid-test drops the
+      // verdict but must still hand the button back.
       setTesting(false)
     }
   }, [assistantClient, form])
+
+  const clearConfig = React.useCallback(async () => {
+    if (!assistantClient?.clearConfig) return
+    // Clearing invalidates every answer requested for the old configuration.
+    configEpochRef.current += 1
+    providerEpochRef.current += 1
+    setClearing(true)
+    setFormError(null)
+    setSaveNotice(null)
+    setTestResult(null)
+    setModelOptions([])
+    setModelsError(null)
+    // The epoch bump makes an in-flight test drop its answer, so the pending
+    // flag would otherwise stay set forever.
+    setTesting(false)
+    try {
+      await assistantClient.clearConfig()
+      setConfig(null)
+      setStatus(null)
+      setForm({ baseUrl: "", model: "", apiKey: "", maxTurnTokens: "" })
+      await loadStatus()
+      setSaveNotice("provider 配置已清除。")
+    } catch (error) {
+      setFormError(
+        isAssistantClientError(error)
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : "清除配置失败。"
+      )
+    } finally {
+      setClearing(false)
+    }
+  }, [assistantClient, loadStatus])
+
+  const loadModels = React.useCallback(async () => {
+    if (!assistantClient?.listModels) return
+    if (!form.baseUrl.trim()) {
+      setModelsError("先填写 baseUrl。")
+      return
+    }
+    setModelsLoading(true)
+    setModelsError(null)
+    // Only the provider fields can invalidate this answer; a model typed while
+    // the list loads is the case the branch below deliberately keeps.
+    const epoch = providerEpochRef.current
+    try {
+      const requestedBaseUrl = form.baseUrl.trim()
+      const models = await assistantClient.listModels({
+        baseUrl: requestedBaseUrl,
+        model: form.model.trim(),
+        ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
+      })
+      if (epoch !== providerEpochRef.current) {
+        return
+      }
+      setModelOptions(models)
+      // The answer belongs to the provider that was asked: if the user typed
+      // a model meanwhile, keep it, and never treat these options as current
+      // for a different baseUrl.
+      setForm((current) =>
+        current.baseUrl.trim() !== requestedBaseUrl || current.model.trim()
+          ? current
+          : models[0]
+            ? { ...current, model: models[0] }
+            : current
+      )
+    } catch (error) {
+      // An error from a configuration the user already left must not reappear.
+      if (epoch === providerEpochRef.current) {
+        setModelsError(errorMessage(error, "无法读取上游模型列表。"))
+      }
+    } finally {
+      // The spinner belongs to this panel, not to the request: always release it.
+      setModelsLoading(false)
+    }
+  }, [assistantClient, form.apiKey, form.baseUrl, form.model])
 
   const statusBadge = statusError
     ? { label: "服务不可用", variant: "destructive" as const }
@@ -481,10 +600,10 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
         {isStatic ? (
           <Alert>
             <Info className="mt-0.5 size-4" />
-            <AlertTitle>AI 需要本地服务</AlertTitle>
+            <AlertTitle>浏览器本地 AI</AlertTitle>
             <AlertDescription>
-              静态页面不保存 provider 密钥，也不会发起模型请求。请在 Tuckmark
-              本地服务（server-http）中使用助手。
+              provider 配置与密钥只保存在当前浏览器的 IndexedDB 中，不会进入静态包或服务端。
+              provider 必须允许浏览器 CORS；不支持时助手会明确报错。
             </AlertDescription>
           </Alert>
         ) : null}
@@ -554,7 +673,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
           </div>
         ) : null}
 
-        {!isStatic && !isDemo ? (
+        {!isDemo ? (
           <form
             className="grid gap-3"
             onSubmit={(event) => {
@@ -572,23 +691,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
                 spellCheck={false}
                 onChange={(event) => {
                   const value = event.currentTarget.value
-                  setForm((current) => ({ ...current, baseUrl: value }))
-                  setFormError(null)
-                  setSaveNotice(null)
-                }}
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="assistant-model">模型</Label>
-              <Input
-                id="assistant-model"
-                value={form.model}
-                placeholder="gpt-4.1-mini"
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(event) => {
-                  const value = event.currentTarget.value
-                  setForm((current) => ({ ...current, model: value }))
+                  editForm({ baseUrl: value })
                   setFormError(null)
                   setSaveNotice(null)
                 }}
@@ -606,14 +709,60 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
                 autoComplete="new-password"
                 onChange={(event) => {
                   const value = event.currentTarget.value
-                  setForm((current) => ({ ...current, apiKey: value }))
+                  editForm({ apiKey: value })
                   setFormError(null)
                   setSaveNotice(null)
                 }}
               />
               <p className="text-xs text-muted-foreground">
-                密钥只写入数据目录之外的 0600 文件，不会回显或进入导出、备份与审计。
+                密钥只写入当前浏览器的 IndexedDB，不会回显或进入静态包、导出、备份与审计。
+                清除站点数据会移除它。
               </p>
+            </div>
+            <div className="grid gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="assistant-model">模型</Label>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={modelsLoading || !assistantClient?.listModels}
+                  onClick={() => void loadModels()}
+                >
+                  <RefreshCcw className="size-3.5" />
+                  <span>{modelsLoading ? "读取中…" : "刷新模型"}</span>
+                </Button>
+              </div>
+              <Combobox
+                id="assistant-model"
+                value={form.model}
+                options={modelOptions.map((model) => ({ label: model, value: model }))}
+                placeholder="选择或手动输入模型"
+                autoComplete="off"
+                spellCheck={false}
+                emptyText="没有匹配的上游模型"
+                expandLabel="展开模型选项"
+                collapseLabel="收起模型选项"
+                onValueChange={(value) => {
+                  editForm({ model: value })
+                  setFormError(null)
+                  setSaveNotice(null)
+                }}
+                onValueCommit={(value) => {
+                  editForm({ model: value })
+                }}
+              />
+              {modelsError ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {modelsError}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  {modelOptions.length > 0
+                    ? `已加载 ${modelOptions.length} 个上游模型，可输入筛选或手动填写。`
+                    : "可从上游读取模型列表，也可手动输入模型名。"}
+                </p>
+              )}
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="assistant-max-turn-tokens">单轮 token 上限（可选）</Label>
@@ -659,19 +808,32 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
               </Alert>
             ) : null}
             <div className="flex flex-wrap gap-2">
-              <Button type="submit" disabled={saving}>
+              {/* One mutation at a time: a clear racing a save can persist the
+                  key the user just erased. */}
+              <Button type="submit" disabled={saving || clearing}>
                 <Save className="size-4" />
                 <span>{saving ? "保存中…" : "保存配置"}</span>
               </Button>
               <Button
                 type="button"
                 variant="outline"
-                disabled={testing}
+                disabled={testing || clearing}
                 onClick={() => void testConnection()}
               >
                 <ScanSearch className="size-4" />
                 <span>{testing ? "测试中…" : "测试连接"}</span>
               </Button>
+              {assistantClient?.clearConfig ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={clearing || saving || testing}
+                  onClick={() => void clearConfig()}
+                >
+                  <Trash2 className="size-4" />
+                  <span>{clearing ? "清除中…" : "清除配置"}</span>
+                </Button>
+              ) : null}
             </div>
           </form>
         ) : null}
@@ -692,7 +854,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
 
         {assistantClient ? (
           <>
-            <div className="grid gap-2 border-t border-border/70 pt-4">
+            <div className="grid gap-2 border-t border-border/70 pt-4" data-assistant-tasks="true">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-2 text-sm font-medium">
                   <ListChecks className="size-4 text-primary" />

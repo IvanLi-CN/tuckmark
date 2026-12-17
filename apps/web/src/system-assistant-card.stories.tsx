@@ -13,6 +13,14 @@ const serverContext: AppContext = {
   capabilities: { browserDirectPrintPath: "available", serviceApiPrintPath: "available" },
 }
 
+const browserStaticContext: AppContext = {
+  apiBasePath: "",
+  basePath: "",
+  surface: "browser-static",
+  mode: "runtime",
+  capabilities: { browserDirectPrintPath: "available", serviceApiPrintPath: "disabled" },
+}
+
 const meta: Meta<typeof SystemAssistantCard> = {
   title: "Tuckmark/System Assistant",
   component: SystemAssistantCard,
@@ -67,7 +75,7 @@ export const AuditAndHistory: Story = {
         id: "audit-1",
         at: new Date(1_700_000_300_000).toISOString(),
         conversationId: "conversation-2",
-        tool: "templates.save",
+        tool: "templates_save",
         status: "approval_required",
         argumentsDigest: "digest",
         argumentsSummary: "配送标签 (shipping-compact)",
@@ -77,7 +85,7 @@ export const AuditAndHistory: Story = {
         id: "audit-2",
         at: new Date(1_700_000_100_000).toISOString(),
         conversationId: "conversation-1",
-        tool: "runtime.status",
+        tool: "runtime_status",
         status: "ok",
         argumentsDigest: "digest-2",
         argumentsSummary: "读取运行时状态",
@@ -87,7 +95,7 @@ export const AuditAndHistory: Story = {
   },
   play: async () => {
     await expect(await screen.findByText("模板诊断")).toBeVisible()
-    await expect(await screen.findByText("templates.save")).toBeVisible()
+    await expect(await screen.findByText("templates_save")).toBeVisible()
   },
 }
 
@@ -97,5 +105,16 @@ export const ClearHistory: Story = {
   play: async () => {
     await userEvent.click(await screen.findByRole("button", { name: "清空全部历史" }))
     await expect(await screen.findByText("清空全部助手历史？")).toBeVisible()
+  },
+}
+
+export const BrowserStatic: Story = {
+  args: {
+    context: browserStaticContext,
+  },
+  render: (args) => <SystemAssistantCard {...args} client={new FixtureAssistantClient()} />,
+  play: async () => {
+    await expect(await screen.findByText("浏览器本地 AI")).toBeVisible()
+    await expect(await screen.findByLabelText("baseUrl")).toBeVisible()
   },
 }

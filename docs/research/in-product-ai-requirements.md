@@ -1,6 +1,8 @@
 # Tuckmark 内置助手需求（v1）
 
-状态：需求基线，待实现。架构、选型与风险见 `docs/research/in-product-ai-capability.md`；本文是需求的唯一来源，计划文档只保留摘要与指针。
+> 历史研究：本文记录 server-only `pi-durable` 方案的 v1 需求基线。当前合同已由 `docs/adr/0003-browser-assistant-harness.md` 与 `docs/specs/in-product-assistant/SPEC.md` 取代；本文不再定义当前产品。
+
+状态：历史需求基线（server-only 方案，已由 ADR 0003 取代）。当前合同以 `docs/specs/in-product-assistant/SPEC.md` 为准；架构、选型与风险见 `docs/research/in-product-ai-capability.md`。
 
 ## 1. 范围与已锁定决策
 
@@ -83,7 +85,7 @@ v1 能力包：模板创作、批量数据整理、诊断与只读问答。v1 �
 
 ### 3.6 审批与写入
 
-- **APPROVAL-01 写工具白名单** `[v1]`：v1 只启用 `templates.save`。验收：其他写工具不出现在工具列表，模型无法调用。
+- **APPROVAL-01 写工具白名单** `[v1]`：v1 只启用 `templates_save`。验收：其他写工具不出现在工具列表，模型无法调用。
 - **APPROVAL-02 单次与过期** `[v1]`：审批绑定会话、工具与输入摘要，单次使用，10 分钟过期。验收：重复确认返回已记录结果；过期后拒绝执行。
 - **APPROVAL-03 执行语义** `[v1]`：确认直接执行同一工具实现，不自动续跑模型。验收：确认后不产生额外模型调用；失败保留错误与可重试状态。
 - **APPROVAL-04 取消与过期** `[v1]`：取消或过期不改业务数据。验收：数据修订号不变。

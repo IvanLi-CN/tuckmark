@@ -14,7 +14,9 @@ type ComboboxProps = Omit<
   React.ComponentProps<typeof Input>,
   "onChange" | "onKeyDown" | "onBlur" | "onFocus" | "value"
 > & {
+  collapseLabel?: string
   emptyText?: string
+  expandLabel?: string
   onValueChange: (value: string) => void
   onValueCommit?: (value: string) => void
   options: ComboboxOption[]
@@ -24,8 +26,10 @@ type ComboboxProps = Omit<
 
 function Combobox({
   className,
+  collapseLabel = "收起字段建议",
   disabled,
   emptyText = "没有匹配字段",
+  expandLabel = "展开字段建议",
   onValueChange,
   onValueCommit,
   options,
@@ -35,11 +39,14 @@ function Combobox({
 }: ComboboxProps) {
   const [open, setOpen] = React.useState(false)
   const [activeIndex, setActiveIndex] = React.useState(-1)
+  // null means "not editing": opening the list must not filter by the
+  // already-selected value, only user keystrokes filter options.
+  const [query, setQuery] = React.useState<string | null>(null)
   const [contentWidth, setContentWidth] = React.useState<number | null>(null)
   const anchorRef = React.useRef<HTMLDivElement | null>(null)
   const contentRef = React.useRef<HTMLDivElement | null>(null)
   const listboxId = React.useId()
-  const normalizedQuery = value.trim().toLowerCase()
+  const normalizedQuery = (query ?? "").trim().toLowerCase()
 
   const normalizedOptions = React.useMemo(() => {
     const seen = new Set<string>()
@@ -54,13 +61,13 @@ function Combobox({
   }, [options])
 
   const filteredOptions = React.useMemo(() => {
-    if (!normalizedQuery) {
+    if (query === null || !normalizedQuery) {
       return normalizedOptions
     }
     return normalizedOptions.filter((option) =>
       option.label.trim().toLowerCase().includes(normalizedQuery)
     )
-  }, [normalizedOptions, normalizedQuery])
+  }, [normalizedOptions, normalizedQuery, query])
 
   React.useEffect(() => {
     if (!anchorRef.current) {
@@ -87,11 +94,12 @@ function Combobox({
       setActiveIndex(-1)
       return
     }
-    const exactMatchIndex = filteredOptions.findIndex(
-      (option) => option.label.trim().toLowerCase() === normalizedQuery
+    const normalizedValue = value.trim().toLowerCase()
+    const selectedIndex = filteredOptions.findIndex(
+      (option) => option.label.trim().toLowerCase() === (normalizedQuery || normalizedValue)
     )
-    setActiveIndex(exactMatchIndex >= 0 ? exactMatchIndex : 0)
-  }, [filteredOptions, normalizedQuery, open])
+    setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0)
+  }, [filteredOptions, normalizedQuery, open, value])
 
   const commitValue = React.useCallback(
     (nextValue: string) => {
@@ -104,6 +112,7 @@ function Combobox({
     (option: ComboboxOption) => {
       onValueChange(option.label)
       commitValue(option.value)
+      setQuery(null)
       setOpen(false)
     },
     [commitValue, onValueChange]
@@ -119,6 +128,7 @@ function Combobox({
         return
       }
       commitValue(value)
+      setQuery(null)
       setOpen(false)
     })
   }, [commitValue, value])
@@ -127,6 +137,7 @@ function Combobox({
     (event: React.KeyboardEvent<HTMLInputElement>) => {
       if (event.key === "ArrowDown") {
         event.preventDefault()
+        setQuery((current) => (open ? current : null))
         setOpen(true)
         setActiveIndex((current) => {
           if (filteredOptions.length === 0) {
@@ -138,6 +149,7 @@ function Combobox({
       }
       if (event.key === "ArrowUp") {
         event.preventDefault()
+        setQuery((current) => (open ? current : null))
         setOpen(true)
         setActiveIndex((current) => {
           if (filteredOptions.length === 0) {
@@ -161,6 +173,7 @@ function Combobox({
       }
       if (event.key === "Escape") {
         event.preventDefault()
+        setQuery(null)
         setOpen(false)
       }
     },
@@ -182,11 +195,14 @@ function Combobox({
             value={value}
             onFocus={() => {
               if (!disabled) {
+                setQuery(null)
                 setOpen(true)
               }
             }}
             onChange={(event) => {
-              onValueChange(event.currentTarget.value)
+              const next = event.currentTarget.value
+              setQuery(next)
+              onValueChange(next)
               if (!disabled) {
                 setOpen(true)
               }
@@ -197,14 +213,17 @@ function Combobox({
           <button
             type="button"
             tabIndex={disabled ? -1 : 0}
-            aria-label={open ? "收起字段建议" : "展开字段建议"}
+            aria-label={open ? collapseLabel : expandLabel}
             className={cn(
               "absolute top-1/2 right-1 flex size-5 -translate-y-1/2 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70 disabled:cursor-not-allowed disabled:opacity-50",
               disabled && "pointer-events-none"
             )}
             disabled={disabled}
             onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setOpen((current) => !current)}
+            onClick={() => {
+              setQuery(null)
+              setOpen((current) => !current)
+            }}
           >
             <ChevronDown className={cn("size-3.5 transition-transform", open && "rotate-180")} />
           </button>

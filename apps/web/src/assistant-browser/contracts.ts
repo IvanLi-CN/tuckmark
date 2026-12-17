@@ -1,0 +1,162 @@
+import type { AssistantApprovalBatch } from "@tuckmark/assistant"
+
+export type AssistantSurface = "browser-static" | "server-http" | "demo"
+
+export type BrowserProviderConfig = {
+  readonly baseUrl: string
+  readonly model: string
+  readonly apiKey: string
+  readonly maxTurnTokens: number | null
+}
+
+export type BrowserProviderStatus = {
+  readonly configured: boolean
+  readonly baseUrl: string | null
+  readonly model: string | null
+  readonly apiKeyConfigured: boolean
+  readonly providerHost: string | null
+  readonly maxTurnTokens: number | null
+  readonly source: "browser" | "unconfigured"
+}
+
+export type BrowserConversationContext = {
+  readonly route: string
+  readonly templateId: string | null
+  readonly includeDraft: boolean
+}
+
+export type BrowserConversation = {
+  readonly schema: "tuckmark.assistant-conversation.v1"
+  readonly id: string
+  readonly title: string | null
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly context: BrowserConversationContext
+}
+
+export type BrowserJobStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "aborted"
+  | "interrupted"
+
+export type BrowserJob = {
+  readonly id: string
+  readonly conversationId: string
+  readonly requestId: string
+  readonly tabId?: string
+  readonly pageId?: string
+  readonly status: BrowserJobStatus
+  readonly startedAt: number
+  readonly settledAt: number | null
+  readonly errorCode: string | null
+  /** Model steps this turn ran; absent on rows written before it was counted. */
+  readonly modelSteps?: number
+  /** Tool calls this turn dispatched. */
+  readonly toolCalls?: number
+}
+
+export type BrowserApprovalStatus = "pending" | "confirmed" | "cancelled" | "failed" | "expired"
+
+export type BrowserApproval = {
+  readonly id: string
+  readonly conversationId: string
+  readonly toolCallId: string
+  readonly toolName: string
+  readonly inputDigest: string
+  readonly title: string
+  readonly summary: string
+  readonly surface: AssistantSurface
+  readonly target: string
+  readonly status: BrowserApprovalStatus
+  readonly createdAt: number
+  readonly expiresAt: number
+  readonly result: string | null
+  /** Rows of a multi-row write; null for single-value writes. */
+  readonly batch: AssistantApprovalBatch | null
+}
+
+export type BrowserUsage = {
+  readonly input: number
+  readonly output: number
+  readonly cacheRead: number
+  readonly cacheWrite: number
+  readonly reasoning: number
+  readonly totalTokens: number
+  readonly requests: number
+  readonly models: Readonly<Record<string, number>>
+  readonly tools: Readonly<Record<string, number>>
+}
+
+export type BrowserAuditEntry = {
+  readonly id: string
+  readonly conversationId: string
+  readonly toolName: string
+  readonly inputDigest: string
+  readonly status: "ok" | "error" | "denied" | "expired"
+  readonly surface: AssistantSurface
+  readonly target: string
+  readonly revision: number | null
+  readonly createdAt: number
+}
+
+export interface BrowserAssistantStore {
+  getProviderConfig(): Promise<BrowserProviderConfig | null>
+  saveProviderConfig(config: BrowserProviderConfig): Promise<void>
+  clearProviderConfig(): Promise<void>
+
+  listConversations(): Promise<BrowserConversation[]>
+  getConversation(id: string): Promise<BrowserConversation | null>
+  createConversation(input: {
+    id: string
+    context: BrowserConversationContext
+    title?: string | null
+  }): Promise<BrowserConversation>
+  updateConversation(
+    id: string,
+    patch: Partial<Pick<BrowserConversation, "title" | "updatedAt" | "context">>
+  ): Promise<BrowserConversation | null>
+  deleteConversation(id: string): Promise<void>
+  clearConversations(): Promise<number>
+
+  loadMessages(conversationId: string): Promise<unknown[]>
+  /**
+   * Messages of one conversation plus the assistant messages the user aborted.
+   *
+   * An interrupted turn keeps its partial text, so the marker cannot be derived
+   * from the parts and is stored beside them instead.
+   */
+  loadMessageRecord(conversationId: string): Promise<{
+    messages: unknown[]
+    abortedMessageIds: string[]
+  }>
+  saveMessages(
+    conversationId: string,
+    messages: readonly unknown[],
+    abortedMessageIds?: readonly string[]
+  ): Promise<void>
+  saveJob(job: BrowserJob): Promise<void>
+  getJob(id: string): Promise<BrowserJob | null>
+  listJobs(conversationId: string): Promise<BrowserJob[]>
+
+  saveApproval(approval: BrowserApproval): Promise<void>
+  getApproval(id: string): Promise<BrowserApproval | null>
+  listApprovals(conversationId: string): Promise<BrowserApproval[]>
+  updateApproval(
+    id: string,
+    patch: Partial<Pick<BrowserApproval, "status" | "result">>,
+    /** Refuses the write unless the stored status still equals this one. */
+    expectedStatus?: BrowserApproval["status"]
+  ): Promise<BrowserApproval | null>
+
+  getUsage(): Promise<BrowserUsage>
+  addUsage(delta: BrowserUsage): Promise<BrowserUsage>
+
+  listAudit(): Promise<BrowserAuditEntry[]>
+  addAudit(entry: BrowserAuditEntry): Promise<void>
+
+  prune(now: number): Promise<void>
+  close(): void
+}

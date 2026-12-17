@@ -1,8 +1,8 @@
 import type {
   AssistantAbortResult,
   AssistantApproval,
+  AssistantApprovalItemVerdict,
   AssistantAuditEntry,
-  AssistantAuditStatus,
   AssistantCapabilityStatus,
   AssistantConfigSource,
   AssistantConfigStatus,
@@ -11,17 +11,18 @@ import type {
   AssistantConfigView,
   AssistantConversationContext,
   AssistantConversationMeta,
+  AssistantError,
   AssistantErrorCode,
   AssistantMessage,
   AssistantSnapshot,
   AssistantSubmission,
   AssistantTaskSummary,
   AssistantTurn,
-  AssistantTurnStatus,
   AssistantUsage,
   AssistantUsageBucket,
 } from "@tuckmark/assistant"
-
+import type { AssistantAttachment } from "./assistant-browser/attachments.js"
+import type { AssistantDemoPreset } from "./assistant-demo-presets.js"
 import type { AppContext } from "./types.js"
 
 export type {
@@ -47,6 +48,8 @@ export type AssistantConfigInput = {
 export type AssistantSubmitInput = {
   requestId: string
   content: string
+  /** Files parsed in the composer; omitted for plain text turns. */
+  attachments?: readonly AssistantAttachment[]
 }
 
 export type AssistantApprovalDecision = "confirm" | "cancel"
@@ -73,11 +76,30 @@ export interface AssistantClient {
   confirmApproval(
     conversationId: string,
     approvalId: string,
-    decision: AssistantApprovalDecision
+    decision: AssistantApprovalDecision,
+    /** Per-row verdicts of a batch approval; empty for single-value writes. */
+    verdicts?: readonly AssistantApprovalItemVerdict[]
   ): Promise<AssistantApproval>
   getUsage(): Promise<AssistantUsage>
   getTasks(): Promise<AssistantTaskSummary[]>
   getAudit(): Promise<AssistantAuditEntry[]>
+  clearConfig?(): Promise<void>
+  listModels?(input?: AssistantConfigInput): Promise<string[]>
+  /**
+   * Conversation to open first. Demo scenes pin one exact state, so the stored
+   * conversation id from localStorage must not override the scene.
+   */
+  getPreferredConversationId?(): string | null
+  /** Text seeded into the composer when a scene is about composing. */
+  getInitialComposer?(): string | null
+  /** Panel tab a scene opens on. */
+  getInitialMode?(): "chat" | "batch" | null
+  /** Optional push-based snapshot update; falls back to polling when absent. */
+  subscribeSnapshot?(
+    conversationId: string,
+    onSnapshot: (snapshot: AssistantSnapshot) => void,
+    onError: (error: unknown) => void
+  ): () => void
 }
 
 export type AssistantClientErrorCode =
@@ -245,319 +267,10 @@ export function normalizeAssistantUsage(value: unknown): AssistantUsage {
   }
 }
 
-function normalizeAuditEntry(value: unknown): AssistantAuditEntry | null {
-  if (
-    !isJsonObject(value) ||
-    typeof value.id !== "string" ||
-    typeof value.tool !== "string" ||
-    typeof value.at !== "string"
-  ) {
-    return null
-  }
-  const status: AssistantAuditStatus =
-    value.status === "error"
-      ? "error"
-      : value.status === "approval_required"
-        ? "approval_required"
-        : "ok"
-  const code = asString(value.code)
-  const conversationId = asString(value.conversationId)
-  return {
-    id: value.id,
-    at: value.at,
-    ...(conversationId === null ? {} : { conversationId }),
-    tool: value.tool,
-    status,
-    argumentsDigest: asString(value.argumentsDigest) ?? "",
-    argumentsSummary: asString(value.argumentsSummary) ?? "",
-    ...(code ? { code: code as AssistantErrorCode } : {}),
-    ...(typeof value.revision === "number" ? { revision: value.revision } : {}),
-    ...(typeof value.approvalId === "string" ? { approvalId: value.approvalId } : {}),
-  }
-}
-
-function normalizeConversation(value: unknown): AssistantConversationMeta | null {
-  if (!isJsonObject(value) || typeof value.id !== "string") {
-    return null
-  }
-  const context = isJsonObject(value.context) ? value.context : {}
-  const status = value.status === "deleted" ? "deleted" : "active"
-  return {
-    schema: "tuckmark.assistant-conversation.v1",
-    id: value.id,
-    title: asString(value.title),
-    createdAt: asString(value.createdAt) ?? "",
-    updatedAt: asString(value.updatedAt) ?? "",
-    status,
-    context: {
-      route: asString(context.route) ?? "/",
-      templateId: asString(context.templateId),
-      includeDraft: context.includeDraft === true,
-    },
-  }
-}
-
-const TURN_STATUSES: readonly AssistantTurnStatus[] = [
-  "queued",
-  "running",
-  "completed",
-  "failed",
-  "aborted",
-]
-
-function normalizeTask(value: unknown): AssistantTaskSummary | null {
-  if (
-    !isJsonObject(value) ||
-    typeof value.conversationId !== "string" ||
-    typeof value.turnId !== "string"
-  ) {
-    return null
-  }
-  const rawStatus = asString(value.status)
-  const status = TURN_STATUSES.includes(rawStatus as AssistantTurnStatus)
-    ? (rawStatus as AssistantTurnStatus)
-    : "completed"
-  const rawError = isJsonObject(value.error) ? value.error : null
-  const errorCode = rawError === null ? null : asString(rawError.code)
-  return {
-    conversationId: value.conversationId,
-    conversationTitle: asString(value.conversationTitle),
-    turnId: value.turnId,
-    status,
-    createdAt: asNumber(value.createdAt),
-    updatedAt: asNumber(value.updatedAt),
-    modelSteps: asNumber(value.modelSteps),
-    toolCalls: asNumber(value.toolCalls),
-    ...(rawError !== null && errorCode !== null
-      ? {
-          error: {
-            code: errorCode as AssistantErrorCode,
-            message: asString(rawError.message) ?? "",
-            retryable: rawError.retryable === true,
-          },
-        }
-      : {}),
-  }
-}
-
-type RequestOptions = {
-  method?: string
-  body?: unknown
-  headers?: Record<string, string>
-  signal?: AbortSignal
-}
-
-function readErrorPayload(payload: unknown): {
-  code: AssistantClientErrorCode
-  message: string
-  retryable: boolean
-} {
-  const body = isJsonObject(payload) ? payload : {}
-  const rawCode = asString(body.code)
-  return {
-    code: rawCode ? (rawCode as AssistantErrorCode) : "invalid-response",
-    message: asString(body.message) ?? "本地助手服务返回了无法识别的错误。",
-    retryable: body.retryable === true,
-  }
-}
-
-export class HttpAssistantClient implements AssistantClient {
-  readonly #basePath: string
-
-  constructor(context: Pick<AppContext, "apiBasePath">) {
-    const apiBasePath = context.apiBasePath.replace(/\/+$/u, "")
-    this.#basePath = `${apiBasePath}/assistant`
-  }
-
-  async #request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-    const headers: Record<string, string> = { ...options.headers }
-    let body: string | undefined
-    if (options.body !== undefined) {
-      headers["content-type"] = "application/json"
-      body = JSON.stringify(options.body)
-    }
-
-    let response: Response
-    try {
-      response = await fetch(`${this.#basePath}${path}`, {
-        method: options.method ?? "GET",
-        headers,
-        body,
-        signal: options.signal,
-      })
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
-        throw error
-      }
-      throw new AssistantClientError(
-        "service-unavailable",
-        "无法连接本地助手服务。请确认 Tuckmark 本地服务正在运行。",
-        true
-      )
-    }
-
-    const text = await response.text()
-    let payload: unknown
-    if (text) {
-      try {
-        payload = JSON.parse(text)
-      } catch {
-        throw new AssistantClientError(
-          "invalid-response",
-          "本地助手服务返回了非 JSON 响应。",
-          false,
-          response.status
-        )
-      }
-    }
-
-    if (!response.ok) {
-      const error = readErrorPayload(payload)
-      throw new AssistantClientError(error.code, error.message, error.retryable, response.status)
-    }
-
-    return payload as T
-  }
-
-  async getStatus(): Promise<AssistantStatus> {
-    return normalizeAssistantStatus(await this.#request<unknown>("/status"))
-  }
-
-  async getConfig(): Promise<AssistantConfigView> {
-    return normalizeAssistantConfigView(await this.#request<unknown>("/config"))
-  }
-
-  async saveConfig(input: AssistantConfigInput): Promise<AssistantConfigView> {
-    return normalizeAssistantConfigView(
-      await this.#request<unknown>("/config", { method: "PUT", body: input })
-    )
-  }
-
-  async testConfig(input?: AssistantConfigInput): Promise<AssistantConnectionTest> {
-    return normalizeAssistantConnectionTest(
-      await this.#request<unknown>("/config/test", {
-        method: "POST",
-        body: input ?? {},
-      })
-    )
-  }
-
-  async listConversations(): Promise<AssistantConversationMeta[]> {
-    const payload = await this.#request<unknown>("/conversations")
-    const raw = Array.isArray(payload)
-      ? payload
-      : isJsonObject(payload) && Array.isArray(payload.conversations)
-        ? payload.conversations
-        : []
-    return raw
-      .map((entry) => normalizeConversation(entry))
-      .filter((entry): entry is AssistantConversationMeta => entry !== null)
-  }
-
-  async createConversation(input: {
-    context: AssistantConversationContext
-  }): Promise<AssistantConversationMeta> {
-    const payload = await this.#request<unknown>("/conversations", {
-      method: "POST",
-      body: {
-        route: input.context.route,
-        templateId: input.context.templateId,
-        includeDraft: input.context.includeDraft,
-      },
-    })
-    const conversation = normalizeConversation(
-      isJsonObject(payload) && isJsonObject(payload.conversation) ? payload.conversation : payload
-    )
-    if (!conversation) {
-      throw new AssistantClientError(
-        "invalid-response",
-        "创建会话时本地助手服务返回了无效数据。",
-        true
-      )
-    }
-    return conversation
-  }
-
-  async deleteConversation(conversationId: string): Promise<void> {
-    await this.#request<unknown>(`/conversations/${encodeURIComponent(conversationId)}`, {
-      method: "DELETE",
-    })
-  }
-
-  async clearConversations(): Promise<{ deleted: number }> {
-    const payload = await this.#request<unknown>("/conversations", { method: "DELETE" })
-    return { deleted: isJsonObject(payload) ? asNumber(payload.deleted) : 0 }
-  }
-
-  async getSnapshot(conversationId: string): Promise<AssistantSnapshot> {
-    const payload = await this.#request<unknown>(
-      `/conversations/${encodeURIComponent(conversationId)}`
-    )
-    if (isJsonObject(payload) && isJsonObject(payload.conversation)) {
-      return payload.conversation as unknown as AssistantSnapshot
-    }
-    return payload as AssistantSnapshot
-  }
-
-  submitMessage(conversationId: string, input: AssistantSubmitInput): Promise<AssistantSubmission> {
-    return this.#request<AssistantSubmission>(
-      `/conversations/${encodeURIComponent(conversationId)}/messages`,
-      {
-        method: "POST",
-        headers: { "idempotency-key": input.requestId },
-        body: { requestId: input.requestId, content: input.content },
-      }
-    )
-  }
-
-  stop(conversationId: string): Promise<AssistantAbortResult> {
-    return this.#request<AssistantAbortResult>(
-      `/conversations/${encodeURIComponent(conversationId)}/stop`,
-      { method: "POST", body: {} }
-    )
-  }
-
-  async confirmApproval(
-    conversationId: string,
-    approvalId: string,
-    decision: AssistantApprovalDecision
-  ): Promise<AssistantApproval> {
-    const payload = await this.#request<unknown>(
-      `/conversations/${encodeURIComponent(conversationId)}/approvals/${encodeURIComponent(approvalId)}/confirm`,
-      { method: "POST", body: { action: decision } }
-    )
-    if (isJsonObject(payload) && isJsonObject(payload.approval)) {
-      return payload.approval as unknown as AssistantApproval
-    }
-    return payload as AssistantApproval
-  }
-
-  async getUsage(): Promise<AssistantUsage> {
-    const payload = await this.#request<unknown>("/usage")
-    return normalizeAssistantUsage(isJsonObject(payload) ? (payload.usage ?? payload) : payload)
-  }
-
-  async getTasks(): Promise<AssistantTaskSummary[]> {
-    const payload = await this.#request<unknown>("/tasks")
-    const raw = Array.isArray(payload)
-      ? payload
-      : isJsonObject(payload) && Array.isArray(payload.tasks)
-        ? payload.tasks
-        : []
-    return raw.map((entry) => normalizeTask(entry)).filter((entry) => entry !== null)
-  }
-
-  async getAudit(): Promise<AssistantAuditEntry[]> {
-    const payload = await this.#request<unknown>("/audit")
-    const raw = Array.isArray(payload)
-      ? payload
-      : isJsonObject(payload) && Array.isArray(payload.entries)
-        ? payload.entries
-        : []
-    return raw
-      .map((entry) => normalizeAuditEntry(entry))
-      .filter((entry): entry is AssistantAuditEntry => entry !== null)
-  }
+/** Demo user text: the typed message plus the attachments it carried. */
+function demoUserText(input: AssistantSubmitInput): string {
+  const names = input.attachments?.map((attachment) => attachment.name) ?? []
+  return names.length === 0 ? input.content : `${input.content}\n\n附件：${names.join("、")}`
 }
 
 function createDemoId(prefix: string): string {
@@ -595,7 +308,7 @@ const DEMO_AUDIT: AssistantAuditEntry[] = [
     id: "demo-audit-1",
     at: new Date(Date.now() - 60_000).toISOString(),
     conversationId: "demo-conversation",
-    tool: "templates.list",
+    tool: "templates_list",
     status: "ok",
     argumentsDigest: "demo-read",
     argumentsSummary: "读取模板列表",
@@ -604,7 +317,7 @@ const DEMO_AUDIT: AssistantAuditEntry[] = [
     id: "demo-audit-2",
     at: new Date(Date.now() - 30_000).toISOString(),
     conversationId: "demo-conversation",
-    tool: "runtime.status",
+    tool: "runtime_status",
     status: "ok",
     argumentsDigest: "demo-runtime",
     argumentsSummary: "读取运行时状态",
@@ -649,6 +362,8 @@ type DemoConversation = {
   sequence: number
   updatedAt: number
   runningSince: number | null
+  /** Preset-seeded state: the scripted turn must not advance it. */
+  pinned: boolean
   requestIds: Set<string>
 }
 
@@ -659,10 +374,16 @@ type DemoConversation = {
 export class DemoAssistantClient implements AssistantClient {
   readonly #now: () => number
   readonly #conversations = new Map<string, DemoConversation>()
+  readonly #preset: AssistantDemoPreset | null
   #seeded = false
 
-  constructor(_context?: Pick<AppContext, "apiBasePath" | "mode" | "surface">, now = Date.now) {
+  constructor(
+    _context?: Pick<AppContext, "apiBasePath" | "mode" | "surface">,
+    now = Date.now,
+    preset: AssistantDemoPreset | null = null
+  ) {
     this.#now = now
+    this.#preset = preset
   }
 
   #seed(): void {
@@ -670,6 +391,10 @@ export class DemoAssistantClient implements AssistantClient {
       return
     }
     this.#seeded = true
+    if (this.#preset) {
+      this.#seedFromPreset(this.#preset)
+      return
+    }
     const now = this.#now()
     const conversation: DemoConversation = {
       meta: {
@@ -724,9 +449,74 @@ export class DemoAssistantClient implements AssistantClient {
       sequence: 1,
       updatedAt: now - 89_000,
       runningSince: null,
+      pinned: false,
       requestIds: new Set(),
     }
     this.#conversations.set(conversation.meta.id, conversation)
+  }
+
+  #seedFromPreset(preset: AssistantDemoPreset): void {
+    for (const meta of preset.conversations) {
+      const snap = preset.snapshots[meta.id]
+      if (!snap) {
+        continue
+      }
+      this.#conversations.set(meta.id, {
+        meta,
+        messages: [...snap.messages],
+        turns: [...snap.turns],
+        approvals: [...snap.approvals],
+        sequence: snap.sequence,
+        updatedAt: snap.updatedAt,
+        runningSince: snap.status === "running" ? this.#now() : null,
+        pinned: true,
+        requestIds: new Set(),
+      })
+    }
+  }
+
+  /** Preset metadata the inspector renders alongside the panel. */
+  getPresetMeta(): {
+    id: string
+    title: string
+    proves: string
+    notes: readonly string[]
+    route: string
+    composer?: string
+    focusApprovalId?: string
+  } | null {
+    if (!this.#preset) {
+      return null
+    }
+    return {
+      id: this.#preset.id,
+      title: this.#preset.title,
+      proves: this.#preset.proves,
+      notes: this.#preset.notes,
+      route: this.#preset.route,
+      composer: this.#preset.composer,
+      focusApprovalId: this.#preset.focusApprovalId,
+    }
+  }
+
+  #presetStatusError(): AssistantError | null {
+    return this.#preset?.statusError ?? null
+  }
+
+  getPreferredConversationId(): string | null {
+    return this.#preset?.activeConversationId ?? null
+  }
+
+  getInitialComposer(): string | null {
+    return this.#preset?.composer ?? null
+  }
+
+  getInitialMode(): "chat" | "batch" | null {
+    return this.#preset?.initialMode ?? null
+  }
+
+  #presetAgnostic<T>(fallback: T, pick: (preset: AssistantDemoPreset) => T): T {
+    return this.#preset ? pick(this.#preset) : fallback
   }
 
   #snapshot(conversation: DemoConversation): AssistantSnapshot {
@@ -738,29 +528,36 @@ export class DemoAssistantClient implements AssistantClient {
       turns: conversation.turns,
       messages: conversation.messages,
       approvals: conversation.approvals,
-      usage: DEMO_USAGE,
+      usage: this.#presetAgnostic(DEMO_USAGE, (preset) => preset.usage),
       updatedAt: conversation.updatedAt,
     }
   }
 
   async getStatus(): Promise<AssistantStatus> {
-    return {
-      configured: true,
-      model: "demo-model",
-      providerHost: "demo.local",
-      capabilities: {
-        provider: "openai-completions",
-        streaming: true,
-        toolCalls: true,
-        vision: false,
-        webSearch: false,
-      },
-      available: true,
+    const statusError = this.#presetStatusError()
+    if (statusError) {
+      throw new AssistantClientError(statusError.code, statusError.message, statusError.retryable)
     }
+    return this.#presetAgnostic(
+      {
+        configured: true,
+        model: "demo-model",
+        providerHost: "demo.local",
+        capabilities: {
+          provider: "openai-completions" as const,
+          streaming: true,
+          toolCalls: true,
+          vision: false,
+          webSearch: false as const,
+        },
+        available: true,
+      },
+      (preset) => preset.status
+    )
   }
 
   async getConfig(): Promise<AssistantConfigView> {
-    return DEMO_CONFIG_VIEW
+    return this.#presetAgnostic(DEMO_CONFIG_VIEW, (preset) => preset.config)
   }
 
   async saveConfig(input: AssistantConfigInput): Promise<AssistantConfigView> {
@@ -810,6 +607,7 @@ export class DemoAssistantClient implements AssistantClient {
       sequence: 0,
       updatedAt: now,
       runningSince: null,
+      pinned: false,
       requestIds: new Set(),
     })
     return meta
@@ -833,7 +631,10 @@ export class DemoAssistantClient implements AssistantClient {
       throw new AssistantClientError("conversation-not-found", "会话不存在。", false, 404)
     }
 
-    if (conversation.runningSince !== null) {
+    // A preset pins one exact state, so the scripted turn must not advance it.
+    // The pin belongs to the seeded conversation, not to the client: a turn the
+    // user sends in a preset scene has to finish like any other.
+    if (!conversation.pinned && conversation.runningSince !== null) {
       const elapsed = this.#now() - conversation.runningSince
       if (elapsed >= 1_200) {
         this.#completeTurn(conversation)
@@ -863,7 +664,7 @@ export class DemoAssistantClient implements AssistantClient {
         {
           type: "tool-call",
           id: createDemoId("demo-tool-call"),
-          name: "templates.save",
+          name: "templates_save",
           arguments: { name: "演示标签", widthMm: 50, heightMm: 30 },
         },
       ],
@@ -873,7 +674,7 @@ export class DemoAssistantClient implements AssistantClient {
       id: approvalId,
       conversationId: conversation.meta.id,
       turnId: runningTurn.id,
-      tool: "templates.save",
+      tool: "templates_save",
       title: "保存模板候选",
       summary: "演示标签 · 50 × 30 mm · 3 个字段",
       inputDigest: "demo-digest-7f2a",
@@ -935,7 +736,7 @@ export class DemoAssistantClient implements AssistantClient {
         id: userMessageId,
         role: "user",
         status: "complete",
-        parts: [{ type: "text", text: input.content }],
+        parts: [{ type: "text", text: demoUserText(input) }],
         createdAt: now,
       },
       {
@@ -967,6 +768,9 @@ export class DemoAssistantClient implements AssistantClient {
     ]
     conversation.sequence += 1
     conversation.updatedAt = now
+    // Sending is the user taking over: this conversation is no longer a pinned
+    // preset state, so its turn completes on the next snapshot.
+    conversation.pinned = false
     conversation.runningSince = now
     return {
       conversationId,
@@ -1003,7 +807,8 @@ export class DemoAssistantClient implements AssistantClient {
   async confirmApproval(
     conversationId: string,
     approvalId: string,
-    decision: AssistantApprovalDecision
+    decision: AssistantApprovalDecision,
+    verdicts: readonly AssistantApprovalItemVerdict[] = []
   ): Promise<AssistantApproval> {
     const conversation = this.#conversations.get(conversationId)
     if (!conversation) {
@@ -1019,7 +824,20 @@ export class DemoAssistantClient implements AssistantClient {
         ? {
             ...approval,
             status: "confirmed",
-            result: { status: "ok", data: { demo: true, saved: true } },
+            // The demo shows the same receipt as the real client: the per-row
+            // triage is part of it, not a UI-only detail.
+            result: {
+              status: "ok",
+              data: {
+                demo: true,
+                saved: true,
+                verdicts: verdicts.map((verdict) => ({
+                  itemId: verdict.itemId,
+                  decision: verdict.decision,
+                  reason: verdict.reason,
+                })),
+              },
+            },
           }
         : {
             ...approval,
@@ -1034,11 +852,14 @@ export class DemoAssistantClient implements AssistantClient {
   }
 
   async getUsage(): Promise<AssistantUsage> {
-    return DEMO_USAGE
+    return this.#presetAgnostic(DEMO_USAGE, (preset) => preset.usage)
   }
 
   async getTasks(): Promise<AssistantTaskSummary[]> {
     this.#seed()
+    if (this.#preset) {
+      return [...this.#preset.tasks]
+    }
     const tasks: AssistantTaskSummary[] = []
     for (const conversation of this.#conversations.values()) {
       const turn = conversation.turns[conversation.turns.length - 1]
@@ -1061,19 +882,19 @@ export class DemoAssistantClient implements AssistantClient {
   }
 
   async getAudit(): Promise<AssistantAuditEntry[]> {
-    return DEMO_AUDIT
+    return this.#presetAgnostic(DEMO_AUDIT, (preset) => [...preset.audit])
   }
 }
 
 /** `null` means the current surface has no assistant transport at all. */
-export function createAssistantClient(context: AppContext): AssistantClient | null {
+export function createAssistantClient(
+  context: AppContext,
+  demoPreset: AssistantDemoPreset | null = null
+): AssistantClient | null {
   if (context.mode === "demo") {
-    return new DemoAssistantClient(context)
+    return new DemoAssistantClient(context, Date.now, demoPreset)
   }
-  if (context.surface === "browser-static") {
-    return null
-  }
-  return new HttpAssistantClient(context)
+  return null
 }
 
 export const ASSISTANT_SNAPSHOT_POLL_MS = 700

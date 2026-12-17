@@ -9,7 +9,12 @@ import {
   installDemoRuntime,
   routeToDemoScene,
 } from "./demo-runtime.js"
-import { joinDemoPath, resolveRuntimeEntryPath } from "./demo-url-state.js"
+import {
+  joinDemoPath,
+  parseDemoRequest,
+  resolveRuntimeEntryPath,
+  withDemoSearch,
+} from "./demo-url-state.js"
 import { runtimeStorageKey } from "./runtime-storage.js"
 
 describe("demo path joining", () => {
@@ -50,6 +55,17 @@ describe("demo scene mapping", () => {
     expect(routeToDemoScene("/inventory/abc")).toBe("inventory")
     expect(routeToDemoScene("/canvas/draft-processing")).toBe("canvas")
     expect(routeToDemoScene("/agent-import/demo")).toBe("agent-import")
+  })
+
+  it("resolves the assistant page and keeps presets across demo navigation", () => {
+    expect(parseDemoRequest("?demo=assistant")).toMatchObject({
+      kind: "demo",
+      sceneId: "assistant",
+    })
+    expect(routeToDemoScene("/assistant")).toBe("assistant")
+    expect(withDemoSearch("/assistant?preset=approval", "?demo=inventory")).toBe(
+      "/assistant?preset=approval&demo=assistant"
+    )
   })
 })
 

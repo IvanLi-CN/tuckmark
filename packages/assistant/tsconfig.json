@@ -5,5 +5,5 @@
     "rootDir": "src"
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts", "src/fake-openai-server.ts"]
+  "exclude": ["src/**/*.test.ts"]
 }

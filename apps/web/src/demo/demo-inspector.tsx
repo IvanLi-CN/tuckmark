@@ -1,6 +1,6 @@
 import { Check, Copy, RotateCcw, SlidersHorizontal, TriangleAlert, X } from "lucide-react"
 import React from "react"
-
+import { ASSISTANT_DEMO_PRESETS } from "../assistant-demo-presets.js"
 import { Badge } from "../components/ui/badge.js"
 import { Button } from "../components/ui/button.js"
 import {
@@ -23,6 +23,7 @@ import { joinDemoPath, writeDemoSearchParams } from "./demo-url-state.js"
 
 const SCENE_LABELS: Record<DemoSceneId, string> = {
   workbench: "工作台",
+  assistant: "助手",
   templates: "模板",
   canvas: "画布",
   inventory: "库存",
@@ -49,6 +50,7 @@ const DATA_LABELS: Record<DemoDataMode, string> = {
 
 const SCENE_ORDER: DemoSceneId[] = [
   "workbench",
+  "assistant",
   "templates",
   "canvas",
   "inventory",
@@ -126,11 +128,17 @@ function InspectorBody({
   state,
   onNavigateScene,
   onReset,
+  activePresetId,
+  onNavigatePreset,
 }: {
   basePath: string
   state: DemoRuntimeState
   onNavigateScene: (scene: DemoSceneId) => void
   onReset: () => void
+  /** Demo assistant preset currently in the URL, when the host exposes presets. */
+  activePresetId?: string | null
+  /** Opens the assistant surface on one preset; the host owns navigation. */
+  onNavigatePreset?: (presetId: string) => void
 }) {
   const [copied, setCopied] = React.useState(false)
   const shareUrl = buildShareUrl(state, basePath)
@@ -163,6 +171,31 @@ function InspectorBody({
           </div>
         </fieldset>
       </InspectorSection>
+
+      {onNavigatePreset ? (
+        <InspectorSection title="Assistant preset">
+          <p className="tm-demo-inspector__hint">
+            每个预设固定一种助手状态，在真实 /assistant 页面上渲染，不需要手写 query。
+          </p>
+          <fieldset className="tm-demo-inspector__row">
+            <legend className="tm-demo-inspector__row-label">Preset</legend>
+            <div className="tm-demo-inspector__options">
+              {ASSISTANT_DEMO_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  aria-pressed={activePresetId === preset.id}
+                  title={preset.proves}
+                  className="tm-demo-inspector__option"
+                  onClick={() => onNavigatePreset(preset.id)}
+                >
+                  {preset.title}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        </InspectorSection>
+      ) : null}
 
       <InspectorSection title="Persona / 权限">
         <OptionRow
@@ -255,6 +288,10 @@ export type DemoInspectorProps = {
   /** Mounted entry base, so a copied link keeps the deployed base path. */
   basePath: string
   onNavigateScene: (scene: DemoSceneId) => void
+  /** Demo assistant preset currently selected, read from the `preset` query. */
+  activePresetId?: string | null
+  /** Opens the assistant surface on one preset; omitted hosts stay read-only. */
+  onNavigatePreset?: (presetId: string) => void
 }
 
 /**
@@ -263,7 +300,12 @@ export type DemoInspectorProps = {
  * desktop and becomes a bottom drawer on compact viewports, always collapsible
  * into a bubble so the formal layout can be reviewed unobstructed.
  */
-export function DemoInspector({ basePath, onNavigateScene }: DemoInspectorProps) {
+export function DemoInspector({
+  basePath,
+  onNavigateScene,
+  activePresetId,
+  onNavigatePreset,
+}: DemoInspectorProps) {
   const state = useDemoRuntimeState()
   const [open, setOpen] = React.useState(false)
   const [compactOpen, setCompactOpen] = React.useState(false)
@@ -310,6 +352,8 @@ export function DemoInspector({ basePath, onNavigateScene }: DemoInspectorProps)
               state={state}
               onNavigateScene={onNavigateScene}
               onReset={handleReset}
+              activePresetId={activePresetId}
+              onNavigatePreset={onNavigatePreset}
             />
           </>
         ) : null}
@@ -343,6 +387,18 @@ export function DemoInspector({ basePath, onNavigateScene }: DemoInspectorProps)
                 onNavigateScene(scene)
               }}
               onReset={handleReset}
+              activePresetId={activePresetId}
+              // Omitting the prop is documented as read-only, so the section
+              // must stay hidden rather than render buttons that only close
+              // the drawer.
+              onNavigatePreset={
+                onNavigatePreset
+                  ? (presetId) => {
+                      setCompactOpen(false)
+                      onNavigatePreset(presetId)
+                    }
+                  : undefined
+              }
             />
           </div>
         </SheetContent>

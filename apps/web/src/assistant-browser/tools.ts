@@ -1,0 +1,703 @@
+import { inventoryAdjustmentInputSchema } from "@tuckmark/inventory"
+import { jsonSchema, type ToolSet, tool } from "ai"
+
+import { parseUserTemplatePackage } from "../../../../packages/core/src/web.js"
+import type { ApiClient } from "../api-client.js"
+import {
+  applyInventoryMaterialAdjustment,
+  type InventoryMaterialSaveArgs,
+  listInventoryMaterials,
+  readInventoryMaterial,
+  saveInventoryMaterial,
+} from "../inventory-data-store.js"
+import type { CanvasDraftDocument, PreviewArtifact, PreviewResult } from "../types.js"
+import { listUserTemplates, readUserTemplate, saveUserTemplate } from "../user-template-store.js"
+import {
+  INVENTORY_IMPORT_MAX_ITEMS,
+  type InventoryImportItem,
+  readInventoryImportItems,
+  readInventoryImportSource,
+  runInventoryImport,
+} from "./approval-batch.js"
+import { takeApprovalVerdicts } from "./approval-decisions.js"
+import { createDraftFromUserTemplatePackage } from "./template-draft.js"
+
+/**
+ * Tools that must never run without the user confirming them.
+ *
+ * The transport turns this list into per-tool approval rules and the approval
+ * card titles below are keyed by the same names; `tools.test.ts` asserts the
+ * catalog cannot ship a write tool that is missing here.
+ */
+export const WRITE_TOOL_NAMES = [
+  "templates_save",
+  "inventory_save_material",
+  "inventory_import_materials",
+  "inventory_apply_adjustment",
+  "print_execute",
+] as const
+
+/** One printer as the assistant reports it, whichever surface supplied it. */
+export type AssistantPrinterSummary = {
+  id: string
+  name: string
+  model: string | null
+  dpi: number | null
+  printWidthDots: number | null
+  supportedPaperTypes: string[]
+}
+
+export type AssistantToolRuntime = {
+  surface: "browser-static" | "server-http"
+  apiClient: ApiClient
+  previewCandidate(packageValue: unknown): Promise<PreviewResult>
+  printArtifact(input: {
+    artifactId: string
+    printerId: string
+    printerName?: string
+  }): Promise<unknown>
+  getRuntimeStatus(): Promise<Record<string, unknown>>
+  /**
+   * Printers the surface can print to when `apiClient` cannot enumerate them.
+   *
+   * `browser-static` prints over Bluetooth and its API client reports no
+   * service-api printers at all, so the connected device would otherwise be
+   * invisible to a tool that the same runtime reports through `runtime_status`.
+   */
+  listPrinters?: () => Promise<AssistantPrinterSummary[]>
+  /**
+   * Resolve an artifact from the local store of a surface that keeps one.
+   *
+   * Only `browser-static` has a local artifact store and passes this; the
+   * DEVD surface leaves it out because the print endpoint owns the lookup and
+   * rejects an id the server never produced.
+   */
+  getArtifact?: (artifactId: string) => Promise<PreviewArtifact | null>
+}
+
+function json(value: unknown): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(value)) as Record<string, unknown>
+}
+
+/**
+ * Site link that opens one template.
+ *
+ * The templates route does not read a `template` query, so a link to it would
+ * only ever show the first entry; the canvas route resolves both kinds by id.
+ */
+function templateLink(id: string, source: "user-template" | "system-template"): string {
+  const kind = source === "user-template" ? "user-template" : "preset-template"
+  return `/canvas?source=${kind}&templateId=${encodeURIComponent(id)}`
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+/**
+ * Read one required string argument.
+ *
+ * The declared `jsonSchema` only tells the model what to send; the model's
+ * output is not validated against it. Every executor reads the fields it
+ * forwards, so a malformed call fails here instead of inside a store.
+ */
+function requireText(input: unknown, key: string): string {
+  const value = asRecord(input)?.[key]
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`工具入参 ${key} 必须是非空字符串。`)
+  }
+  // Ids and names are used as exact lookup keys: a stray space the model
+  // echoed back must not turn a found record into "not found".
+  return value.trim()
+}
+
+function optionalText(input: unknown, key: string): string | undefined {
+  const value = asRecord(input)?.[key]
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== "string") {
+    throw new Error(`工具入参 ${key} 必须是字符串。`)
+  }
+  return value
+}
+
+function optionalNumber(input: unknown, key: string): number | undefined {
+  const value = asRecord(input)?.[key]
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`工具入参 ${key} 必须是有限数字。`)
+  }
+  return value
+}
+
+function optionalBoolean(input: unknown, key: string): boolean | undefined {
+  const value = asRecord(input)?.[key]
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== "boolean") {
+    throw new Error(`工具入参 ${key} 必须是布尔值。`)
+  }
+  return value
+}
+
+const SAVE_ARG_KEYS = [
+  "id",
+  "baseName",
+  "variantName",
+  "packageName",
+  "description",
+  "deviceDetails",
+  "matrixCode",
+  "packagingRemark",
+] as const
+
+/** Validate a single-material save call field by field. */
+function readInventorySaveArgs(input: unknown): InventoryMaterialSaveArgs {
+  const args: InventoryMaterialSaveArgs = { fullName: requireText(input, "fullName") }
+  const mutable = args as unknown as Record<string, string | undefined>
+  for (const key of SAVE_ARG_KEYS) {
+    const value = optionalText(input, key)?.trim()
+    if (value) mutable[key] = value
+  }
+  return args
+}
+
+/**
+ * Drop empty optional fields: the store treats a missing key and an empty
+ * string differently when it merges an existing material.
+ */
+function toInventorySaveArgs(item: InventoryImportItem): InventoryMaterialSaveArgs {
+  const args: InventoryMaterialSaveArgs = { fullName: item.fullName }
+  const mutable = args as {
+    id?: string
+    baseName?: string
+    variantName?: string
+    packageName?: string
+    description?: string
+    deviceDetails?: string
+    matrixCode?: string
+    packagingRemark?: string
+  }
+  if (item.id) mutable.id = item.id
+  if (item.baseName) mutable.baseName = item.baseName
+  if (item.variantName) mutable.variantName = item.variantName
+  if (item.packageName) mutable.packageName = item.packageName
+  if (item.description) mutable.description = item.description
+  if (item.deviceDetails) mutable.deviceDetails = item.deviceDetails
+  if (item.matrixCode) mutable.matrixCode = item.matrixCode
+  if (item.packagingRemark) mutable.packagingRemark = item.packagingRemark
+  return args
+}
+
+export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
+  /** Last probe per printer, so the tool cannot hammer a device the UI throttles. */
+  const lastProbeAt = new Map<string, number>()
+  const PROBE_INTERVAL_MS = 10_000
+  const tools: ToolSet = {
+    templates_list: tool({
+      description:
+        "List system templates and browser-local user templates. Read-only. Returns stable IDs, dimensions, fields and site links.",
+      inputSchema: jsonSchema({ type: "object", properties: {}, additionalProperties: false }),
+      execute: async () => {
+        const [system, user] = await Promise.all([
+          runtime.apiClient.listTemplates(),
+          listUserTemplates(),
+        ])
+        return json({
+          templates: [
+            ...user.map((template) => ({
+              id: template.id,
+              name: template.name,
+              source: "user-template",
+              width: template.width,
+              height: template.height,
+              fields: template.fieldOrder,
+              link: templateLink(template.id, "user-template"),
+            })),
+            ...system.map((template) => ({
+              id: template.id,
+              name: template.name,
+              source: "system-template",
+              width: template.width,
+              height: template.height,
+              fields: template.fields.map((field) => field.key),
+              link: templateLink(template.id, "system-template"),
+            })),
+          ],
+        })
+      },
+    }),
+
+    templates_get: tool({
+      description:
+        "Get one template summary by ID. Read-only. Returns source, dimensions, fields and a site link.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: { templateId: { type: "string", minLength: 1 } },
+        required: ["templateId"],
+        additionalProperties: false,
+      }),
+      execute: async (input) => {
+        const templateId = requireText(input, "templateId")
+        const user = await readUserTemplate(templateId)
+        if (user) {
+          return json({
+            template: {
+              id: user.id,
+              name: user.name,
+              source: "user-template",
+              width: user.width,
+              height: user.height,
+              fields: user.fieldOrder,
+              link: templateLink(user.id, "user-template"),
+            },
+          })
+        }
+        const system = (await runtime.apiClient.listTemplates()).find(
+          (template) => template.id === templateId
+        )
+        if (!system) {
+          throw new Error(`Template ${templateId} was not found.`)
+        }
+        return json({
+          template: {
+            id: system.id,
+            name: system.name,
+            source: "system-template",
+            width: system.width,
+            height: system.height,
+            fields: system.fields.map((field) => field.key),
+            link: templateLink(system.id, "system-template"),
+          },
+        })
+      },
+    }),
+
+    templates_preview: tool({
+      description:
+        "Validate and preview a tuckmark.user-template-package.v1 candidate through the deterministic renderer. Read-only; no save.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: { package: { type: "object" } },
+        required: ["package"],
+        additionalProperties: false,
+      }),
+      execute: async (input) => {
+        const candidate = parseUserTemplatePackage(asRecord(input)?.package)
+        const result = await runtime.previewCandidate(candidate)
+        return json({
+          artifact: artifactSummary(result.artifact, runtime.surface),
+          package: {
+            id: candidate.id,
+            name: candidate.name,
+            width: candidate.canvas.width,
+            height: candidate.canvas.height,
+            fields: candidate.fields,
+          },
+        })
+      },
+    }),
+
+    templates_save: tool({
+      description:
+        "Save a validated tuckmark.user-template-package.v1 candidate. Requires user approval before execution. Pass templateId only when updating an existing user template.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          package: { type: "object" },
+          templateId: { type: "string", minLength: 1 },
+        },
+        required: ["package"],
+        additionalProperties: false,
+      }),
+      execute: async (input) => {
+        const candidate = parseUserTemplatePackage(asRecord(input)?.package)
+        const templateId = optionalText(input, "templateId")?.trim() || undefined
+        if (templateId !== undefined) {
+          const existing = await readUserTemplate(templateId)
+          // Without this the store treats a miss as a create, so an echoed
+          // system id or a stale id would mint a user template under it and
+          // then shadow the system template the model named.
+          if (!existing) {
+            throw new Error(`用户模板 ${templateId} 不存在；新建模板时请省略 templateId。`)
+          }
+          if (existing.archivedAt) {
+            throw new Error(`用户模板 ${templateId} 已归档；请先恢复它，或省略 templateId 新建。`)
+          }
+        }
+        const document = createDraftFromUserTemplatePackage(
+          candidate
+        ) as unknown as CanvasDraftDocument
+        const result = await saveUserTemplate({
+          name: candidate.name,
+          description: candidate.description,
+          document,
+          ...(templateId === undefined ? {} : { templateId }),
+        })
+        return json({
+          template: result.template,
+          versionId: result.version.id,
+          link: templateLink(result.template.id, "user-template"),
+          surface: runtime.surface,
+        })
+      },
+    }),
+
+    inventory_list: tool({
+      description:
+        "List inventory materials. Read-only. Returns stable IDs, stock, bindings and inventory links. Paged: narrow with query, or raise limit up to 200.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          query: { type: "string" },
+          includeArchived: { type: "boolean" },
+          limit: { type: "number", minimum: 1, maximum: 200 },
+        },
+        additionalProperties: false,
+      }),
+      execute: async (input) => {
+        const query = optionalText(input, "query") ?? ""
+        const materials = await listInventoryMaterials(query, {
+          includeArchived: optionalBoolean(input, "includeArchived") ?? false,
+        })
+        // A whole inventory in one result would flood the turn budget; the total
+        // tells the model to narrow instead of re-listing.
+        const limit = Math.min(Math.max(1, Math.trunc(optionalNumber(input, "limit") ?? 50)), 200)
+        const page = materials.slice(0, limit)
+        return json({
+          total: materials.length,
+          returned: page.length,
+          materials: page.map((material) => ({
+            id: material.id,
+            fullName: material.fullName,
+            quantity: material.currentQuantity,
+            archivedAt: material.archivedAt ?? null,
+            link: `/inventory/${encodeURIComponent(material.id)}`,
+          })),
+        })
+      },
+    }),
+
+    inventory_get: tool({
+      description: "Get one inventory material by ID. Read-only.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: { materialId: { type: "string", minLength: 1 } },
+        required: ["materialId"],
+        additionalProperties: false,
+      }),
+      execute: async (input) => {
+        const materialId = requireText(input, "materialId")
+        const material = await readInventoryMaterial(materialId)
+        if (!material) throw new Error(`Inventory material ${materialId} was not found.`)
+        return json({
+          material,
+          link: `/inventory/${encodeURIComponent(material.id)}`,
+        })
+      },
+    }),
+
+    inventory_save_material: tool({
+      description:
+        "Create or update an inventory material. Requires user approval before execution. Does not archive or delete.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          fullName: { type: "string", minLength: 1 },
+          baseName: { type: "string" },
+          variantName: { type: "string" },
+          packageName: { type: "string" },
+          description: { type: "string" },
+          deviceDetails: { type: "string" },
+          matrixCode: { type: "string" },
+          packagingRemark: { type: "string" },
+        },
+        required: ["fullName"],
+        additionalProperties: false,
+      }),
+      execute: async (input) => {
+        const material = await saveInventoryMaterial(readInventorySaveArgs(input))
+        return json({
+          material,
+          link: `/inventory/${encodeURIComponent(material.id)}`,
+          surface: runtime.surface,
+        })
+      },
+    }),
+
+    inventory_import_materials: tool({
+      description:
+        "Create or update several inventory materials in one approved batch. The user reviews every row in the approval card and marks it add, skip, or problem with an optional reason; only add rows are saved, and skipped or problem rows come back with the user's reason so the corrected row can be resubmitted. Prefer this over repeated inventory_save_material calls whenever a turn creates or updates more than one material. Requires user approval before execution.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          source: { type: "string" },
+          items: {
+            type: "array",
+            minItems: 1,
+            maxItems: INVENTORY_IMPORT_MAX_ITEMS,
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                fullName: { type: "string", minLength: 1 },
+                baseName: { type: "string" },
+                variantName: { type: "string" },
+                packageName: { type: "string" },
+                description: { type: "string" },
+                deviceDetails: { type: "string" },
+                matrixCode: { type: "string" },
+                packagingRemark: { type: "string" },
+              },
+              required: ["fullName"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["items"],
+        additionalProperties: false,
+      }),
+      execute: async (input, options) => {
+        const items = readInventoryImportItems(input)
+        // Claiming removes the verdicts: a second execution of this call cannot
+        // replay the approved batch, and a half-applied batch is never re-run.
+        const verdicts = takeApprovalVerdicts(options.toolCallId)
+        if (verdicts === null) {
+          // Without the per-row verdicts every row would be written as "add",
+          // silently dropping the user's skip and problem marks.
+          throw new Error(
+            "批量审批的逐项结果已失效，未写入任何物料。请重新生成候选后让用户再次确认。"
+          )
+        }
+        // A batch can stop halfway and the error names how far it got; the
+        // verdicts are already gone, so retrying needs a fresh approval.
+        const outcome = await runInventoryImport(items, verdicts, (item) =>
+          saveInventoryMaterial(toInventorySaveArgs(item))
+        )
+        return json({
+          source: readInventoryImportSource(input),
+          saved: outcome.saved.map((material) => ({
+            id: material.id,
+            fullName: material.fullName,
+            link: `/inventory/${encodeURIComponent(material.id)}`,
+          })),
+          skipped: outcome.skipped,
+          problems: outcome.problems,
+          counts: {
+            saved: outcome.saved.length,
+            skipped: outcome.skipped.length,
+            problems: outcome.problems.length,
+          },
+          surface: runtime.surface,
+        })
+      },
+    }),
+
+    inventory_apply_adjustment: tool({
+      description:
+        "Apply an inventory adjustment (in, out, or correction). Requires user approval before execution.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          materialId: { type: "string", minLength: 1 },
+          kind: { type: "string", enum: ["in", "out", "correction"] },
+          quantity: { type: "number" },
+          targetQuantity: { type: "number" },
+          note: { type: "string" },
+        },
+        required: ["materialId", "kind"],
+        additionalProperties: false,
+      }),
+      execute: async (input) => {
+        const kindText = requireText(input, "kind")
+        if (kindText !== "in" && kindText !== "out" && kindText !== "correction") {
+          throw new Error("工具入参 kind 必须是 in、out 或 correction。")
+        }
+        const kind = kindText
+        const parsed = inventoryAdjustmentInputSchema.safeParse({
+          kind,
+          quantity: optionalNumber(input, "quantity"),
+          targetQuantity: optionalNumber(input, "targetQuantity"),
+          note: optionalText(input, "note") ?? "",
+          // The operator is fixed, never model-supplied: a stock movement must
+          // not be attributable to a person the model made up.
+          actor: "assistant",
+        })
+        if (!parsed.success) {
+          throw new Error(parsed.error.issues.map((issue) => issue.message).join("; "))
+        }
+        const result = await applyInventoryMaterialAdjustment({
+          materialId: requireText(input, "materialId"),
+          input: parsed.data,
+        })
+        return json({
+          material: result.material,
+          adjustment: result.adjustment,
+          link: `/inventory/${encodeURIComponent(result.material.id)}`,
+          surface: runtime.surface,
+        })
+      },
+    }),
+
+    printers_list: tool({
+      description: "List printers known to the active runtime. Read-only.",
+      inputSchema: jsonSchema({ type: "object", properties: {}, additionalProperties: false }),
+      execute: async () => {
+        try {
+          // The surface's own printers come first: on browser-static the API
+          // client enumerates none, and an empty list next to a connected
+          // device would contradict what runtime_status reports.
+          if (runtime.listPrinters) {
+            return json({ printers: await runtime.listPrinters() })
+          }
+          const printers = await runtime.apiClient.listPrinters()
+          return json({
+            printers: printers.map((printer) => ({
+              id: printer.id,
+              name: printer.name ?? printer.id,
+              model: printer.model ?? null,
+              dpi: printer.capabilities.dpi ?? null,
+              printWidthDots: printer.capabilities.printWidthDots,
+              supportedPaperTypes: printer.capabilities.supportedPaperTypes,
+            })),
+          })
+        } catch (error) {
+          return json({ printers: [], error: errorMessage(error) })
+        }
+      },
+    }),
+
+    printers_probe: tool({
+      description:
+        "Probe one printer for readiness. Read-only; the same printer is probed at most once every 10 seconds.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          printerId: { type: "string", minLength: 1 },
+          printerName: { type: "string" },
+        },
+        required: ["printerId"],
+        additionalProperties: false,
+      }),
+      execute: async (input) => {
+        const args = { printerId: requireText(input, "printerId") }
+        const printerName = optionalText(input, "printerName")
+        const now = Date.now()
+        const previous = lastProbeAt.get(args.printerId)
+        if (previous !== undefined && now - previous < PROBE_INTERVAL_MS) {
+          const wait = Math.ceil((PROBE_INTERVAL_MS - (now - previous)) / 1000)
+          return json({ ok: false, message: `该打印机刚探测过，请 ${wait} 秒后再试。` })
+        }
+        lastProbeAt.set(args.printerId, now)
+        try {
+          const result = await runtime.apiClient.probePrinter({
+            ...args,
+            ...(printerName === undefined ? {} : { printerName }),
+          })
+          return json(result)
+        } catch (error) {
+          return json({ ok: false, message: errorMessage(error) })
+        }
+      },
+    }),
+
+    runtime_status: tool({
+      description:
+        "Read the active runtime surface, data readiness and assistant provider state. Read-only.",
+      inputSchema: jsonSchema({ type: "object", properties: {}, additionalProperties: false }),
+      execute: async () => json(await runtime.getRuntimeStatus()),
+    }),
+
+    print_execute: tool({
+      description:
+        "Print an existing preview artifact to a printer. Requires user approval before execution; never auto-prints.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          artifactId: { type: "string", minLength: 1 },
+          printerId: { type: "string", minLength: 1 },
+          printerName: { type: "string" },
+        },
+        required: ["artifactId", "printerId"],
+        additionalProperties: false,
+      }),
+      execute: async (input) => {
+        const artifactId = requireText(input, "artifactId")
+        const printerId = requireText(input, "printerId")
+        const printerName = optionalText(input, "printerName")
+        if (runtime.getArtifact) {
+          // Print only an artifact this runtime can still resolve: an id that
+          // was never produced here, or was cleaned up, must not reach a printer.
+          const artifact = await runtime.getArtifact(artifactId)
+          if (!artifact) {
+            throw new Error(`找不到可打印的 artifact ${artifactId}，未发送打印任务。`)
+          }
+        }
+        const result = await runtime.printArtifact({
+          artifactId,
+          printerId,
+          ...(printerName === undefined ? {} : { printerName }),
+        })
+        return json({ result, surface: runtime.surface })
+      },
+    }),
+  }
+
+  if (runtime.getArtifact) {
+    tools.artifacts_get = tool({
+      description:
+        "Get one preview artifact by ID, including PNG/SVG links and packet availability. Read-only.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: { artifactId: { type: "string", minLength: 1 } },
+        required: ["artifactId"],
+        additionalProperties: false,
+      }),
+      execute: async (input) => {
+        const artifactId = requireText(input, "artifactId")
+        const artifact = await runtime.getArtifact?.(artifactId)
+        if (!artifact) throw new Error(`Artifact ${artifactId} was not found.`)
+        const data = await runtime.apiClient.readArtifactData(artifact)
+        // The preview image and the print packets are megabytes: report their
+        // shape instead of copying them into the turn.
+        return json({
+          artifact: artifactSummary(artifact, runtime.surface),
+          preview: { kind: data.preview.kind },
+          packets: {
+            available: (data.packets?.packetCount ?? 0) > 0,
+            count: data.packets?.packetCount ?? 0,
+            totalBytes: data.packets?.totalBytes ?? 0,
+          },
+        })
+      },
+    })
+  }
+
+  return tools
+}
+
+function artifactSummary(
+  artifact: PreviewArtifact,
+  surface: AssistantToolRuntime["surface"]
+): Record<string, unknown> {
+  return {
+    id: artifact.id,
+    name: artifact.name,
+    source: artifact.source ?? null,
+    width: artifact.width,
+    height: artifact.height,
+    // Only the DEVD surface serves artifact bytes over HTTP; on browser-static
+    // the artifact lives in the local store, so an /api URL would never resolve.
+    ...(surface === "browser-static"
+      ? {}
+      : {
+          pngUrl: `/api/artifacts/${encodeURIComponent(artifact.id)}/png`,
+          svgUrl: `/api/artifacts/${encodeURIComponent(artifact.id)}/svg`,
+        }),
+  }
+}

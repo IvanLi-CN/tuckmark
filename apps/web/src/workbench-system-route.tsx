@@ -1,6 +1,6 @@
 import { AlertCircle, CheckCircle2, RefreshCcw, ScanSearch } from "lucide-react"
 import React from "react"
-
+import { useWorkbenchAssistantRuntime } from "./assistant-runtime.js"
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
 import { Button } from "./components/ui/button.js"
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card.js"
@@ -23,6 +23,13 @@ export default function WorkbenchSystemRoute({
   React.useEffect(() => {
     onRouteChunkReady?.()
   }, [onRouteChunkReady])
+
+  // The shell owns one assistant client for the whole workbench. Opening a
+  // second one here would give this page its own Chat runtimes over the same
+  // browser store, so a config change or a history wipe would leave the panel
+  // showing state nobody updated.
+  const assistantRuntime = useWorkbenchAssistantRuntime()
+  const systemAssistantClient = assistantRuntime?.client ?? null
 
   return (
     <section className="tm-system">
@@ -49,7 +56,10 @@ export default function WorkbenchSystemRoute({
           onTakeOverWrites={controller.takeOverDataDirectoryWrites}
         />
 
-        <SystemAssistantCard context={controller.context} />
+        <SystemAssistantCard
+          context={controller.context}
+          client={systemAssistantClient ?? undefined}
+        />
 
         <ArchivedTemplateManagementCard controller={controller} />
 

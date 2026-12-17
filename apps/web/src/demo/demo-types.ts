@@ -1,5 +1,6 @@
 export type DemoSceneId =
   | "workbench"
+  | "assistant"
   | "templates"
   | "canvas"
   | "inventory"

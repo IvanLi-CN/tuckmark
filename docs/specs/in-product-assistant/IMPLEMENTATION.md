@@ -4,144 +4,132 @@
 
 ## Current Status
 
-- Implementation: v1 垂直切片已落地：`server-http` 内的配置、会话、提交、快照、模板候选、审批保存、重开与停止链路可用；审批预览、批量录入、`/system` 最近任务/审计/清空历史已补齐；性能与编译体积基线已测量，浏览器级 E2E 已覆盖主链路。
+- Implementation: **browser harness 垂直切片已落地**：`apps/web` 内的 AI SDK transport、IndexedDB store、provider 配置、模板/库存/打印工具、流式会话与审批映射已接入工作台和 `/system`。`server-http` 的旧 server assistant runtime 已移除。
 - Lifecycle: active
-- Catalog note: 产品范围与验收基线由主题产品文档维护；本文件只记录实现覆盖、验证命令与剩余差距。架构决策见 ADR 0002。
+- Catalog note: 产品范围由 `PRD.md` 与 `docs/prd/in-product-assistant.md` 维护；本文件只记录实现覆盖、验证命令与剩余差距。当前架构决策见 ADR 0003，ADR 0002 已 superseded。
 
 ## Implemented Vertical Slice
 
+- `apps/web/src/assistant-browser/`
+  - `contracts.ts`：浏览器助手 store 与运行面类型。
+  - `store.ts`：原生 IndexedDB；provider 配置、会话、消息、任务、审批、用量、审计；30 天/200 会话与 90 天审计保留；`clearConversations` 保留用量/审计。
+  - `provider.ts`：OpenAI-compatible BYOK provider、连接测试与认证/CORS/超时/模型错误分类。
+  - `transport.ts`：AI SDK `streamText` + `stepCountIs`/工具调用/墙钟/token 预算 + `toolApproval`；`toUIMessageStream()` 输出。
+  - `tools.ts`：模板列表/详情/预览/保存、库存列表/详情/保存/批量导入/调整、打印机列表/探测、运行时状态、artifact 详情与打印执行；写工具只通过现有 runtime store，不注册 shell/文件/归档工具。
+  - `client.ts`：`Chat` + 浏览器 transport + IndexedDB 持久化；`sendAutomaticallyWhen` 让审批响应自动回到模型并执行工具；模板审批在确认前生成 preview artifact；会话、流式快照、审批、停止、用量、任务与审计。
+  - `lazy-client.ts`：首次打开助手时才动态 import AI SDK/client，初始 bundle 不包含助手 runtime。
+  - `template-draft.ts`：把候选包转换为 runtime store 接受的 canvas draft。
+- `apps/web/src/assistant-panel.tsx`
+  - 面板改为消费可订阅的 `AssistantSnapshot`；有 `subscribeSnapshot` 时不再依赖 700ms 轮询。
+  - 旧的“AI 需要本地服务”不可用文案改为 IndexedDB/配置修复提示。
+- `apps/web/src/workbench-app.tsx`
+  - 创建 lazy browser assistant client，提供真实 provider、runtime preview、browser-direct/server print 与 artifact 查询回调；面板关闭/切路由时 client 仍存活。
+- `apps/web/src/workbench-system-route.tsx` / `system-assistant-card.tsx`
+  - `/system` 使用浏览器本地配置、用量、任务与审计；`browser-static` 不再显示不可用，form 可编辑。
 - `packages/assistant`
-  - `AssistantHarness` 封装 `@earendil-works/pi-durable`，每会话独立 JSONL 存储，支持提交、快照、恢复、停止、用量与工具目录。
-  - OpenAI-compatible provider 客户端；测试用 `startFakeOpenAIServer` 提供 SSE 假 provider。
-  - 共享 wire/projection 合同：会话、消息、turn、审批、用量、审计、配置与状态视图。
+  - 只保留共享 contracts；`pi-durable`/`pi-ai` harness、provider、storage 与工具实现已删除。
 - `packages/server`
-  - `/api/assistant/*` 路由，挂载在 loopback + origin 守卫之后。
-  - 配置优先级为 env 覆盖 `ai.json`；密钥写入数据目录之外的 `0600` 文件，status/config/audit 不回显。
-  - 审批存储绑定会话、工具、输入摘要与捕获的 `expectedRevision`；单次使用、10 分钟过期、重复确认返回已记录结果。
-  - 业务工具只注册只读诊断工具与 `templates.save`；不存在 shell、文件系统、归档、备份或数据目录工具。
-  - 会话保留 30 天/200 条；删除会话目录但保留聚合用量；审计保留 90 天并按 10 MB 轮转。
-- `apps/web`
-  - 工作台头部助手入口、`Cmd/Ctrl+J`、右侧 Sheet/移动端底部面板、Escape 关闭。
-  - 上下文 chip、审批卡（含 PNG/SVG 预览、尺寸与无 artifact 回退）、错误分类与重试、停止、删除会话。
-  - 批量模式：本地解析文本/CSV，识别分隔符与表头，给出字段映射、缺失/重复/超长/未知列问题与预览行；应用只写入模板批量表。
-  - `/system`：配置、累计用量、最近任务状态、审计列表与二次确认的清空全部历史。
-  - `browser-static` 显示“AI 需要本地服务”并禁用输入；`demo` 使用脚本化 Mock，不发起网络请求。
-- Shared contract alignment
-  - `AssistantConfigStatus`、`AssistantConfigView`、`AssistantConfigTestResult`、`AssistantAuditEntry`、审批的 `expectedRevision`/`preview` 字段统一由 `packages/assistant` 提供，server 与 web 不再各自维护副本。
-  - `/system` 现在可读写服务端已支持的 `maxTurnTokens` 单轮 token 上限。
-  - 创建会话不再发送服务端未接受的 `title` 字段；审批失败后会重新拉取终态，避免 409 后 UI 停留在 pending。
-  - 新增 `AssistantTaskSummary` 合同；`GET /api/assistant/tasks` 与 `DELETE /api/assistant/conversations` 由 server 与 web 共用。
+  - `/api/assistant/*`、`AssistantService`、assistant 目录与 `ai.json` 读取已删除；loopback/origin 守卫不再挂载 assistant 路由。
 
 ## Requirement Coverage
 
 | Requirement | Status | Evidence |
 | --- | --- | --- |
-| `REQ-ASSISTANT-001` 运行面与降级 | 完成 | `apps/web/src/assistant-panel.test.tsx`、`system-assistant-card.test.tsx`；`browser-static` 无输入，demo 无 fetch，provider 不可用时历史可读。 |
-| `REQ-ASSISTANT-002` 配置与密钥 | 完成 | `packages/server/src/assistant/assistant-routes.test.ts` 覆盖 status 脱敏、0600 文件、env 覆盖、连接测试分类；web 配置表单不回显 key。 |
-| `REQ-ASSISTANT-003` 会话与持久生成 | 完成 | `packages/assistant/src/harness.test.ts` 覆盖重开、恢复、停止与 requestId 幂等；server 测试覆盖 8 步/12 次/5 分钟/token 上限。 |
-| `REQ-ASSISTANT-004` 上下文与隐私 | 完成 | `AssistantContextChip` 展示发送/不发送内容；创建会话只发送 route/templateId/includeDraft，完整草稿开关固定关闭。 |
-| `REQ-ASSISTANT-005` 模板候选与确定性校验 | 完成 | 候选经 `parseUserTemplatePackage` 校验后才创建审批，服务端生成预览 artifact 并存入审批；审批卡渲染 PNG/SVG、dots/mm 尺寸、字段与元素数，artifact 缺失或图片加载失败时显示可读回退。测试：`apps/web/src/assistant-panel.test.tsx`；`assistant-routes.test.ts` 覆盖 schema 与语义校验失败的候选零审批、零 DEVD 写入。 |
-| `REQ-ASSISTANT-006` 审批与写入边界 | 完成 | server 测试覆盖确认、重复确认、取消、10 分钟过期、409 冲突、无自动重放与过期后重新生成审批；工具列表断言只有 `templates.save` 是写工具。 |
-| `REQ-ASSISTANT-007` 批量数据 | 完成 | 批量模式在浏览器本地解析文本/CSV（逗号/制表符/分号/竖线、表头识别、常见空值），按模板字段键或字段名映射，标记缺失/重复/超长/未知列，并展示前 5 行与总行数；应用经 `assistant-batch.ts` 通道只替换模板批量表行，不打印、不写 DEVD。测试：`apps/web/src/assistant-batch.test.ts`、`assistant-panel.test.tsx`。 |
-| `REQ-ASSISTANT-008` 诊断与引用 | 完成（工具层数据） | 工具目录包含模板、打印机、artifact、库存与 runtime 状态读取；打印机探测限流 10 秒；只读结果携带记录 ID、状态与站内链接，`assistant-routes.test.ts` 断言这些字段随快照投影保留。正文引用哪些记录由模型负责，工具层不保证措辞。 |
-| `REQ-ASSISTANT-009` 工具与注入边界 | 完成 | 工具目录拒绝 `read`/`write`/`edit`/`bash` 等编码工具；指令把工具返回当数据；跨源与非 loopback 请求返回 403。 |
-| `REQ-ASSISTANT-010` 用量、审计与保留 | 完成 | `/system` 展示累计 token、调用次数、按模型用量、单轮上限、最近任务状态与审计列表；清空全部历史需二次确认，只删会话目录（含审批），保留聚合用量、审计与业务数据。测试：`system-assistant-card.test.tsx`、`assistant-routes.test.ts`。 |
-| `REQ-ASSISTANT-011` 渲染与可访问性 | 完成（快照级） | 助手文本使用 `MarkdownContent`，用户文本按纯文本；键盘、焦点、`aria-live` 与 `prefers-reduced-motion` 已处理。快照合同只投影已提交的 entry，不含逐 token 增量；面板以 700ms 轮询更新已提交内容，并通过 `role=log` + `aria-live=polite` + `aria-relevant="additions text"` 播报，运行指示保留。逐 token 流式需要新增流端点，明确不在 v1 范围；见下文“流式呈现决策”。 |
-| `REQ-ASSISTANT-012` 失败、恢复与幂等 | 完成 | 错误分类、重试复用 requestId、恢复只继续已提交 turn、写操作不自动重放；审批失败后 UI 重新拉取终态。 |
-| `REQ-ASSISTANT-013` 性能与体积 | 完成（本机测量） | `bun run perf:assistant`：提交确认 p95 3.99 ms、202 条消息快照 p95 1.74 ms；浏览器 E2E 面板打开最大 21.7 ms；`tuckmark-devd` 相对 HEAD 增量 1,007,232 B（0.96 MiB）。详见“性能与体积”。 |
+| `REQ-ASSISTANT-001` 运行面与降级 | 部分 | `browser-static`、`server-http` 均通过显式 browser client 进入面板；server runtime 已删除；本地 CORS 浏览器 E2E 已过；真实用户 provider 未跑。`/inspector?demo=true&preset=<id>` 与 `?demo=true&preset=<id>`（header 场景选择器）提供 11 个可切换场景，覆盖就绪/生成中/中断/provider 400/状态失败/待审批/无预览/已确认/未配置/用量/批量，与 Storybook 共用 `assistant-demo-presets.ts` 注册表。 |
+| `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、错误分类、`/system` 表单与浏览器 E2E 已过；模型字段支持上游 `/models` 选项和手动输入；E2E 断言 key 只在 IndexedDB、请求带 Bearer、页面/已加载 bundle 不含 key；有清除配置按钮与单测。 |
+| `REQ-ASSISTANT-003` 会话、流式与恢复 | 部分 | `Chat` + AI SDK 流式、IndexedDB 消息、停止、预算；刷新与多标签 E2E 已过，job 按 tab/page 作用域标记 interrupted。 |
+| `REQ-ASSISTANT-004` 上下文与隐私 | 部分 | 沿用现有 context chip 与本地批量解析；浏览器 client 未新增完整草稿外发。 |
+| `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates_preview`/`templates_save` 走 parse + preview + runtime store；浏览器 E2E 已确认审批卡在确认前显示 preview、保存后出现在 `/templates`；未跑真实模型生成候选。 |
+| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` + `sendAutomaticallyWhen`；审批绑定会话、工具、输入摘要、目标存储与预览 artifact（无预览时显式回退），`APPROVAL_TTL_MS` 为 10 分钟且过期请求被拒（`client.stream.test.ts` 的“refuses an approval whose window closed”）；store 的 compare-and-set 让重复确认只生效一次（`store.test.ts`）；审批持久化在 IndexedDB，刷新后仍可见但只有显式确认才会发送响应，不自动执行。浏览器 E2E 已覆盖模板保存、库存保存与打印审批门禁；`inventory_import_materials` 的逐项裁决、未标行按 add 写入与拒绝外来裁决集合有单测；`print_execute` 成功委派有单测；真实硬件打印未跑。 |
+| `REQ-ASSISTANT-007` 批量数据 | 通过（沿用） | 现有 `assistant-batch.test.ts` 与面板测试通过；解析仍在浏览器本地。 |
+| `REQ-ASSISTANT-008` 诊断与引用 | 部分 | 只读工具结果携带 `id`/`artifactId`/`link` 等字段并由消息投影原样保留；`templates_list` 读工具 E2E 已过并渲染引用文本；`printers_probe` 的 10 秒最小间隔已实现（`PROBE_INTERVAL_MS`，超频返回可读错误），但该限频没有单测；真实模型引用措辞未跑。 |
+| `REQ-ASSISTANT-009` 工具、注入与浏览器安全 | 部分 | 无 shell/文件/归档工具；key 只在 IndexedDB；未做 CSP/静态包扫描与恶意工具输出 E2E。 |
+| `REQ-ASSISTANT-010` 用量、审计与保留 | 部分 | store 测试覆盖用量合并、审计清理与 prune；`storage-quota` 映射有单测；未跑真实配额耗尽的 UI E2E。 |
+| `REQ-ASSISTANT-011` 渲染与可访问性 | 部分 | 面板 Markdown/aria-live；键盘打开/Escape 与 reduced-motion E2E 已过；未做屏幕阅读器人工验证。 |
+| `REQ-ASSISTANT-012` 失败、恢复与幂等 | 部分 | 重复 requestId、停止、interrupted job、审批取消；未跑刷新后重试 E2E。 |
+| `REQ-ASSISTANT-013` 性能与体积 | 部分 | 助手已 lazy-load：`client-*.js` 439.55 kB / gzip 115.72 kB，初始 `workbench-app` 333.21 kB / gzip 102.05 kB；本机面板打开 p50 18.3ms / p95 27.4ms（chunk 已加载）。200 条消息会话的读取 p95 与分页/增量渲染尚未测量与实现，列为缺口。 |
 
 ## Verification
 
-Commands and results from the current worktree:
+Commands run in this worktree:
 
 ```sh
-bun --filter @tuckmark/assistant test
-# 2 test files, 17 tests passed
+cd apps/web && bunx vitest run
+# 55 files, 461 tests passed
 
-bun --filter @tuckmark/server test
-# 8 test files, 93 tests passed
-# includes "rejects invalid candidates without creating an approval or writing DEVD"
-# includes "expires a pending approval after ten minutes and allows a fresh approval"
-# includes "projects read-tool citations with stable record ids and links"
-# includes "lists recent task status and clears history without touching usage or audit"
-# includes "runs config, candidate, approval save, reopen and stop end to end"
+cd apps/web && bunx vitest run src/assistant-browser/store.test.ts
+# 6 tests passed
 
-bun --filter @tuckmark/web test
-# 48 test files, 439 tests passed
+cd apps/web && bunx vitest run src/assistant-browser/client.test.ts
+# 4 tests passed; tab-scoped interruption + storage-quota mapping
 
-bun run typecheck
-# @tuckmark/core, @tuckmark/ipc, @tuckmark/assistant, @tuckmark/server,
-# @tuckmark/cli, @tuckmark/mcp, @tuckmark/inventory and @tuckmark/web passed
+cd apps/web && bunx vitest run src/assistant-browser/client.stream.test.ts
+# 2 tests passed; SSE text stream + templates_save tool call paused at approval
 
-bun run smoke:assistant
-# skipped: no assistant provider configured at .../Tuckmark/ai.json and no complete
-# TUCKMARK_AI_* set; the script exits 0 without printing any secret
+cd apps/web && bunx vitest run src/assistant-browser/tools.test.ts
+# 1 test passed; print_execute delegates to the active runtime print path
 
-bun run build:packages && bun run --filter @tuckmark/web build
-# both exited 0
+cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test -c playwright.config.assistant-browser.ts
+# 9 passed, 1 skipped; BYOK/CORS/model options, preview, writes, recovery, read tool, a11y
 
-bun run perf:assistant
-# submit ack p95 3.99 ms; 202-message snapshot p95 1.74 ms
+cd apps/web && bunx tsc --noEmit -p tsconfig.json
+# passed (with generated detonger-wasm status stub in this worktree)
 
-TUCKMARK_E2E_BROWSER_CHANNEL=chrome bun run test:e2e:assistant
-# 1 test passed; panel open 15.3-21.7 ms
+bun run --filter @tuckmark/server test
+# 7 files, 71 tests passed
+
+bun run --filter @tuckmark/server typecheck
+# passed
+
+bun run --filter @tuckmark/assistant typecheck
+# passed
+
+cd apps/web && bunx vite build
+# passed; client-*.js lazy chunk 439.55 kB / gzip 115.72 kB
+
+cd apps/web && bun run build:storybook
+# passed; assistant panel/system stories updated
+
+# panel open (chunk loaded), 7 samples
+# p50 18.3ms, p95 27.4ms, max 27.4ms
 ```
-
-### 性能与体积
-
-| 测量 | 样本 | p50 | p95 | 上限 |
-| --- | --- | --- | --- | --- |
-| 本地提交确认 | 20 | 3.38 ms | 3.99 ms | 300 ms |
-| 202 条消息会话快照 | 40 | 1.07 ms | 1.74 ms | 200 ms |
-| 面板打开（chunk 已加载） | 7 | — | 21.7 ms（最大） | 150 ms |
-
-提交确认与快照由 `scripts/assistant-perf.ts` 在真实 Express、`AssistantService` 与本机假 SSE provider 上测量；提交样本为连续 20 次 202 确认，快照样本为会话达到 202 条消息后的连续 40 次 GET。面板打开由浏览器 E2E 在 chunk 已加载后执行 7 次“关闭后重新打开”，计时到面板 DOM 挂载。
-
-编译体积以 HEAD `4af5235` 的 `tuckmark-devd` 为基线，两个 worktree 使用同一 Bun 1.4.5、`--target=bun-darwin-arm64` 与相同 `bun build --compile` 参数；基线 116,516,082 B，当前 117,523,314 B，增量 1,007,232 B（0.96 MiB），占 15 MiB 预算的 6.4%。完整 `bun run build:host-tools` 因当前 worktree 未初始化 detonger 子模块而未运行；助手增量全部落在 `tuckmark-devd`（server + web），因此直接编译该入口测量。
-
-Notes:
-
-- The web `pretest`/`pretypecheck` hook prints a detonger-wasm submodule warning in this worktree but exits `0`; typecheck and tests still pass.
-- The server end-to-end test starts a real Express app, a real `AssistantService`, and a local fake OpenAI-compatible SSE provider. It covers config save, submit, snapshot, `templates.save` candidate, approval save, service reopen without replay, and stop.
-- The browser E2E starts the real `server-http` app, real DEVD data service and real preview renderer with a deterministic fake OpenAI-compatible SSE provider. It covers config save and key non-echo, submit, snapshot, `templates.save` candidate with preview dimensions, approval confirm writing DEVD revision 1, reload reopen with the confirmed approval, panel-open timing, and stop without a second write.
-- The browser E2E ran with the installed Chrome channel because Playwright 1.61 Chromium binaries were not present locally; `playwright.config.assistant.ts` uses the default Chromium when available.
-- `AssistantService` is constructed at boot but `AssistantHarness` opens lazily on first use; `/system` and `/api/assistant/status` respond before any conversation exists, so assistant initialization does not block DEVD startup.
-- The clear-history test checks that conversation directories and recent tasks are removed while aggregate usage, audit entries and DEVD revision stay unchanged.
-- Batch parsing tests cover quoted CSV, delimiter/header detection, field mapping, missing/duplicate/overlong/unknown issues, the 500-row cap and the apply channel.
-- Real provider smoke: `bun run smoke:assistant` runs one text-only turn through the real harness; it skipped in this environment because no `Tuckmark/ai.json` or complete `TUCKMARK_AI_*` configuration exists. A generic `OPENAI_API_KEY` is not treated as assistant configuration. The non-skip path was validated against the local fake SSE provider (`ok: 4 characters, 1 request, 14 tokens`); a real provider remains unexercised here.
-
-### 引用合同
-
-只读工具结果由工具层保证携带稳定记录 ID、状态字段与站内链接（`id`、`artifactId`、`link`、`pngUrl`/`svgUrl`），并原样进入 `AssistantSnapshot` 的消息投影；`assistant-routes.test.ts` 的“projects read-tool citations with stable record ids and links”断言这一点。回答正文是否引用这些字段、如何组织措辞由模型负责，测试不校验正文措辞。
-
-### 流式呈现决策
-
-`AssistantSnapshot` 只由已提交的 harness entry 投影而来；`pi.live` 只暴露运行状态，不暴露逐 token 文本。要让面板按 token 渲染，需要新增 SSE/流端点或扩展快照合同，超出 v1 已锁定的 wire 合同。当前实现保留 700ms 快照轮询与“生成中”指示，已提交的文本增量通过 `aria-live` 区域播报；这满足 `REQ-ASSISTANT-011` 对可访问播报的要求，但不等同于逐 token 呈现。
 
 ## Remaining Gaps
 
-- `REQ-ASSISTANT-011`: 逐 token 流式呈现明确不在 v1 快照合同内；v1 只提供 700ms 快照轮询与 `aria-live` 播报，新增流端点需要单独设计。
-- 真实 provider smoke 未在本机完成：脚本已就绪并跳过；当前环境没有助手专用凭据配置，仅有通用 `OPENAI_API_KEY`，未视为助手配置。
+- 本地 CORS fake provider 的浏览器 E2E 已过；真实用户 BYOK provider 的 opt-in 测试默认跳过，尚未实际运行。
+- E2E 需要先构建 `browser-static` dist（`TUCKMARK_WEB_SURFACE=browser-static`），当前 worktree 还需 detonger 子模块或临时 wasm status stub。
+- 真实硬件 browser-direct 打印成功路径未跑；`print_execute` 成功委派有单测，浏览器 E2E 只验证审批门禁与无打印机失败。
+- Storybook 没有自动 test-runner；build 通过，`ApprovalWithPreview` 的 play 已在 iframe 中手动执行并通过。
+- 旧 server assistant 的 `ai.json`、JSONL 会话、审批与审计不迁移；新 harness 不读取它们，用户需重新配置 provider。
+- CSP/静态包安全扫描与恶意工具输出 E2E 未做；屏幕阅读器人工验证未做。
+- `REQ-ASSISTANT-004`/`007` 要求的“批量文本/CSV 外发前提示”尚无实现：附件解析在本地完成后随消息一起外发，没有独立的发送前确认步骤。
+- `REQ-ASSISTANT-013` 的 200 条消息读取 p95 与分页/增量渲染未测量、未实现。
+- 刷新恢复只到任务层：`markInterruptedJobs` 会把上一个页面遗留的 running job 标成 interrupted（`/system` 最近任务显示「失败」），但流式过程中不落盘 assistant 消息，所以重开对话只剩用户那条消息，没有「已中断」的转录标记；要补需在流式中持久化草稿消息，或在面板上加基于 job 状态的中断提示。
+
+## Visual Evidence
+
+- Storybook coverage: `assistant-panel.stories.tsx`（BrowserStatic/Unavailable/ApprovalWithPreview）与 `system-assistant-card.stories.tsx`（BrowserStatic）已更新；`bun run build:storybook` 通过。
+- 视觉证据目标源：`ui_demo` + `storybook_canvas`
+- 本轮截图（`/system` 浏览器本地 AI 配置、Storybook `ApprovalWithPreview` 审批卡）随 PR 讨论提供，不提交本机绝对路径：仓库文档不记录个人路径，也让他人可访问。
+- 空白裁剪：无需裁剪；视觉比较：不适用（新增表面，无基线）。
 
 ## Rollout Facts
 
-- v1 只在 `server-http` 发布；`browser-static` 明确不可用；`demo` 使用 Mock。
-- 密钥文件位于数据目录之外，随用户配置目录迁移；删除数据目录不会删除密钥。
-- 会话目录删除不影响业务数据、聚合用量或审计。
-- 清空全部历史只删除会话目录（含审批），聚合用量、审计与业务数据保留。
-- 批量解析在浏览器本地完成，粘贴内容不会发送给模型 provider；应用只改模板批量表的内存行，不触发打印或 DEVD 写入。
-- 未审批的写操作在重启后保持未执行；已提交的写操作不会自动重放。
+- `browser-static` 现在有真实 AI 代码路径（BYOK）；`server-http` 复用同一 browser harness；`demo` 仍使用脚本化 Mock。
+- provider 配置与密钥只在浏览器 IndexedDB；服务端不再保存助手 key。
+- 旧 server assistant 数据不会被自动删除或迁移。
+- 浏览器整页刷新不能恢复 provider 流；未完成 turn 标记 interrupted，可重试；写工具不自动重放。
 
 ## Related Changes
 
-- 共享合同：`packages/assistant/src/contracts.ts`
-- 服务端：`packages/server/src/assistant/*`
-- Web：`apps/web/src/assistant-*.tsx`、`apps/web/src/assistant-batch.ts`、`apps/web/src/system-assistant-card.tsx`
-- 验证：`scripts/assistant-perf.ts`、`scripts/assistant-provider-smoke.ts`、`apps/web/tests/assistant.spec.ts`、`apps/web/tests/fixtures/assistant-fake-provider.ts`、`apps/web/playwright.config.assistant.ts`
-- 规范与架构：`./SPEC.md`、`./HISTORY.md`、`../../adr/0002-in-product-assistant-harness.md`
+- 当前规范：`./SPEC.md`
+- 当前架构：`../../adr/0003-browser-assistant-harness.md`
+- 被取代架构：`../../adr/0002-in-product-assistant-harness.md`
+- 产品需求：`../../prd/in-product-assistant.md`
+- 实现：`apps/web/src/assistant-browser/`、`apps/web/src/assistant-panel.tsx`、`apps/web/src/workbench-app.tsx`、`apps/web/src/workbench-system-route.tsx`
 
 ## References
 
 - `./SPEC.md`
 - `./HISTORY.md`
-- `../../adr/0002-in-product-assistant-harness.md`
+- `../../adr/0003-browser-assistant-harness.md`

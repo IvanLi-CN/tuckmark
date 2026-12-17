@@ -49,7 +49,7 @@ output.
 
 ## Related ADRs
 
-- [In-product assistant runs on the pi-durable harness](../../adr/0002-in-product-assistant-harness.md)
+- [Browser assistant harness](../../adr/0003-browser-assistant-harness.md)
 
 ## Requirements
 
@@ -676,7 +676,9 @@ output.
     and must pass the same schema validation, compilation, and preview path,
     then an explicit approval, before it can be saved as a user template
   - The assistant does not auto-save a candidate, does not bypass the
-    deterministic template path, and is unavailable on `browser-static`
+    deterministic template path, and runs in `browser-static` through the
+    browser harness with BYOK; it still requires the same validation, preview,
+    and approval before saving
   - CLI user-template export preserves public template content and optional
     editor state in stable `tuckmark.user-template-package.v1` JSON; current
     exports carry a template-version and working-copy baseline, while system

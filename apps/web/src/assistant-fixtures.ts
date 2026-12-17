@@ -1,5 +1,6 @@
 import type {
   AssistantApproval,
+  AssistantApprovalItemVerdict,
   AssistantConversationContext,
   AssistantConversationMeta,
   AssistantMessage,
@@ -97,7 +98,7 @@ export function createPendingApproval(
     id: "approval-1",
     conversationId: "conversation-1",
     turnId: "turn-1",
-    tool: "templates.save",
+    tool: "templates_save",
     title: "保存模板候选",
     summary: "配送标签 · 100 × 50 mm · 3 个字段",
     inputDigest: "sha256:7f2a9c1d",
@@ -272,6 +273,24 @@ export class FixtureAssistantClient implements AssistantClient {
     return { ok: true, code: "ok", message: "连接成功。", hint: "" }
   }
 
+  async listModels(input?: AssistantConfigInput): Promise<string[]> {
+    this.#record("listModels", input)
+    return ["fixture-model", "gpt-4.1-mini"]
+  }
+
+  async clearConfig(): Promise<void> {
+    this.#record("clearConfig")
+    this.config = createConfigView({
+      configured: false,
+      baseUrl: null,
+      model: null,
+      apiKeyConfigured: false,
+      providerHost: null,
+      source: "unconfigured",
+    })
+    this.status = createAssistantStatus({ configured: false, model: null, providerHost: null })
+  }
+
   async listConversations(): Promise<AssistantConversationMeta[]> {
     this.#record("listConversations")
     return this.conversations
@@ -348,9 +367,13 @@ export class FixtureAssistantClient implements AssistantClient {
   async confirmApproval(
     conversationId: string,
     approvalId: string,
-    decision: "confirm" | "cancel"
+    decision: "confirm" | "cancel",
+    verdicts: readonly AssistantApprovalItemVerdict[] = []
   ): Promise<AssistantApproval> {
-    this.#record("confirmApproval", conversationId, approvalId, decision)
+    // Verdicts are recorded, not folded into the receipt: the browser client sends
+    // them with the approval response and later shows the resumed tool's own
+    // result, so `{ saved: true }` stands in for that result in this double.
+    this.#record("confirmApproval", conversationId, approvalId, decision, verdicts)
     const snapshot = this.snapshots.get(conversationId)
     const approval = snapshot?.approvals.find((entry) => entry.id === approvalId)
     if (!approval) {

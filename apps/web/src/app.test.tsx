@@ -933,6 +933,20 @@ function queryButton(label: string): HTMLButtonElement {
   return button
 }
 
+/** Icon buttons carry only an `aria-label`, so text matching cannot reach them. */
+function queryLabelledButton(label: string): HTMLButtonElement {
+  const button = Array.from(document.querySelectorAll("button")).find(
+    (item) => item.getAttribute("aria-label") === label
+  ) as HTMLButtonElement | undefined
+  if (!button) {
+    const bodyText = document.body.textContent?.replace(/\s+/g, " ").trim() ?? ""
+    throw new Error(
+      `Missing labelled button: ${label} @ ${window.location.pathname} body=${bodyText.slice(0, 400)}`
+    )
+  }
+  return button
+}
+
 function queryTemplateGroup(label: string): HTMLElement {
   const group = Array.from(document.querySelectorAll(".tm-template-group")).find((item) =>
     item.textContent?.includes(label)
@@ -3087,6 +3101,67 @@ describe("web workbench app", () => {
     expect(document.body.textContent).toContain("设备与打印路径")
     expect(document.body.textContent).toContain("探测失败")
     expect(document.body.textContent).toContain("先选择一个 service-api 打印机。")
+  })
+
+  it("renders the demo assistant scene from the selected preset", async () => {
+    await renderApp(demoContext, undefined, "/?demo=true&preset=approval")
+
+    // Opening the assistant must show the pinned preset scene.
+    await act(async () => {
+      const trigger = Array.from(document.querySelectorAll("button")).find(
+        (button) => button.getAttribute("aria-label") === "打开助手"
+      )
+      trigger?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      await flush(6)
+    })
+    await settleWorkbenchUi()
+
+    expect(document.body.textContent).toContain("保存模板候选")
+    expect(document.body.textContent).toContain("等待确认")
+  })
+
+  it("keeps the assistant page query when collapsing back to the panel", async () => {
+    // A reload lands on the page with its query already in the URL, so the
+    // page's own search is the only record of which scene it was showing.
+    await renderApp(demoContext, undefined, "/assistant?demo=true&preset=approval")
+    expect(document.body.textContent).toContain("等待确认")
+
+    await act(async () => {
+      queryLabelledButton("悬浮面板").dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      await flush(6)
+    })
+    await settleWorkbenchUi()
+
+    expect(window.location.pathname).toBe("/")
+    expect(new URLSearchParams(window.location.search).get("preset")).toBe("approval")
+    expect(document.body.textContent).toContain("等待确认")
+  })
+
+  it("carries the inventory scope onto the assistant page", async () => {
+    // The page path has no inventory segment, so the scope the conversation
+    // was started in cannot be re-derived from `/assistant`.
+    await renderApp(demoContext, undefined, "/inventory/mat_demo_1?demo=true&preset=approval")
+
+    await act(async () => {
+      // The panel may already be open from an earlier test in this file; the
+      // trigger only exists while it is closed.
+      const trigger = Array.from(document.querySelectorAll("button")).find(
+        (item) => item.getAttribute("aria-label") === "打开助手"
+      )
+      trigger?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      await flush(6)
+    })
+    await settleWorkbenchUi()
+    expect(document.body.textContent).toContain("库存 mat_demo_1")
+
+    await act(async () => {
+      queryLabelledButton("展开为整页").dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      await flush(6)
+    })
+    await settleWorkbenchUi()
+
+    expect(window.location.pathname).toBe("/assistant")
+    expect(document.body.textContent).toContain("库存 mat_demo_1")
   })
 
   it("keeps demo mode on the formal app surface without touching hardware APIs", async () => {

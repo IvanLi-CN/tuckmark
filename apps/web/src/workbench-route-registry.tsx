@@ -106,7 +106,7 @@ function getDeferredWorkbenchRouteModule(
 
 export function normalizeWorkbenchRoutePath(
   pathname: string
-): "/" | "/templates" | "/canvas" | "/inventory" | "/system" {
+): "/" | "/templates" | "/canvas" | "/inventory" | "/system" | "/assistant" {
   const pathnameOnly = pathname.split(/[?#]/u)[0] ?? pathname
   const normalized = pathnameOnly.replace(/\/+$/, "") || "/"
   if (normalized.endsWith("/templates")) {
@@ -120,6 +120,9 @@ export function normalizeWorkbenchRoutePath(
   }
   if (normalized.endsWith("/system")) {
     return "/system"
+  }
+  if (normalized.endsWith("/assistant")) {
+    return "/assistant"
   }
   return "/"
 }
@@ -142,7 +145,7 @@ export function useDeferredWorkbenchRouteModule(
 
 export function isDeferredWorkbenchRouteModuleReady(pathname: string): boolean {
   const routePath = normalizeWorkbenchRoutePath(pathname)
-  if (routePath === "/") {
+  if (routePath === "/" || routePath === "/assistant") {
     return true
   }
   return getDeferredWorkbenchRouteModule(routePath) !== null

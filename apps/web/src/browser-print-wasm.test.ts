@@ -1,18 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const {
-  detongerWasmStatusMock,
-  encodePngJobMessagesMock,
-  initDetongerWasmMock,
-  initSyncMock,
-  readFileMock,
-} = vi.hoisted(() => ({
-  detongerWasmStatusMock: { available: true, reason: null as string | null },
-  encodePngJobMessagesMock: vi.fn(),
-  initDetongerWasmMock: vi.fn(),
-  initSyncMock: vi.fn(),
-  readFileMock: vi.fn(),
-}))
+const { encodePngJobMessagesMock, initDetongerWasmMock, initSyncMock, readFileMock } = vi.hoisted(
+  () => ({
+    encodePngJobMessagesMock: vi.fn(),
+    initDetongerWasmMock: vi.fn(),
+    initSyncMock: vi.fn(),
+    readFileMock: vi.fn(),
+  })
+)
 
 vi.mock("pngjs", () => ({
   PNG: {
@@ -38,8 +33,7 @@ vi.mock("./wasm/pkg/detonger_wasm.js", () => ({
 }))
 
 vi.mock("./wasm/pkg/detonger_wasm_status.js", () => ({
-  default: detongerWasmStatusMock,
-  detongerWasmStatus: detongerWasmStatusMock,
+  default: { available: true, reason: null },
 }))
 
 const pngBytes = Uint8Array.from(
@@ -52,8 +46,6 @@ const pngBytes = Uint8Array.from(
 describe("encodeBrowserPngMessages", () => {
   beforeEach(() => {
     vi.resetModules()
-    detongerWasmStatusMock.available = true
-    detongerWasmStatusMock.reason = null
     encodePngJobMessagesMock.mockReset()
     encodePngJobMessagesMock.mockImplementation(() => [new Uint8Array([1, 2, 3])])
     initDetongerWasmMock.mockReset()
@@ -93,9 +85,10 @@ describe("encodeBrowserPngMessages", () => {
     expect(initSyncMock).toHaveBeenCalledTimes(1)
   })
 
-  it("fails fast with a clear error when detonger-wasm was downgraded during startup", async () => {
-    detongerWasmStatusMock.available = false
-    detongerWasmStatusMock.reason = "missing detonger submodule"
+  it("fails fast with a clear error when the build reported detonger-wasm unavailable", async () => {
+    vi.doMock("./wasm/pkg/detonger_wasm_status.js", () => ({
+      default: { available: false, reason: "missing detonger submodule" },
+    }))
 
     const { encodeBrowserPngMessages } = await import("./browser-print-wasm.js")
 
@@ -112,5 +105,6 @@ describe("encodeBrowserPngMessages", () => {
 
     expect(initDetongerWasmMock).not.toHaveBeenCalled()
     expect(readFileMock).not.toHaveBeenCalled()
+    vi.doUnmock("./wasm/pkg/detonger_wasm_status.js")
   })
 })

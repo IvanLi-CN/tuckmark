@@ -259,7 +259,7 @@ class MemoryArtifactStore {
   async read(artifactId: string): Promise<StoredArtifact> {
     const item = this.items.get(artifactId)
     if (!item) {
-      throw new Error(`Unknown artifact: ${artifactId}`)
+      throw artifactNotFound(artifactId)
     }
     return item
   }
@@ -296,7 +296,7 @@ class IndexedDbArtifactStore {
       request.onerror = () => reject(request.error ?? new Error("IndexedDB read failed"))
       request.onsuccess = () => {
         if (!request.result) {
-          reject(new Error(`Unknown artifact: ${artifactId}`))
+          reject(artifactNotFound(artifactId))
           return
         }
         resolve(request.result as StoredArtifact)
@@ -412,6 +412,23 @@ async function persistArtifact(
   const entry = { artifact, data }
   await store.write(entry)
   return entry
+}
+
+const ARTIFACT_NOT_FOUND_PREFIX = "Unknown artifact: "
+
+/** The one shape of "this id has no stored record"; every store throws it. */
+function artifactNotFound(artifactId: string): Error {
+  return new Error(`${ARTIFACT_NOT_FOUND_PREFIX}${artifactId}`)
+}
+
+/**
+ * Whether a failed read only means the id is absent.
+ *
+ * Callers that answer a miss with their own message use this to keep a real
+ * storage failure from reading as an absent artifact.
+ */
+export function isArtifactNotFoundError(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith(ARTIFACT_NOT_FOUND_PREFIX)
 }
 
 export async function readBrowserArtifact(artifactId: string): Promise<StoredArtifact> {
