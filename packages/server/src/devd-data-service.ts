@@ -172,7 +172,7 @@ export type DevdDataArchive = {
 
 const recommendedUseSchema = z.string().trim()
 
-const templateRecordSchema = z
+export const templateRecordSchema = z
   .object({
     id: z.string().min(1),
     name: z.string().min(1),

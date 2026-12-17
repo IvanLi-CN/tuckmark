@@ -15,7 +15,7 @@
   - `store.ts`：原生 IndexedDB；provider 配置、会话、消息、任务、审批、用量、审计；30 天/200 会话与 90 天审计保留；`clearConversations` 保留用量/审计。
   - `provider.ts`：OpenAI-compatible BYOK provider、连接测试与认证/CORS/超时/模型错误分类。
   - `transport.ts`：AI SDK `streamText` + `stepCountIs`/工具调用/墙钟/token 预算 + `toolApproval`；`toUIMessageStream()` 输出。
-  - `tools.ts`：模板列表/详情/预览/保存、库存列表/详情/保存/批量导入/调整、打印机列表/探测、运行时状态、artifact 详情与打印执行；写工具只通过现有 runtime store，不注册 shell/文件/归档工具。
+  - `tools.ts`：模板列表/详情/预览/保存、库存列表/详情/保存/批量导入/调整、打印机列表/探测、运行时状态、artifact 详情与打印执行；批量导入的每行可带 `quantity`，保存物料后按该数量写入入库调整，未带数量的行只写物料元数据；写工具只通过现有 runtime store，不注册 shell/文件/归档工具。
   - `client.ts`：`Chat` + 浏览器 transport + IndexedDB 持久化；`sendAutomaticallyWhen` 让审批响应自动回到模型并执行工具；模板审批在确认前生成 preview artifact；会话、流式快照、审批、停止、用量、任务与审计。
   - `lazy-client.ts`：首次打开助手时才动态 import AI SDK/client，初始 bundle 不包含助手 runtime。
   - `template-draft.ts`：把候选包转换为 runtime store 接受的 canvas draft。

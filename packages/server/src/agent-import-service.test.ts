@@ -177,6 +177,53 @@ describe("AgentImportService", () => {
     await expect(service.catalog()).rejects.toThrow(/Unrecognized key/)
   })
 
+  it("reads a stored user template with the complete template record shape", async () => {
+    const dataDir = await createDataDir()
+    const service = new AgentImportService(dataDir)
+    const createdAt = "2026-07-02T00:00:00.000Z"
+    const root = path.join(dataDir, "templates", "canonical-template")
+    await mkdir(path.join(root, "versions"), { recursive: true })
+    await writeFile(
+      path.join(root, "template.json"),
+      JSON.stringify({
+        id: "canonical-template",
+        name: "Canonical mock template",
+        description: "",
+        width: 40,
+        height: 20,
+        createdAt,
+        updatedAt: createdAt,
+        archivedAt: null,
+        currentVersionId: "canonical-version",
+        fieldOrder: [],
+        recommendedUse: "",
+      })
+    )
+    await writeFile(
+      path.join(root, "versions", "canonical-version.json"),
+      JSON.stringify({
+        id: "canonical-version",
+        templateId: "canonical-template",
+        version: 1,
+        kind: "saved",
+        createdAt,
+        label: "Canonical mock template",
+        document: {
+          fields: [{ key: "name", label: "Name", defaultValue: "", bindings: [] }],
+        },
+      })
+    )
+
+    const catalog = await service.catalog()
+    const template = catalog.templates.find((candidate) => candidate.id === "canonical-template")
+    expect(template).toMatchObject({
+      source: "user-template",
+      name: "Canonical mock template",
+      fields: [{ key: "name", label: "Name", required: false }],
+    })
+    expect(template?.recommendedUse).toBeUndefined()
+  })
+
   it("authenticates a session, exposes template metadata, and commits both intake classes", async () => {
     const dataDir = await createDataDir()
     const service = new AgentImportService(dataDir)
