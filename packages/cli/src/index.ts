@@ -18,6 +18,7 @@ import { resolveRequiredInstance } from "@tuckmark/ipc"
 import { z } from "zod"
 
 import { DevdIpcClient } from "./devd-ipc-client.js"
+import { runDiagnosticsCommand } from "./diagnostics.js"
 import {
   createDraftFromUserTemplatePackage,
   createInventoryAdjustmentInput,
@@ -111,6 +112,13 @@ async function main(): Promise<void> {
     case "template-package":
       await handleTemplatePackage(argv.slice(1))
       break
+    case "diagnostics": {
+      const exitCode = await runDiagnosticsCommand(argv.slice(1))
+      if (exitCode !== 0) {
+        process.exitCode = exitCode
+      }
+      break
+    }
     default:
       printHelp()
       process.exitCode = 1
@@ -165,6 +173,9 @@ function printHelp(): void {
       "  tuckmark template-package preview --file <path> [--input <json>] [--render-options <json>]",
       "  tuckmark template-package packets --file <path> [--input <json>] [--render-options <json>]",
       "  tuckmark template-package print --printer <id> [--printer-name <name>] --file <path> [--input <json>] [--render-options <json>]",
+      "  tuckmark diagnostics summary --file <bundle.zip|events.jsonl> [--json]",
+      "  tuckmark diagnostics query --file <bundle.zip|events.jsonl> [--level <level>] [--code <prefix>] [--since <iso>] [--trace <id>] [--limit <n>] [--json]",
+      "  tuckmark diagnostics manifest --file <bundle.zip> [--json]",
     ].join("\n")
   )
 }

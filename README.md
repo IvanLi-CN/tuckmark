@@ -221,3 +221,7 @@ Override ports or runtime wiring with:
 - `browser-static` remains independent and keeps user templates and inventory in browser-local runtime storage.
 - Development previews use isolated temporary data and never default to the formal user directory.
 - In `browser-static`, unsupported browsers keep local editing and inventory available through the compatibility storage path, while directory attach, backup / restore, and runtime import / export stay disabled with an explicit capability boundary.
+
+## Diagnostics
+
+Tuckmark exports local diagnostic bundles from the Web `/system` page and route error panel. The read-only `tuckmark diagnostics` CLI summarizes and queries an explicit bundle ZIP or raw JSONL log without reading the data directory, contacting DEVD or uploading anything; see [Diagnostics](docs/diagnostics.md) for export steps, privacy boundaries, command reference and the agent support workflow.

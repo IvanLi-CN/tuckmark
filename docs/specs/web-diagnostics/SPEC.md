@@ -1,12 +1,12 @@
 # Web 诊断日志
 
-> 本文件是 Web App 诊断日志的长期合同。架构决策见 `../../adr/0004-web-diagnostics-logging.md`。Phase 1（浏览器日志与导出）与 Phase 2（DEVD 服务端事件与数据目录持久化）已实现；Phase 3（CLI/MCP 读取器与 support runbook）为计划中的后续阶段，不改变现有隐私与格式合同。
+> 本文件是 Web App 诊断日志的长期合同。架构决策见 `../../adr/0004-web-diagnostics-logging.md`。Phase 1（浏览器日志与导出）、Phase 2（DEVD 服务端事件与数据目录持久化）与 Phase 3（只读 CLI 读取器与 support runbook）已实现；不改变现有隐私与格式合同。
 
 ## Context and Scope
 
 - Context: Tuckmark 的 Web App 同时运行在 `browser-static` 与 `server-http`，此前没有诊断日志；页面崩溃、API 失败、打印失败、助手 provider 失败或数据目录异常只留下一次性提示，用户和 owner 都无法复盘。
-- In scope: 浏览器端事件合同与稳定代码、脱敏、内存环与 IndexedDB 持久化、批量写入与保留、全局错误/路由/API/存储/打印/助手/数据目录/PWA 埋点、诊断包导出、`/system` 诊断卡与路由错误面板导出入口；DEVD 侧的同一事件合同、`/api/diagnostics`、请求 id 关联、数据目录 `logs/` JSONL、可选的数据目录持久化开关，以及 `server-events.jsonl` 合并导出。
-- Out of scope（Phase 3）: CLI/MCP 读取器、support runbook、任何自动上传、遥测或分析。
+- In scope: 浏览器端事件合同与稳定代码、脱敏、内存环与 IndexedDB 持久化、批量写入与保留、全局错误/路由/API/存储/打印/助手/数据目录/PWA 埋点、诊断包导出、`/system` 诊断卡与路由错误面板导出入口；DEVD 侧的同一事件合同、`/api/diagnostics`、请求 id 关联、数据目录 `logs/` JSONL、可选的数据目录持久化开关，以及 `server-events.jsonl` 合并导出；Phase 3 的只读 CLI 读取器与 support runbook。
+- Out of scope: MCP 工具/Agent Skill 扩展、任何自动上传、遥测或分析。
 
 ## Terms
 
@@ -94,10 +94,17 @@
 - 数据目录日志 MUST 位于 `<dataDir>/logs/`，MUST 被 `tuckmark.runtime-export-archive.v1`、`tuckmark.data-archive.v1`、手动/保护备份、restore 与 archive replacement 排除；恢复业务数据 MUST NOT 删除或回滚日志，导出业务数据 MUST NOT 包含日志。
 - 诊断包 MUST 保持 `tuckmark.diagnostics-bundle.v1`；`server-events.jsonl` 为可选成员。
 
-### REQ-DIAGNOSTICS-009 — Phase 3（计划）
+### REQ-DIAGNOSTICS-009 — Phase 3 只读 CLI 读取器与 support runbook（已实现）
 
-- MUST 提供 CLI/MCP 读取器读取导出的诊断包与服务端诊断。
-- MUST 提供 code 到原因与下一步的 support runbook；MUST NOT 引入自动上传。
+- MUST 在 `packages/cli` 提供只读 `tuckmark diagnostics` 命令组：`summary --file <bundle.zip|events.jsonl> [--json]`、`query --file <bundle.zip|events.jsonl> [--level <level>] [--code <prefix>] [--since <iso>] [--trace <id>] [--limit <n>] [--json]`、`manifest --file <bundle.zip> [--json]`。
+- MUST 仅读取显式 `--file` 路径；MUST NOT 推导或读取 Tuckmark 数据目录、调用 `resolveRequiredInstance` 或任何 DEVD IPC/HTTP 客户端、发起网络请求或自动上传；MUST NOT 要求 `--instance`。
+- `summary` MUST 输出 manifest/environment 摘要、level/scope 计数、首末事件时间、跳过行数与分组问题：`error` 与 `warn` 分别按 `code`、`scope` 聚合（组内保留 `level` 字段），包含每组数量、首次/末次时间与 latest sanitized message；文本输出 MUST 分别展示错误与警告分组并各自限制为前 20 组、报告被省略数量；`--json` MUST 输出同构结构化数据（`errorGroups` 系列字段与 `warningGroups` 系列字段）。
+- `query` MUST 支持 `--level` 精确匹配、`--code` 前缀匹配、`--since` 包含式 ISO-8601 时间、`--trace` 匹配 `traceId` 或 `data.requestId`、`--limit` 正整数（默认 200，最大 5000，取最旧匹配事件并报告截断）；默认输出 MUST 为按时间升序的紧凑单行 JSONL 事件，`--json` MUST 输出包含元数据与事件的单个 JSON 对象并在 `docs/diagnostics.md` 记录准确形状。
+- `manifest` MUST 输出诊断包的完整 manifest 与 environment；对原始 JSONL MUST 以清晰错误失败（非零退出）。
+- 输入 MUST 按内容/扩展名区分 ZIP 与 JSONL；ZIP MUST 校验 `manifest.json` schema 为 `tuckmark.diagnostics-bundle.v1`、`environment.json` schema 为 `tuckmark.diagnostics-environment.v1`、包含 `events.jsonl`，可选读取 `server-events.jsonl`，忽略其他成员，MUST NOT 解压到磁盘，并 MUST 限制输入大小（50 MB）、选中成员解压后大小（20 MB）与事件数（100000）以拒绝超大或 zip-bomb 输入。
+- JSONL 输入 MUST 逐行解析并用共享核心 `parseDiagnosticEvent`/`sanitizeDiagnosticEvent` 重新脱敏；ZIP 与 JSONL 均 MUST 合并 `events.jsonl` 与可选 `server-events.jsonl`、按事件 id 去重、按 timestamp 再按 id 排序、输出前重新脱敏每条事件；畸形/撕裂行 MUST 跳过并计数，若某 JSONL 文件产生零条有效事件且存在畸形行 MUST 非零退出。
+- 缺失/不可读文件、非法 ZIP、缺失或非法 manifest/environment、缺失 `events.jsonl`、超限输入与非法 flag 值 MUST 以非零退出码、简洁 stderr 消息且无堆栈跟踪失败。
+- MUST 在 `docs/diagnostics.md` 提供 support runbook：导出路径、包内容、隐私契约、可复制 Agent 工作流与常见 code 对照表；MUST NOT 引入自动上传、聚合或远端存储；MCP 工具仍为可选后续项，不在本阶段范围。
 
 ## Verification
 
@@ -108,6 +115,7 @@
 - `bun run --filter @tuckmark/web test:e2e`（`tests/diagnostics.spec.ts` 覆盖 `/system` 诊断卡渲染与导出下载）
 - `bun run format:check`
 - `bun run --filter @tuckmark/web build:pages`
+- `bun run --filter @tuckmark/cli typecheck` / `bun run --filter @tuckmark/cli test`（`diagnostics summary/query/manifest`、phase 1/2 ZIP 与 raw JSONL、过滤/截断/错误输入、sentinel 脱敏与显式路径边界）
 
 
 ## Visual Evidence
