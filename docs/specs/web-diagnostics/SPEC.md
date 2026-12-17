@@ -89,6 +89,17 @@
 - `bun run format:check`
 - `bun run --filter @tuckmark/web build:pages`
 
+
+## Visual Evidence
+
+`browser-static` demo preview of `/system` after the diagnostic card was added. The card reports overall status, persistence mode, event counts, retention, the latest error, and the export/clear actions; the clear action opens a confirmation dialog that states business data is untouched. `source_type=ui_demo`; `target_program=mock-only`; `capture_scope=browser-viewport`; `requested_viewport=1184x667`; `viewport_strategy=browser-viewport`; `margin_policy=trim_only`; `evidence_surface=page`; `sensitive_exclusion=real templates, inventory, orders, provider keys, data directories, and unrelated applications`; `submission_gate=owner-reviewed`.
+
+PR: include
+![System diagnostics card in demo mode](./assets/system-diagnostics-card.png)
+
+PR: include
+![Clear diagnostics confirmation dialog](./assets/system-diagnostics-clear-dialog.png)
+
 ## Related ADRs
 
 - `docs/adr/0004-web-diagnostics-logging.md`
