@@ -88,11 +88,11 @@
 - 事件合同、level/scope/code 常量、诊断包 schema 常量与脱敏函数 MUST 位于 `packages/core/src/diagnostics.ts`，并从 `@tuckmark/core` 与 Web 入口导出；Web 与 DEVD MUST 使用同一实现。
 - DEVD MUST 在既有的 loopback + local-origin 守卫下提供 `/api/diagnostics`：
   - `GET /status` MUST 返回启用状态、日志文件名/大小、保留事件计数、最近错误与降级原因，MUST NOT 暴露绝对路径。
-  - `GET /events?limit=2000&since=<iso>` MUST 返回合并后的 Web 与 DEVD 事件（时间升序，最多 5000 条），MUST 逐条重新脱敏并返回 `truncated`。
+  - `GET /events?limit=2000&since=<iso>&source=<all|devd|web>` MUST 返回合并后的 Web 与 DEVD 事件（时间升序，最多 5000 条；默认 `source=all`，可选过滤单个来源），MUST 逐条重新脱敏并返回 `truncated`。
   - `POST /events` MUST 接受 `{ events: DiagnosticEvent[] }`，zod 校验，单批最多 200 条 / 256 KB，按事件 id 在进程内去重，重新脱敏后追加到 `web-*.jsonl`，并返回 `{ accepted }`；畸形或超限批次 MUST 返回明确的 400。
 - DEVD MUST 记录 `/api/data/**` 与 `/api/agent-import/**` 的 `api.request` 元数据（方法、路径、状态码、耗时、request id；不含 query、正文或请求头），记录脱敏后的服务端错误与数据目录/备份/归档/恢复失败；MUST NOT 重复浏览器专属的 UI 操作事件。
 - 数据目录日志 MUST 位于 `<dataDir>/logs/`，MUST 被 `tuckmark.runtime-export-archive.v1`、`tuckmark.data-archive.v1`、手动/保护备份、restore 与 archive replacement 排除；恢复业务数据 MUST NOT 删除或回滚日志，导出业务数据 MUST NOT 包含日志。
-- 诊断包 MUST 保持 `tuckmark.diagnostics-bundle.v1`；`server-events.jsonl` 为可选成员。
+- 诊断包 MUST 保持 `tuckmark.diagnostics-bundle.v1`；`server-events.jsonl` 为可选成员且 MUST 只包含 DEVD 事件（导出时以 `source=devd` 读取），不得重复浏览器 `events.jsonl` 事件。
 
 ### REQ-DIAGNOSTICS-009 — Phase 3 只读 CLI 读取器与 support runbook（已实现）
 

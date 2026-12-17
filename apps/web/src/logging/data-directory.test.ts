@@ -392,6 +392,9 @@ describe("data directory diagnostics persistence", () => {
     const result = await persistence.readServerEvents()
     expect(result.state).toBe("included")
     expect(result.events).toHaveLength(1)
+    expect(fetchMock).toHaveBeenCalledWith("/api/diagnostics/events?limit=5000&source=devd", {
+      headers: { accept: "application/json" },
+    })
     expect(result.events[0]?.message).toBe("credential [redacted]")
     expect(result.events[0]?.data).not.toHaveProperty("apiKey")
 
@@ -410,5 +413,27 @@ describe("data directory diagnostics persistence", () => {
       now: () => NOW,
     })
     expect(await browserStatic.readServerEvents()).toEqual({ state: "none", events: [] })
+  })
+
+  it("calls fetch with a global receiver for remote writes and server event reads", async () => {
+    const receivers: unknown[] = []
+    const fetchImpl = vi.fn(function (this: unknown) {
+      receivers.push(this)
+      return Promise.resolve(new Response("{}", { status: 200 }))
+    })
+    const persistence = new DiagnosticsDataDirectoryPersistence({
+      surface: "server-http",
+      storage: createMemoryStorage({ [DIAGNOSTICS_DATA_DIRECTORY_STORAGE_KEY]: "true" }),
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      now: () => NOW,
+    })
+    persistence.configure({ surface: "server-http", mode: "runtime" })
+
+    persistence.enqueue(createEvent(1))
+    await persistence.flush()
+    await persistence.readServerEvents()
+
+    expect(receivers).toHaveLength(2)
+    expect(receivers.every((receiver) => receiver === globalThis)).toBe(true)
   })
 })
