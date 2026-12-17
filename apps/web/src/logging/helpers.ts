@@ -1,5 +1,10 @@
+import {
+  DIAGNOSTIC_REQUEST_ID_HEADER,
+  sanitizeDiagnosticRequestId,
+  sanitizeDiagnosticText,
+  sanitizeDiagnosticUrl,
+} from "../../../../packages/core/src/diagnostics.js"
 import type { DiagnosticLogger } from "./logger.js"
-import { sanitizeDiagnosticText, sanitizeDiagnosticUrl } from "./sanitize.js"
 import { DIAGNOSTIC_CODES, type DiagnosticData, type DiagnosticDataValue } from "./types.js"
 
 export type ApiRequestClient = "service-api" | "devd-data" | "agent-import" | "assistant-provider"
@@ -12,6 +17,8 @@ export type ApiRequestDiagnosticInput = {
   readonly ok: boolean
   readonly durationMs: number
   readonly traceId: string
+  /** Request id echoed by DEVD, when the response carried one. */
+  readonly requestId?: string | null
 }
 
 /**
@@ -26,8 +33,26 @@ export function sanitizeApiPath(value: string): string {
   return sanitized
 }
 
+/**
+ * Attach the trace id as `x-tuckmark-request-id` so DEVD records the same id
+ * in its `api.request` event. Caller headers are preserved.
+ */
+export function withDiagnosticRequestId(
+  init: RequestInit | undefined,
+  traceId: string
+): RequestInit {
+  const headers = new Headers(init?.headers)
+  headers.set(DIAGNOSTIC_REQUEST_ID_HEADER, traceId)
+  return { ...init, headers }
+}
+
+export function readEchoedDiagnosticRequestId(response: Response): string | null {
+  return sanitizeDiagnosticRequestId(response.headers.get(DIAGNOSTIC_REQUEST_ID_HEADER))
+}
+
 /** Record one HTTP round trip: method/path/status/duration/trace only. */
 export function logApiRequest(logger: DiagnosticLogger, input: ApiRequestDiagnosticInput): void {
+  const requestId = sanitizeDiagnosticRequestId(input.requestId)
   const data: DiagnosticData = {
     client: input.client,
     method: input.method.toUpperCase(),
@@ -35,6 +60,7 @@ export function logApiRequest(logger: DiagnosticLogger, input: ApiRequestDiagnos
     status: input.status,
     ok: input.ok,
     durationMs: Math.max(0, Math.round(input.durationMs)),
+    ...(requestId === null ? {} : { requestId }),
   }
   logger.log(input.ok ? "debug" : "warn", "api", DIAGNOSTIC_CODES.apiRequest, {
     message: input.ok ? "API 请求完成。" : "API 请求失败。",

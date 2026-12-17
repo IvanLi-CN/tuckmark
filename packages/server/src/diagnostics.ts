@@ -1,0 +1,511 @@
+import { randomUUID } from "node:crypto"
+import { appendFile, mkdir, readdir, readFile, stat, unlink } from "node:fs/promises"
+import path from "node:path"
+import {
+  DIAGNOSTIC_CODES,
+  DIAGNOSTIC_LEVEL_RANK,
+  DIAGNOSTIC_LOG_RETENTION_DAYS,
+  DIAGNOSTIC_LOG_SEGMENT_BYTES,
+  DIAGNOSTICS_EVENTS_DEFAULT_LIMIT,
+  DIAGNOSTICS_EVENTS_MAX_LIMIT,
+  DIAGNOSTICS_LOG_DIR,
+  type DiagnosticData,
+  type DiagnosticEvent,
+  type DiagnosticLevel,
+  type DiagnosticScope,
+  describeDiagnosticError,
+  diagnosticLogDateStamp,
+  diagnosticLogFileName,
+  parseDiagnosticEvent,
+  parseDiagnosticLogFileName,
+  sanitizeDiagnosticData,
+  sanitizeDiagnosticEvent,
+  sanitizeDiagnosticMessage,
+  sanitizeDiagnosticText,
+  truncateDiagnosticText,
+} from "@tuckmark/core"
+
+const MEMORY_CAPACITY = 2_000
+const SEEN_WEB_EVENT_CAPACITY = 20_000
+
+export type DevdDiagnosticsServiceOptions = {
+  now?: () => number
+  createId?: () => string
+  /** Daily file segment size before rolling to `-01`, `-02`, … */
+  segmentBytes?: number
+  /** File retention in whole days, today included. */
+  retentionDays?: number
+  /** Minimum level recorded; `info` keeps successful request noise out. */
+  minimumLevel?: DiagnosticLevel
+}
+
+export type DevdDiagnosticsFileInfo = {
+  readonly name: string
+  readonly bytes: number
+}
+
+export type DevdDiagnosticsStatus = {
+  readonly enabled: boolean
+  readonly logDirectory: string
+  readonly files: readonly DevdDiagnosticsFileInfo[]
+  readonly eventCounts: { readonly server: number; readonly web: number }
+  readonly retainedEventCount: number
+  readonly segmentBytes: number
+  readonly retentionDays: number
+  readonly lastError: DiagnosticEvent | null
+  readonly degradedReason: string | null
+}
+
+export type DevdDiagnosticsListOptions = {
+  limit?: number
+  since?: string | null
+}
+
+export type DevdDiagnosticsListResult = {
+  readonly events: readonly DiagnosticEvent[]
+  readonly total: number
+  readonly truncated: boolean
+  readonly limit: number
+}
+
+export type DevdDiagnosticsWebBatchResult = {
+  readonly accepted: number
+  readonly rejected: number
+  readonly duplicates: number
+}
+
+export type DevdDiagnosticsRecordInput = {
+  readonly level: DiagnosticLevel
+  readonly scope: DiagnosticScope
+  readonly code: string
+  readonly message?: string | null
+  readonly traceId?: string | null
+  readonly data?: DiagnosticData
+}
+
+export type DevdDiagnosticsRequestInput = {
+  readonly method: string
+  readonly path: string
+  readonly status: number
+  readonly durationMs: number
+  readonly requestId: string
+}
+
+export type DevdDiagnosticsFailureInput = {
+  readonly scope: DiagnosticScope
+  readonly code: string
+  readonly error: unknown
+  readonly level?: DiagnosticLevel
+  readonly requestId?: string | null
+  readonly message?: string | null
+  readonly data?: DiagnosticData
+}
+
+/**
+ * DEVD-side diagnostics owned by the data directory.
+ *
+ * Everything here is fail-open: a write failure degrades to memory, records
+ * one warn event and exposes the reason through `status()`. No method throws
+ * into a request path, and no event ever carries a body, header or absolute
+ * path.
+ */
+export class DevdDiagnosticsService {
+  private readonly now: () => number
+  private readonly createId: () => string
+  private readonly segmentBytes: number
+  private readonly retentionDays: number
+  private readonly minimumLevel: DiagnosticLevel
+  private readonly logsDirectory: string
+  private readonly memory: DiagnosticEvent[] = []
+  private readonly seenWebEventIds = new Set<string>()
+  private readonly seenWebEventOrder: string[] = []
+  private writeChain: Promise<void> = Promise.resolve()
+  private ready: Promise<void> | null = null
+  private lastPruneDay: string | null = null
+  private degradedReason: string | null = null
+  private lastError: DiagnosticEvent | null = null
+  private closed = false
+
+  constructor(dataDir: string, options: DevdDiagnosticsServiceOptions = {}) {
+    if (!dataDir.trim()) {
+      throw new Error("Diagnostics requires a DEVD data directory.")
+    }
+    this.now = options.now ?? (() => Date.now())
+    this.createId = options.createId ?? (() => randomUUID())
+    this.segmentBytes = Math.max(1, options.segmentBytes ?? DIAGNOSTIC_LOG_SEGMENT_BYTES)
+    this.retentionDays = Math.max(1, options.retentionDays ?? DIAGNOSTIC_LOG_RETENTION_DAYS)
+    this.minimumLevel = options.minimumLevel ?? "info"
+    this.logsDirectory = path.join(dataDir, DIAGNOSTICS_LOG_DIR)
+  }
+
+  /** Recorded server-side event; returns `null` when below the minimum level. */
+  record(input: DevdDiagnosticsRecordInput): DiagnosticEvent | null {
+    if (
+      this.closed ||
+      DIAGNOSTIC_LEVEL_RANK[input.level] < DIAGNOSTIC_LEVEL_RANK[this.minimumLevel]
+    ) {
+      return null
+    }
+    const event = this.buildEvent(input)
+    this.remember(event)
+    this.queueWrite("devd", [event])
+    return event
+  }
+
+  /** API round trip metadata; successes stay debug so retention holds failures. */
+  recordRequest(input: DevdDiagnosticsRequestInput): DiagnosticEvent | null {
+    const ok = input.status < 400
+    return this.record({
+      level: ok ? "debug" : "warn",
+      scope: "api",
+      code: DIAGNOSTIC_CODES.apiRequest,
+      message: ok ? "API 请求完成。" : "API 请求失败。",
+      traceId: input.requestId,
+      data: {
+        client: "devd",
+        method: input.method.toUpperCase(),
+        path: input.path,
+        status: input.status,
+        ok,
+        durationMs: Math.max(0, Math.round(input.durationMs)),
+        requestId: input.requestId,
+      },
+    })
+  }
+
+  /** Classified failure with a sanitized name, code and message only. */
+  recordFailure(input: DevdDiagnosticsFailureInput): DiagnosticEvent | null {
+    const descriptor = describeDiagnosticError(input.error)
+    const event = this.record({
+      level: input.level ?? "warn",
+      scope: input.scope,
+      code: input.code,
+      message: input.message ?? "请求处理失败。",
+      traceId: input.requestId ?? null,
+      data: {
+        errorName: descriptor.errorName,
+        ...(descriptor.errorCode === null ? {} : { errorCode: descriptor.errorCode }),
+        errorMessage: descriptor.errorMessage,
+        ...sanitizeDiagnosticData(input.data),
+      },
+    })
+    if (event?.level === "error") {
+      this.lastError = event
+    }
+    return event
+  }
+
+  /**
+   * Accept a browser batch. Events are re-sanitized here regardless of what
+   * the caller validated, and ids are deduplicated for this process lifetime.
+   */
+  acceptWebEvents(rawEvents: readonly unknown[]): DevdDiagnosticsWebBatchResult {
+    if (this.closed) {
+      return { accepted: 0, rejected: rawEvents.length, duplicates: 0 }
+    }
+    const parsed: DiagnosticEvent[] = []
+    let rejected = 0
+    let duplicates = 0
+    for (const raw of rawEvents) {
+      const event = parseDiagnosticEvent(raw)
+      if (!event) {
+        rejected += 1
+        continue
+      }
+      if (this.seenWebEventIds.has(event.id)) {
+        duplicates += 1
+        continue
+      }
+      this.rememberSeenWebEvent(event.id)
+      parsed.push(event)
+    }
+    if (parsed.length > 0) {
+      for (const event of parsed) {
+        this.remember(event)
+      }
+      this.queueWrite("web", parsed)
+    }
+    return { accepted: parsed.length, rejected, duplicates }
+  }
+
+  /** Merged, sanitized events, oldest first; the newest `limit` events win. */
+  async listEvents(options: DevdDiagnosticsListOptions = {}): Promise<DevdDiagnosticsListResult> {
+    const limit = clampLimit(options.limit)
+    const sinceMs = typeof options.since === "string" ? Date.parse(options.since) : Number.NaN
+    const since = Number.isFinite(sinceMs) ? sinceMs : null
+    const merged = new Map<string, DiagnosticEvent>()
+    for (const event of this.memory) {
+      merged.set(event.id, event)
+    }
+    for (const { name } of await this.listLogFiles()) {
+      const content = await readFile(path.join(this.logsDirectory, name), "utf8").catch(() => "")
+      for (const line of content.split("\n")) {
+        const trimmed = line.trim()
+        if (trimmed.length === 0) {
+          continue
+        }
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(trimmed)
+        } catch {
+          continue
+        }
+        const event = parseDiagnosticEvent(parsed)
+        if (event) {
+          merged.set(event.id, event)
+        }
+      }
+    }
+    const filtered = [...merged.values()]
+      .filter((event) => since === null || Date.parse(event.timestamp) >= since)
+      .sort(
+        (left, right) =>
+          left.timestamp.localeCompare(right.timestamp) || left.id.localeCompare(right.id)
+      )
+    const truncated = filtered.length > limit
+    return {
+      events: truncated ? filtered.slice(filtered.length - limit) : filtered,
+      total: filtered.length,
+      truncated,
+      limit,
+    }
+  }
+
+  async status(): Promise<DevdDiagnosticsStatus> {
+    const files: DevdDiagnosticsFileInfo[] = []
+    const eventCounts = { server: 0, web: 0 }
+    for (const { name } of await this.listLogFiles()) {
+      const descriptor = parseDiagnosticLogFileName(name)
+      if (!descriptor) {
+        continue
+      }
+      const filePath = path.join(this.logsDirectory, name)
+      const info = await stat(filePath).catch(() => null)
+      if (!info) {
+        continue
+      }
+      files.push({ name, bytes: info.size })
+      const content = await readFile(filePath, "utf8").catch(() => "")
+      let count = 0
+      for (const line of content.split("\n")) {
+        if (line.trim().length === 0) {
+          continue
+        }
+        try {
+          if (parseDiagnosticEvent(JSON.parse(line))) {
+            count += 1
+          }
+        } catch {
+          // A torn line is not a retained event.
+        }
+      }
+      if (descriptor.source === "devd") {
+        eventCounts.server += count
+      } else {
+        eventCounts.web += count
+      }
+    }
+    const retainedEventCount = eventCounts.server + eventCounts.web
+    return {
+      enabled: !this.closed,
+      logDirectory: DIAGNOSTICS_LOG_DIR,
+      files,
+      eventCounts,
+      retainedEventCount,
+      segmentBytes: this.segmentBytes,
+      retentionDays: this.retentionDays,
+      lastError: this.lastError ? sanitizeDiagnosticEvent(this.lastError) : null,
+      degradedReason: this.degradedReason,
+    }
+  }
+
+  /** Await queued writes; used by shutdown and tests. */
+  async flush(): Promise<void> {
+    await this.writeChain
+  }
+
+  async shutdown(): Promise<void> {
+    await this.flush()
+    this.closed = true
+  }
+
+  private buildEvent(input: DevdDiagnosticsRecordInput): DiagnosticEvent {
+    return {
+      id: this.createId(),
+      timestamp: new Date(this.now()).toISOString(),
+      level: input.level,
+      scope: input.scope,
+      code: truncateDiagnosticText(input.code, 60),
+      message: sanitizeDiagnosticMessage(input.message),
+      traceId: input.traceId ? truncateDiagnosticText(input.traceId, 80) : null,
+      data: sanitizeDiagnosticData(input.data),
+    }
+  }
+
+  private remember(event: DiagnosticEvent): void {
+    this.memory.push(event)
+    if (this.memory.length > MEMORY_CAPACITY) {
+      this.memory.splice(0, this.memory.length - MEMORY_CAPACITY)
+    }
+  }
+
+  private rememberSeenWebEvent(id: string): void {
+    this.seenWebEventIds.add(id)
+    this.seenWebEventOrder.push(id)
+    if (this.seenWebEventOrder.length > SEEN_WEB_EVENT_CAPACITY) {
+      const removed = this.seenWebEventOrder.shift()
+      if (removed) {
+        this.seenWebEventIds.delete(removed)
+      }
+    }
+  }
+
+  private queueWrite(source: "devd" | "web", events: readonly DiagnosticEvent[]): void {
+    if (this.degradedReason !== null || this.closed) {
+      return
+    }
+    this.writeChain = this.writeChain
+      .then(async () => {
+        await this.ensureReady()
+        await this.appendEvents(source, events)
+      })
+      .catch((error: unknown) => {
+        this.degrade(error)
+      })
+  }
+
+  private ensureReady(): Promise<void> {
+    if (!this.ready) {
+      this.ready = (async () => {
+        await mkdir(this.logsDirectory, { recursive: true })
+        await this.pruneOldFiles()
+      })().catch((error: unknown) => {
+        this.ready = null
+        throw error
+      })
+    }
+    return this.ready
+  }
+
+  private async appendEvents(
+    source: "devd" | "web",
+    events: readonly DiagnosticEvent[]
+  ): Promise<void> {
+    if (events.length === 0) {
+      return
+    }
+    const now = new Date(this.now())
+    await this.pruneOldFilesForDay(now)
+    const payload = `${events
+      .map((event) => JSON.stringify(sanitizeDiagnosticEvent(event)))
+      .join("\n")}\n`
+    const bytes = Buffer.byteLength(payload, "utf8")
+    const filePath = await this.selectSegment(source, now, bytes)
+    await appendFile(filePath, payload, "utf8")
+  }
+
+  private async selectSegment(
+    source: "devd" | "web",
+    date: Date,
+    incomingBytes: number
+  ): Promise<string> {
+    for (let segment = 0; segment < 1_000; segment += 1) {
+      const filePath = path.join(this.logsDirectory, diagnosticLogFileName(source, date, segment))
+      const info = await stat(filePath).catch((error: unknown) => {
+        if (isMissingFile(error)) {
+          return null
+        }
+        throw error
+      })
+      if (!info) {
+        return filePath
+      }
+      if (info.size > 0 && info.size + incomingBytes > this.segmentBytes) {
+        continue
+      }
+      return filePath
+    }
+    throw new Error("Diagnostics log segment limit reached.")
+  }
+
+  private async listLogFiles(): Promise<DevdDiagnosticsFileInfo[]> {
+    let names: string[]
+    try {
+      names = await readdir(this.logsDirectory)
+    } catch (error) {
+      if (isMissingFile(error)) {
+        return []
+      }
+      return []
+    }
+    return names
+      .filter((name) => parseDiagnosticLogFileName(name) !== null)
+      .sort()
+      .map((name) => ({ name, bytes: 0 }))
+  }
+
+  private async pruneOldFiles(): Promise<void> {
+    await this.pruneOldFilesForDay(new Date(this.now()))
+  }
+
+  private async pruneOldFilesForDay(now: Date): Promise<void> {
+    const day = diagnosticLogDateStamp(now)
+    if (this.lastPruneDay === day) {
+      return
+    }
+    this.lastPruneDay = day
+    const cutoff = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) -
+        (this.retentionDays - 1) * 86_400_000
+    )
+    const cutoffStamp = diagnosticLogDateStamp(cutoff)
+    const files = await this.listLogFiles()
+    for (const file of files) {
+      const descriptor = parseDiagnosticLogFileName(file.name)
+      if (!descriptor || descriptor.dateStamp >= cutoffStamp) {
+        continue
+      }
+      await unlink(path.join(this.logsDirectory, file.name)).catch(() => undefined)
+    }
+  }
+
+  private degrade(error: unknown): void {
+    if (this.degradedReason !== null) {
+      return
+    }
+    const descriptor = describeDiagnosticError(error)
+    this.degradedReason = sanitizeDiagnosticText(
+      `${descriptor.errorName}: ${descriptor.errorMessage}`
+    )
+    const warning: DiagnosticEvent = {
+      id: this.createId(),
+      timestamp: new Date(this.now()).toISOString(),
+      level: "warn",
+      scope: "app",
+      code: DIAGNOSTIC_CODES.diagnosticsPersistDegraded,
+      message: "数据目录诊断日志写入失败，已降级为仅内存。",
+      traceId: null,
+      data: {
+        reason: this.degradedReason,
+        mode: "memory-only",
+      },
+    }
+    this.remember(warning)
+  }
+}
+
+function clampLimit(value: number | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DIAGNOSTICS_EVENTS_DEFAULT_LIMIT
+  }
+  return Math.min(DIAGNOSTICS_EVENTS_MAX_LIMIT, Math.max(1, Math.floor(value)))
+}
+
+function isMissingFile(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as NodeJS.ErrnoException).code === "ENOENT"
+  )
+}

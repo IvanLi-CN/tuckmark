@@ -6,6 +6,7 @@ import {
   devdDataClient,
   isServerHttpDataSurface,
 } from "./devd-data-client.js"
+import { diagnostics } from "./logging/index.js"
 import { createDefaultRuntimeAppSettings } from "./runtime-app-settings.js"
 import { setRuntimeDataMode } from "./runtime-data-mode.js"
 import type {
@@ -493,6 +494,34 @@ describe("DevdDataClient", () => {
           printerDeviceCalibrations: { alpha: expect.any(Object), beta: expect.any(Object) },
         },
       },
+    })
+  })
+
+  it("sends the trace id and records the request id DEVD echoes back", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: "unavailable" }), {
+        status: 503,
+        headers: {
+          "content-type": "application/json",
+          "x-tuckmark-request-id": "devd-echo-0001",
+        },
+      })
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    const client = new DevdDataClient()
+    await expect(client.status()).rejects.toThrow()
+
+    const sent = new Headers(fetchMock.mock.calls[0]?.[1]?.headers as HeadersInit).get(
+      "x-tuckmark-request-id"
+    )
+    expect(sent).toMatch(/^devd-/u)
+    const events = await diagnostics.collectEvents()
+    const event = events.find((item) => item.traceId === sent && item.code === "api.request")
+    expect(event?.data).toMatchObject({
+      client: "devd-data",
+      path: "/api/data/status",
+      status: 503,
+      requestId: "devd-echo-0001",
     })
   })
 })

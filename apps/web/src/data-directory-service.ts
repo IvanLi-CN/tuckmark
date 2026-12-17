@@ -50,6 +50,8 @@ const APP_SETTINGS_PATH = "settings/app-settings.json"
 const BACKUPS_DIR = "backups"
 const DRAFTS_DIR = "drafts"
 const INVENTORY_DIR = "inventory"
+/** Diagnostics logs live beside business data but never inside archives. */
+const LOGS_DIR = "logs"
 const MATERIALS_DIR = `${INVENTORY_DIR}/materials`
 const ADJUSTMENTS_DIR = `${INVENTORY_DIR}/adjustments`
 const TRANSACTIONS_DIR = `${INVENTORY_DIR}/transactions`
@@ -721,7 +723,7 @@ export async function collectDirectoryFilesFromDirectoryHandle(
 ): Promise<Map<string, string>> {
   const files = new Map<string, string>()
   for await (const entry of handle.values()) {
-    if (!prefix && entry.name === BACKUPS_DIR) {
+    if (!prefix && (entry.name === BACKUPS_DIR || entry.name === LOGS_DIR)) {
       continue
     }
     const path = prefix ? `${prefix}/${entry.name}` : entry.name

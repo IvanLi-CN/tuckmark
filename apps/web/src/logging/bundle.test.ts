@@ -1,10 +1,12 @@
 import { strFromU8, unzipSync } from "fflate"
 import { describe, expect, it } from "vitest"
 import { DiagnosticLogger } from "./logger.js"
+import type { DiagnosticEvent } from "./types.js"
 import {
   DIAGNOSTICS_ENVIRONMENT_FILE,
   DIAGNOSTICS_EVENTS_FILE,
   DIAGNOSTICS_MANIFEST_FILE,
+  DIAGNOSTICS_SERVER_EVENTS_FILE,
   DIAGNOSTICS_SUMMARY_FILE,
 } from "./types.js"
 
@@ -96,5 +98,121 @@ describe("diagnostics bundle", () => {
     expect(bundle.manifest.newestEventAt).toBe(
       bundle.events[bundle.events.length - 1]?.timestamp ?? null
     )
+  })
+
+  it("adds an optional sanitized server-events.jsonl when DEVD is reachable", async () => {
+    const logger = new DiagnosticLogger({
+      persistence: false,
+      serverEventsSource: async () => {
+        const events: DiagnosticEvent[] = [
+          {
+            id: "server-1",
+            timestamp: "2026-12-17T00:00:01.000Z",
+            level: "warn",
+            scope: "api",
+            code: "api.request",
+            message: "Bearer SENTINEL-BEARER",
+            traceId: "trace-1",
+            data: {
+              client: "devd",
+              method: "GET",
+              path: "/api/data/status?token=SENTINEL-QUERY",
+              status: 503,
+              requestId: "trace-1",
+              apiKey: "SENTINEL-KEY",
+              prompt: "SENTINEL-PROMPT",
+            },
+          },
+          {
+            id: "sk-live-SENTINEL-ID-TOKEN",
+            timestamp: "2026-12-17T00:00:02.000Z",
+            level: "error",
+            scope: "api",
+            code: "Bearer SENTINEL-CODE",
+            message: "API 请求失败。",
+            traceId: "/Users/owner/secret/SENTINEL-TRACE",
+            data: {},
+          },
+        ]
+        return { state: "included", events }
+      },
+    })
+    logger.setDescriptor({
+      appVersion: "0.1.0",
+      buildRef: "abc1234",
+      surface: "server-http",
+      mode: "runtime",
+      route: "/system",
+    })
+    logger.info("app", "app.boot", { message: "boot" })
+
+    const bundle = await logger.createBundle()
+    expect(Object.keys(bundle.files).sort()).toEqual(
+      [
+        DIAGNOSTICS_ENVIRONMENT_FILE,
+        DIAGNOSTICS_EVENTS_FILE,
+        DIAGNOSTICS_MANIFEST_FILE,
+        DIAGNOSTICS_SERVER_EVENTS_FILE,
+        DIAGNOSTICS_SUMMARY_FILE,
+      ].sort()
+    )
+    expect(bundle.manifest.serverEvents).toBe("included")
+    expect(bundle.manifest.serverEventCount).toBe(2)
+    expect(bundle.manifest.eventCount).toBe(1)
+
+    const serverEvents = strFromU8(bundle.files[DIAGNOSTICS_SERVER_EVENTS_FILE] ?? new Uint8Array())
+    expect(serverEvents).toContain("api.request")
+    expect(serverEvents).toContain("/api/data/status")
+    expect(serverEvents).not.toContain("SENTINEL-BEARER")
+    expect(serverEvents).not.toContain("SENTINEL-QUERY")
+    expect(serverEvents).not.toContain("SENTINEL-KEY")
+    expect(serverEvents).not.toContain("SENTINEL-PROMPT")
+    expect(serverEvents).not.toContain("SENTINEL-CODE")
+    expect(serverEvents).not.toContain("SENTINEL-TRACE")
+    expect(serverEvents).not.toContain("/Users/owner")
+    expect(serverEvents).toContain("sk-[redacted]")
+    expect(serverEvents).toContain("credential [redacted]")
+    expect(serverEvents).toContain("[path]")
+
+    const summary = strFromU8(bundle.files[DIAGNOSTICS_SUMMARY_FILE] ?? new Uint8Array())
+    expect(summary).toContain("服务端事件：2 条")
+    expect(summary).not.toContain("SENTINEL")
+    for (const [name, bytes] of Object.entries(bundle.files)) {
+      const text = strFromU8(bytes)
+      expect(text, name).not.toContain("SENTINEL-CODE")
+      expect(text, name).not.toContain("SENTINEL-TRACE")
+      expect(text, name).not.toContain("/Users/owner")
+    }
+    await logger.shutdown()
+  })
+
+  it("keeps phase 1 bundles readable when DEVD is unavailable", async () => {
+    const logger = new DiagnosticLogger({
+      persistence: false,
+      serverEventsSource: async () => ({ state: "unavailable", events: [] }),
+    })
+    logger.setDescriptor({
+      appVersion: "0.1.0",
+      buildRef: "abc1234",
+      surface: "server-http",
+      mode: "runtime",
+      route: "/system",
+    })
+    logger.info("app", "app.boot", { message: "boot" })
+
+    const bundle = await logger.createBundle()
+    expect(Object.keys(bundle.files).sort()).toEqual(
+      [
+        DIAGNOSTICS_ENVIRONMENT_FILE,
+        DIAGNOSTICS_EVENTS_FILE,
+        DIAGNOSTICS_MANIFEST_FILE,
+        DIAGNOSTICS_SUMMARY_FILE,
+      ].sort()
+    )
+    expect(bundle.manifest.serverEvents).toBe("unavailable")
+    expect(bundle.manifest.serverEventCount).toBe(0)
+    const summary = strFromU8(bundle.files[DIAGNOSTICS_SUMMARY_FILE] ?? new Uint8Array())
+    expect(summary).toContain("服务端事件：不可用")
+    await logger.shutdown()
   })
 })

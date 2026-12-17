@@ -4,6 +4,8 @@ Status: Accepted
 
 Phase 1 implementation: `apps/web/src/logging` (shipped)
 
+Phase 2 implementation: `packages/core/src/diagnostics.ts`, `packages/server/src/diagnostics.ts`, `apps/web/src/logging/data-directory.ts` (shipped)
+
 ## Context
 
 Tuckmark's Web app has two runtime surfaces, `browser-static` and `server-http`, and runs the same workbench in both. Until now it had no diagnostic trail: an unexpected route crash, a failed DEVD request, a rejected print, or an assistant provider failure left the user and the owner with nothing but a transient toast or a single persisted data-directory error string.
@@ -18,7 +20,7 @@ The product already enforces a strong privacy contract: the BYOK provider key mu
 
 ## Decision
 
-Adopt a three-phase browser-first diagnostics design. Phase 1 ships now; phases 2 and 3 are planned and not part of the phase-1 contract.
+Adopt a three-phase browser-first diagnostics design. Phases 1 and 2 ship now; phase 3 is planned and not part of the current contract.
 
 ### Phase 1 — browser logging and export (implemented)
 
@@ -31,12 +33,16 @@ Adopt a three-phase browser-first diagnostics design. Phase 1 ships now; phases 
 - **UI**: a `/system` diagnostics card (status, recent error, persistence mode, retention, export, clear) and an optional export action on the route error panel. Clear requires confirmation and deletes only diagnostic events.
 - **No network**: no telemetry, analytics, or upload path exists in phase 1.
 
-### Phase 2 — service and data-directory diagnostics (planned)
+### Phase 2 — service and data-directory diagnostics (implemented)
 
-- DEVD owns `/api/diagnostics`: it accepts browser batches and its own server-side events, and applies the same contract, redaction, and retention.
-- `server-http` print/API/data-directory events are captured on the service side, not duplicated by the browser.
-- The data directory may store a bounded diagnostics log file next to runtime data; phase 1 deliberately adds no log files there.
-- Retention and degradation semantics stay identical so a bundle still means the same thing in both surfaces.
+- The event contract, level/scope/code constants, bundle schema constants and sanitizers move to `packages/core/src/diagnostics.ts`, exported from both `@tuckmark/core` entry points. Web and DEVD now share one format; a bundle is comparable across surfaces.
+- DEVD owns `/api/diagnostics` behind the existing loopback + local-origin guard: `GET /status`, `GET /events` (merged, sanitized, capped) and `POST /events` (zod-validated, 200 events / 256 KB per batch, deduplicated by event id, re-sanitized).
+- `<dataDir>/logs/` holds daily JSONL: `devd-YYYYMMDD.jsonl` for server events and `web-YYYYMMDD.jsonl` for accepted browser batches. Files segment at 5 MB (`-01`, `-02`, …) and are pruned after 7 days. Writes are serialized, fail-open, and degrade to memory with a `degradedReason` in `/status`.
+- Request correlation: the Web fetch clients send their trace id as `x-tuckmark-request-id`; DEVD validates or replaces it, echoes it on every response, and records it in both its `api.request` metadata and any failure event. A failing request is identifiable across `events.jsonl` and `server-events.jsonl`.
+- Server-side capture: `api.request` for `/api/data/**` and `/api/agent-import/**` (method, path, status, duration, request id; never query, body or headers), sanitized server/data-directory failures, and data-directory backup/archive/restore failures. Successful requests stay at `debug` and are dropped by the default minimum level, so retention holds failures rather than request noise. Browser-only UI actions are not duplicated.
+- `logs/` is outside the business data tree: DEVD transactions refuse `logs/` paths, and backup, archive export, restore and archive replacement never read, write or delete it. Diagnostics survive a restore because they are not business data.
+- Web opt-in: `/system` gains a data-directory toggle, default off (`localStorage["tuckmark.diagnostics.data-directory"]`). In `server-http` it batch-posts 50 events or every 2 s to DEVD; in `browser-static` it appends through the optional data-directory handle with the same batching, 5 MB segmentation and 7-day pruning. Without a handle the toggle is disabled with explanatory copy; a failed sink degrades to browser-only with one warn. Demo never touches the real data directory.
+- Bundle: `tuckmark.diagnostics-bundle.v1` gains an optional `server-events.jsonl` and `manifest.serverEvents` (`included | unavailable | none`). DEVD events are re-sanitized before zipping. A phase 1 reader still accepts a bundle without the file.
 
 ### Phase 3 — readers and support workflow (planned)
 
@@ -58,7 +64,9 @@ Adopt a three-phase browser-first diagnostics design. Phase 1 ships now; phases 
 - IndexedDB can be unavailable (private modes, hardened browsers). The UI must show memory-only mode rather than pretending persistence works.
 - A bundle can be incomplete after a crash before the next 500 ms flush; the memory ring still holds the current page's newest events and is merged into the export.
 - Codes are a public-ish contract for support. Renaming one is a deliberate change and should land with the matching docs.
-- Phase 2 must reuse the same event contract; a second format would make bundles incomparable.
+- Phase 2 reuses the same event contract; a second format would make bundles incomparable.
+- The data directory now contains `logs/` beside business JSON. It is deliberately excluded from every business archive, backup and restore path, so restoring data never rolls diagnostics back.
+- Support must read two surfaces: browser events in `events.jsonl` and DEVD events in `server-events.jsonl`. Correlation relies on the request id carried by both.
 
 ## Related
 

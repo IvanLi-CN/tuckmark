@@ -14,7 +14,50 @@ import { Badge } from "./components/ui/badge.js"
 import { Button } from "./components/ui/button.js"
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card.js"
 import { ConfirmDialog } from "./components/ui/dialog.js"
-import { type DiagnosticEvent, type DiagnosticStatus, diagnostics } from "./logging/index.js"
+import {
+  type DiagnosticEvent,
+  type DiagnosticStatus,
+  diagnostics,
+  diagnosticsDataDirectory,
+} from "./logging/index.js"
+
+type DataDirectoryMode = "off" | "remote" | "file" | "degraded"
+
+function describeDataDirectory(input: {
+  mode: DataDirectoryMode
+  reason: string | null
+  unavailableReason: string | null
+  available: boolean
+}): { label: string; detail: string } {
+  if (!input.available && input.mode !== "degraded") {
+    return {
+      label: "不可用",
+      detail: input.unavailableReason ?? "当前环境无法写入数据目录日志。",
+    }
+  }
+  switch (input.mode) {
+    case "remote":
+      return {
+        label: "DEVD 数据目录（server-http）",
+        detail: "日志批次由 DEVD 追加到数据目录 logs/ 下的每日文件中。",
+      }
+    case "file":
+      return {
+        label: "数据目录文件（browser-static）",
+        detail: "日志通过已接入的数据目录句柄追加到 logs/ 下的每日文件中。",
+      }
+    case "degraded":
+      return {
+        label: "已降级为仅浏览器",
+        detail: input.reason ?? "写入数据目录失败，诊断日志只保留在浏览器。",
+      }
+    case "off":
+      return {
+        label: "已关闭",
+        detail: "默认关闭；开启后只把元数据日志追加到数据目录 logs/。",
+      }
+  }
+}
 
 type ExportNotice = { ok: boolean; message: string }
 
@@ -74,12 +117,39 @@ export function SystemDiagnosticsCard() {
     diagnostics.getStatus,
     diagnostics.getStatus
   )
+  const dataDirectory = React.useSyncExternalStore(
+    diagnosticsDataDirectory.subscribe,
+    diagnosticsDataDirectory.status,
+    diagnosticsDataDirectory.status
+  )
   const [exporting, setExporting] = React.useState(false)
   const [clearing, setClearing] = React.useState(false)
   const [clearOpen, setClearOpen] = React.useState(false)
+  const [dataDirectoryBusy, setDataDirectoryBusy] = React.useState(false)
   const [notice, setNotice] = React.useState<ExportNotice | null>(null)
 
+  React.useEffect(() => {
+    void diagnosticsDataDirectory.refreshAvailability()
+  }, [])
+
+  const handleDataDirectoryToggle = React.useCallback(async () => {
+    setDataDirectoryBusy(true)
+    setNotice(null)
+    try {
+      await diagnosticsDataDirectory.setEnabled(!diagnosticsDataDirectory.status().enabled)
+    } finally {
+      setDataDirectoryBusy(false)
+    }
+  }, [])
+
   const persistence = describePersistence(status)
+  const dataDirectoryState = describeDataDirectory({
+    mode: dataDirectory.mode,
+    reason: dataDirectory.reason,
+    unavailableReason: dataDirectory.unavailableReason,
+    available: dataDirectory.available,
+  })
+  const dataDirectoryTarget = dataDirectory.target ?? "尚未写入"
   const persistedCount = status.persistedEventCount ?? 0
   const totalCount = Math.max(status.memoryEventCount, persistedCount)
   const hasError = status.lastError !== null
@@ -140,7 +210,7 @@ export function SystemDiagnosticsCard() {
           </div>
           <div className="text-sm text-muted-foreground">
             记录应用启动、路由、API、存储、打印、助手、数据目录与 PWA
-            的元数据事件。日志只保存在本机浏览器，不会自动上传。
+            的元数据事件。默认只保存在本机浏览器，不会自动上传；可在下方选择同时写入数据目录 logs/。
           </div>
         </CardHeader>
         <CardContent className="grid gap-4">
@@ -184,7 +254,47 @@ export function SystemDiagnosticsCard() {
                   : "无"}
               </strong>
             </div>
+            <div className="tm-list-item">
+              <span>数据目录日志</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={dataDirectory.enabled}
+                aria-label="数据目录诊断日志"
+                disabled={dataDirectoryBusy || (!dataDirectory.available && !dataDirectory.enabled)}
+                onClick={() => void handleDataDirectoryToggle()}
+                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                  dataDirectory.enabled
+                    ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700"
+                    : "border-border bg-muted text-muted-foreground"
+                } disabled:cursor-not-allowed disabled:opacity-50`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`size-2 rounded-full ${
+                    dataDirectory.enabled ? "bg-emerald-500" : "bg-muted-foreground/50"
+                  }`}
+                />
+                {dataDirectory.enabled ? "已开启" : "已关闭"}
+              </button>
+            </div>
+            <div className="tm-list-item">
+              <span>数据目录模式</span>
+              <strong>{dataDirectoryState.label}</strong>
+            </div>
+            <div className="tm-list-item">
+              <span>日志文件</span>
+              <strong>{dataDirectoryTarget}</strong>
+            </div>
           </div>
+
+          <p className="text-xs text-muted-foreground">
+            {dataDirectoryState.detail}
+            {dataDirectory.enabled && dataDirectory.target
+              ? ` 当前目标：${dataDirectory.target}（每日一个文件，5 MB 分段，保留 7 天）。`
+              : ""}
+            {" logs/ 不进入业务数据备份、归档导出或恢复。"}
+          </p>
 
           {status.lastError?.message ? (
             <Alert variant="destructive">
@@ -238,8 +348,9 @@ export function SystemDiagnosticsCard() {
           <p className="flex items-start gap-2 text-xs text-muted-foreground">
             <ScrollText className="mt-0.5 size-3.5 shrink-0" />
             <span>
-              导出包包含 manifest.json、environment.json、events.jsonl 与
-              summary.md；清除只删除诊断事件，不会删除模板、草稿、库存或数据目录内容。
+              导出包包含 manifest.json、environment.json、events.jsonl 与 summary.md；DEVD
+              可达时会附带 server-events.jsonl。清除只删除诊断事件，
+              不会删除模板、草稿、库存或数据目录内容。
             </span>
           </p>
         </CardContent>

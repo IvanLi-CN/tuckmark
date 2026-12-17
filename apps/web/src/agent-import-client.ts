@@ -9,7 +9,11 @@ import { buildSvg, getTemplateById } from "../../../packages/core/src/web.js"
 
 import { compileDraftToFilledCanvasDefinition } from "./canvas-editor-model.js"
 import { HttpRuntimeStore } from "./devd-data-client.js"
-import { logApiRequest } from "./logging/helpers.js"
+import {
+  logApiRequest,
+  readEchoedDiagnosticRequestId,
+  withDiagnosticRequestId,
+} from "./logging/helpers.js"
 import { diagnostics } from "./logging/index.js"
 
 type TemplateRuntimeStore = Pick<HttpRuntimeStore, "readTemplate">
@@ -21,8 +25,10 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
   const startedAt = Date.now()
   let status: number | null = null
   let ok = false
+  let requestId: string | null = null
   try {
-    const response = await fetch(input, init)
+    const response = await fetch(input, withDiagnosticRequestId(init, traceId))
+    requestId = readEchoedDiagnosticRequestId(response)
     status = response.status
     ok = response.ok
     const payload = (await response.json().catch(() => ({}))) as T & { error?: string }
@@ -40,6 +46,7 @@ async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
       ok,
       durationMs: Date.now() - startedAt,
       traceId,
+      requestId,
     })
   }
 }

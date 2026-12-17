@@ -1,4 +1,10 @@
 import {
+  describeDiagnosticError,
+  sanitizeDiagnosticData,
+  sanitizeDiagnosticMessage,
+  sanitizeDiagnosticText,
+} from "../../../../packages/core/src/diagnostics.js"
+import {
   buildDiagnosticsBundle,
   type DiagnosticsBundle,
   type DiagnosticsBundlePersistence,
@@ -7,12 +13,6 @@ import {
 import { captureDiagnosticEnvironment, type DiagnosticsEnvironment } from "./environment.js"
 import { type DiagnosticsDegradedReason, DiagnosticsIdbSink } from "./idb-sink.js"
 import { DiagnosticRingBuffer } from "./ring-buffer.js"
-import {
-  describeDiagnosticError,
-  sanitizeDiagnosticData,
-  sanitizeDiagnosticMessage,
-  sanitizeDiagnosticText,
-} from "./sanitize.js"
 import {
   DIAGNOSTIC_CODES,
   DIAGNOSTIC_LEVEL_RANK,
@@ -25,6 +25,7 @@ import {
   type DiagnosticRetentionPolicy,
   type DiagnosticRuntimeDescriptor,
   type DiagnosticScope,
+  type DiagnosticsServerEventsState,
 } from "./types.js"
 
 export type DiagnosticLogDetail = {
@@ -39,12 +40,47 @@ export type DiagnosticStatus = {
   readonly sessionId: string
   readonly persistence: DiagnosticsPersistenceState
   readonly persistenceReason: string | null
+  readonly dataDirectory: DiagnosticsSecondaryStatus
   readonly memoryEventCount: number
   readonly persistedEventCount: number | null
   readonly pendingEventCount: number
   readonly retention: DiagnosticRetentionPolicy
   readonly lastError: DiagnosticEvent | null
   readonly updatedAt: number
+}
+
+export type DiagnosticsSecondaryMode = "off" | "remote" | "file" | "degraded"
+
+export type DiagnosticsSecondaryStatus = {
+  readonly mode: DiagnosticsSecondaryMode
+  readonly target: string | null
+  readonly reason: string | null
+  readonly available: boolean
+  readonly unavailableReason: string | null
+}
+
+/**
+ * Opt-in secondary persistence (DEVD logging or the data-directory handle).
+ * The logger only hands over already-sanitized events; failures degrade the
+ * sink and never throw into the surface.
+ */
+export type DiagnosticsSecondarySink = {
+  enqueue(event: DiagnosticEvent): void
+  status(): DiagnosticsSecondaryStatus
+  shutdown(): Promise<void>
+}
+
+export type DiagnosticsServerEventsResult = {
+  readonly state: DiagnosticsServerEventsState
+  readonly events: readonly DiagnosticEvent[]
+}
+
+const OFF_DATA_DIRECTORY_STATUS: DiagnosticsSecondaryStatus = {
+  mode: "off",
+  target: null,
+  reason: null,
+  available: true,
+  unavailableReason: null,
 }
 
 export type DiagnosticLoggerOptions = {
@@ -59,6 +95,10 @@ export type DiagnosticLoggerOptions = {
   sink?: DiagnosticsIdbSink | null
   /** `false` skips creating the default IndexedDB sink. */
   persistence?: boolean
+  /** Opt-in DEVD/data-directory persistence; `null` keeps browser-only. */
+  secondarySink?: DiagnosticsSecondarySink | null
+  /** DEVD events merged into an exported bundle. */
+  serverEventsSource?: (() => Promise<DiagnosticsServerEventsResult>) | null
   now?: () => number
   createId?: () => string
 }
@@ -135,6 +175,8 @@ export class DiagnosticLogger {
   private degradedNoticeEmitted = false
   private traceCounter = 0
   private statusSnapshot: DiagnosticStatus | null = null
+  private secondarySink: DiagnosticsSecondarySink | null
+  private serverEventsSource: (() => Promise<DiagnosticsServerEventsResult>) | null
 
   constructor(options: DiagnosticLoggerOptions = {}) {
     this.ring = new DiagnosticRingBuffer(options.memoryCapacity ?? DIAGNOSTIC_MEMORY_CAPACITY)
@@ -143,6 +185,8 @@ export class DiagnosticLogger {
     this.now = options.now ?? (() => Date.now())
     this.createId = options.createId ?? defaultCreateId
     this.sessionId = this.createId()
+    this.secondarySink = options.secondarySink ?? null
+    this.serverEventsSource = options.serverEventsSource ?? null
     const persistenceEnabled = options.persistence !== false
     if (options.sink !== undefined) {
       this.sink = options.sink
@@ -185,6 +229,7 @@ export class DiagnosticLogger {
       sessionId: this.sessionId,
       persistence,
       persistenceReason: degradedReason,
+      dataDirectory: this.secondarySink?.status() ?? OFF_DATA_DIRECTORY_STATUS,
       memoryEventCount: this.ring.size,
       persistedEventCount: this.sink ? this.persistedCount : null,
       pendingEventCount: this.sink?.stats.pendingCount ?? 0,
@@ -197,6 +242,20 @@ export class DiagnosticLogger {
 
   setDescriptor(patch: Partial<DiagnosticRuntimeDescriptor>): void {
     this.descriptor = { ...this.descriptor, ...patch }
+  }
+
+  setSecondarySink(sink: DiagnosticsSecondarySink | null): void {
+    this.secondarySink = sink
+    this.invalidateStatus()
+  }
+
+  setServerEventsSource(source: (() => Promise<DiagnosticsServerEventsResult>) | null): void {
+    this.serverEventsSource = source
+  }
+
+  /** Let an attached sink publish a status change without a new event. */
+  notifyStatusChanged(): void {
+    this.invalidateStatus()
   }
 
   getDescriptor(): DiagnosticRuntimeDescriptor {
@@ -230,6 +289,7 @@ export class DiagnosticLogger {
       }
       this.ring.push(event)
       this.sink?.enqueue(event)
+      this.secondarySink?.enqueue(event)
       this.invalidateStatus()
       return event
     } catch {
@@ -357,8 +417,16 @@ export class DiagnosticLogger {
 
   async createBundle(): Promise<DiagnosticsBundle> {
     const events = await this.collectEvents()
+    const server = this.serverEventsSource
+      ? await this.serverEventsSource().catch(() => ({
+          state: "unavailable" as const,
+          events: [],
+        }))
+      : { state: "none" as const, events: [] }
     return buildDiagnosticsBundle({
       events,
+      serverEvents: server.events,
+      serverEventsState: server.state,
       environment: this.captureEnvironment(),
       persistence: this.getPersistenceSnapshot(),
       retention: this.retention,
@@ -395,5 +463,6 @@ export class DiagnosticLogger {
 
   async shutdown(): Promise<void> {
     await this.sink?.shutdown()
+    await this.secondarySink?.shutdown()
   }
 }

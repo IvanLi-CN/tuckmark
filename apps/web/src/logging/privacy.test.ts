@@ -96,4 +96,44 @@ describe("diagnostic privacy contract", () => {
     expect(text).not.toContain("revision=4")
     expect(text).not.toContain("SENTINEL-HASH")
   })
+
+  it("keeps DEVD events sanitized when a bundle merges them", async () => {
+    const logger = new DiagnosticLogger({
+      persistence: false,
+      serverEventsSource: async () => ({
+        state: "included",
+        events: [
+          {
+            id: "server-event-1",
+            timestamp: "2026-12-17T00:00:00.000Z",
+            level: "warn",
+            scope: "api",
+            code: "api.request",
+            message:
+              "provider 401 https://user:SENTINEL-USER-INFO@api.test/v1/chat?key=SENTINEL-QUERY",
+            traceId: "trace-server-1",
+            data: {
+              path: "/api/data/status?token=SENTINEL-QUERY",
+              status: 503,
+              apiKey: "sk-test-SENTINELKEY1234",
+              prompt: "SENTINEL-PROMPT",
+              template: "SENTINEL-TEMPLATE",
+              inventory: "SENTINEL-INVENTORY",
+              order: "SENTINEL-ORDER",
+              label: "SENTINEL-LABEL",
+            },
+          },
+        ],
+      }),
+    })
+    const bundle = await logger.createBundle()
+    const text = collectBundleText(bundle)
+    expect(text).toContain("api.request")
+    expect(text).toContain("/api/data/status")
+    for (const secret of SECRETS) {
+      expect(text).not.toContain(secret)
+    }
+    expect(text).not.toContain("/Users/")
+    await logger.shutdown()
+  })
 })
