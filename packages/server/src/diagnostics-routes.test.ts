@@ -146,6 +146,14 @@ describe("DEVD diagnostics HTTP contract", () => {
     expect(webEventListed).toHaveLength(1)
     expect(webEventListed[0]?.data.requestId).toBe("trace-request-0001")
 
+    const devdOnlyResponse = await fetch(`${baseUrl}/api/diagnostics/events?limit=100&source=devd`)
+    expect(devdOnlyResponse.status).toBe(200)
+    const devdOnly = (await devdOnlyResponse.json()) as {
+      events: Array<{ id: string; code: string }>
+    }
+    expect(devdOnly.events.some((event) => event.code === "api.request")).toBe(true)
+    expect(devdOnly.events.some((event) => event.id === "web-event-1")).toBe(false)
+
     const correlated = listed.events.filter(
       (event) =>
         event.data.requestId === "trace-request-0001" || event.traceId === "trace-request-0001"
@@ -371,6 +379,9 @@ describe("DEVD diagnostics HTTP contract", () => {
     const badSince = await fetch(`${baseUrl}/api/diagnostics/events?since=not-a-date`)
     expect(badSince.status).toBe(400)
     expect(await badSince.json()).toMatchObject({ code: "invalid_since" })
+    const badSource = await fetch(`${baseUrl}/api/diagnostics/events?source=other`)
+    expect(badSource.status).toBe(400)
+    expect(await badSource.json()).toMatchObject({ code: "invalid_source" })
   })
 })
 

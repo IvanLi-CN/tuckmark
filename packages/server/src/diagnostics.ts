@@ -12,6 +12,7 @@ import {
   type DiagnosticData,
   type DiagnosticEvent,
   type DiagnosticLevel,
+  type DiagnosticLogSource,
   type DiagnosticScope,
   describeDiagnosticError,
   diagnosticLogDateStamp,
@@ -56,9 +57,12 @@ export type DevdDiagnosticsStatus = {
   readonly degradedReason: string | null
 }
 
+export type DevdDiagnosticsSourceFilter = "all" | DiagnosticLogSource
+
 export type DevdDiagnosticsListOptions = {
   limit?: number
   since?: string | null
+  source?: DevdDiagnosticsSourceFilter
 }
 
 export type DevdDiagnosticsListResult = {
@@ -116,7 +120,10 @@ export class DevdDiagnosticsService {
   private readonly retentionDays: number
   private readonly minimumLevel: DiagnosticLevel
   private readonly logsDirectory: string
-  private readonly memory: DiagnosticEvent[] = []
+  private readonly memory: Array<{
+    readonly source: DiagnosticLogSource
+    readonly event: DiagnosticEvent
+  }> = []
   private readonly seenWebEventIds = new Set<string>()
   private readonly seenWebEventOrder: string[] = []
   private writeChain: Promise<void> = Promise.resolve()
@@ -147,7 +154,7 @@ export class DevdDiagnosticsService {
       return null
     }
     const event = this.buildEvent(input)
-    this.remember(event)
+    this.remember(event, "devd")
     this.queueWrite("devd", [event])
     return event
   }
@@ -221,7 +228,7 @@ export class DevdDiagnosticsService {
     }
     if (parsed.length > 0) {
       for (const event of parsed) {
-        this.remember(event)
+        this.remember(event, "web")
       }
       this.queueWrite("web", parsed)
     }
@@ -233,11 +240,19 @@ export class DevdDiagnosticsService {
     const limit = clampLimit(options.limit)
     const sinceMs = typeof options.since === "string" ? Date.parse(options.since) : Number.NaN
     const since = Number.isFinite(sinceMs) ? sinceMs : null
+    const sourceFilter = options.source ?? "all"
     const merged = new Map<string, DiagnosticEvent>()
-    for (const event of this.memory) {
+    for (const { source, event } of this.memory) {
+      if (sourceFilter !== "all" && source !== sourceFilter) {
+        continue
+      }
       merged.set(event.id, event)
     }
     for (const { name } of await this.listLogFiles()) {
+      const descriptor = parseDiagnosticLogFileName(name)
+      if (sourceFilter !== "all" && descriptor?.source !== sourceFilter) {
+        continue
+      }
       const content = await readFile(path.join(this.logsDirectory, name), "utf8").catch(() => "")
       for (const line of content.split("\n")) {
         const trimmed = line.trim()
@@ -342,8 +357,8 @@ export class DevdDiagnosticsService {
     }
   }
 
-  private remember(event: DiagnosticEvent): void {
-    this.memory.push(event)
+  private remember(event: DiagnosticEvent, source: DiagnosticLogSource): void {
+    this.memory.push({ source, event })
     if (this.memory.length > MEMORY_CAPACITY) {
       this.memory.splice(0, this.memory.length - MEMORY_CAPACITY)
     }
@@ -490,7 +505,7 @@ export class DevdDiagnosticsService {
         mode: "memory-only",
       },
     }
-    this.remember(warning)
+    this.remember(warning, "devd")
   }
 }
 

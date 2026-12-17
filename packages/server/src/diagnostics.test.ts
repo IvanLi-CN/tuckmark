@@ -89,6 +89,11 @@ describe("DEVD diagnostics service", () => {
     const since = await service.listEvents({ since: "2026-12-17T08:00:01.000Z" })
     expect(since.events.map((event) => event.id)).toEqual(["web-1"])
 
+    const devdOnly = await service.listEvents({ source: "devd" })
+    expect(devdOnly.events.map((event) => event.code)).toEqual(["api.request"])
+    const webOnly = await service.listEvents({ source: "web" })
+    expect(webOnly.events.map((event) => event.code)).toEqual(["app.boot"])
+
     await service.shutdown()
   })
 

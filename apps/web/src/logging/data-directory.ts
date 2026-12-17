@@ -98,12 +98,15 @@ export class DiagnosticsDataDirectoryPersistence {
   constructor(options: DiagnosticsDataDirectoryOptions = {}) {
     this.surface = options.surface ?? resolveAmbientSurface()
     this.storage = options.storage === undefined ? resolveAmbientStorage() : options.storage
-    this.fetchImpl =
+    const fetchImpl =
       options.fetchImpl === undefined
         ? typeof fetch === "function"
           ? fetch
           : null
         : options.fetchImpl
+    // Browsers require fetch to be called with a global receiver; invoking an
+    // unbound function stored on this instance throws "Illegal invocation".
+    this.fetchImpl = fetchImpl ? (fetchImpl.bind(globalThis) as typeof fetch) : null
     this.loadHandle = options.loadHandle ?? (() => loadStoredDataDirectoryHandle())
     this.now = options.now ?? (() => Date.now())
     this.onChange = options.onChange
@@ -256,7 +259,7 @@ export class DiagnosticsDataDirectoryPersistence {
     }
     try {
       const response = await this.fetchImpl(
-        `/api/diagnostics/events?limit=${DIAGNOSTICS_EVENTS_MAX_LIMIT}`,
+        `/api/diagnostics/events?limit=${DIAGNOSTICS_EVENTS_MAX_LIMIT}&source=devd`,
         { headers: { accept: "application/json" } }
       )
       if (!response.ok) {

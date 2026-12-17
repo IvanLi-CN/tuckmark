@@ -578,6 +578,15 @@ export function createApp(
         return
       }
     }
+    const rawSource = req.query.source
+    let source: "all" | "devd" | "web" = "all"
+    if (rawSource !== undefined) {
+      if (rawSource !== "all" && rawSource !== "devd" && rawSource !== "web") {
+        res.status(400).json({ status: "error", code: "invalid_source", error: "Invalid source." })
+        return
+      }
+      source = rawSource
+    }
     if (!diagnosticsService) {
       res.json({ events: [], total: 0, truncated: false, limit })
       return
@@ -587,6 +596,7 @@ export function createApp(
         await diagnosticsService.listEvents({
           limit,
           since: typeof rawSince === "string" && rawSince.length > 0 ? rawSince : null,
+          source,
         })
       )
     } catch (error) {
