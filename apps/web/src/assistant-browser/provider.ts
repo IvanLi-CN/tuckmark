@@ -1,5 +1,7 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { generateText } from "ai"
+import { logApiRequest } from "../logging/helpers.js"
+import { diagnostics } from "../logging/index.js"
 import type { BrowserProviderConfig } from "./contracts.js"
 
 export type ProviderErrorCode =
@@ -161,9 +163,34 @@ export async function listBrowserModels(input: {
   }
   let response: Response
   try {
-    response = await fetch(`${input.baseUrl.replace(/\/+$/u, "")}/models`, {
-      headers: { Authorization: `Bearer ${input.apiKey}` },
-      signal: AbortSignal.timeout(15_000),
+    const traceId = diagnostics.createTraceId("provider")
+    const startedAt = Date.now()
+    const modelsPath = `${input.baseUrl.replace(/\/+$/u, "")}/models`
+    try {
+      response = await fetch(modelsPath, {
+        headers: { Authorization: `Bearer ${input.apiKey}` },
+        signal: AbortSignal.timeout(15_000),
+      })
+    } catch (error) {
+      logApiRequest(diagnostics, {
+        client: "assistant-provider",
+        method: "GET",
+        path: modelsPath,
+        status: null,
+        ok: false,
+        durationMs: Date.now() - startedAt,
+        traceId,
+      })
+      throw error
+    }
+    logApiRequest(diagnostics, {
+      client: "assistant-provider",
+      method: "GET",
+      path: modelsPath,
+      status: response.status,
+      ok: response.ok,
+      durationMs: Date.now() - startedAt,
+      traceId,
     })
   } catch (error) {
     throw new AssistantProviderError(

@@ -1,4 +1,4 @@
-import { AlertCircle, Home, RefreshCcw, RotateCcw } from "lucide-react"
+import { AlertCircle, Download, Home, RefreshCcw, RotateCcw } from "lucide-react"
 import React from "react"
 
 import { Button } from "./components/ui/button.js"
@@ -12,6 +12,7 @@ type WorkbenchRouteErrorDescriptor = {
 export type WorkbenchRouteErrorPanelProps = {
   onGoHome?: () => void
   error: unknown
+  onExportDiagnostics?: () => void
   onReload?: () => void
   onRetry?: () => void
   pathLabel?: string
@@ -92,6 +93,7 @@ export function describeWorkbenchRouteError(error: unknown): WorkbenchRouteError
 
 export function WorkbenchRouteErrorPanel({
   error,
+  onExportDiagnostics,
   onGoHome,
   onReload,
   onRetry,
@@ -135,7 +137,7 @@ export function WorkbenchRouteErrorPanel({
         </ul>
       </div>
 
-      {onRetry || onGoHome || onReload ? (
+      {onRetry || onGoHome || onReload || onExportDiagnostics ? (
         <div className="tm-route-error__actions">
           {onRetry ? (
             <Button type="button" onClick={onRetry}>
@@ -153,6 +155,12 @@ export function WorkbenchRouteErrorPanel({
             <Button type="button" variant="outline" onClick={onReload}>
               <RotateCcw className="size-4" />
               刷新应用
+            </Button>
+          ) : null}
+          {onExportDiagnostics ? (
+            <Button type="button" variant="outline" onClick={onExportDiagnostics}>
+              <Download className="size-4" />
+              导出诊断包
             </Button>
           ) : null}
         </div>

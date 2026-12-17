@@ -1,3 +1,5 @@
+import { diagnostics } from "./logging/index.js"
+import { DIAGNOSTIC_CODES } from "./logging/types.js"
 import {
   hasBuildMetadataMismatch,
   normalizeRuntimeBuildMetadata,
@@ -565,9 +567,21 @@ export class PwaUpdateController {
   }
 
   private setSnapshot(next: Partial<PwaUpdateSnapshot>): void {
+    const previous = this.snapshot
     this.snapshot = {
       ...this.snapshot,
       ...next,
+    }
+    if (previous.status !== this.snapshot.status || previous.source !== this.snapshot.source) {
+      diagnostics.info("pwa", DIAGNOSTIC_CODES.pwaUpdate, {
+        message: "PWA 更新状态变化。",
+        data: {
+          from: previous.status,
+          to: this.snapshot.status,
+          source: this.snapshot.source,
+          failed: this.snapshot.status === "error",
+        },
+      })
     }
     for (const listener of this.listeners) {
       listener(this.snapshot)

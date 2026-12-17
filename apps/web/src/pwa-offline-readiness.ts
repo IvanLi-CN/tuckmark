@@ -1,5 +1,6 @@
 import React from "react"
-
+import { diagnostics } from "./logging/index.js"
+import { DIAGNOSTIC_CODES } from "./logging/types.js"
 import type { AppContext } from "./types.js"
 
 export type PwaOfflineReadinessStatus = "unsupported" | "idle" | "pending" | "complete" | "error"
@@ -50,11 +51,19 @@ export function usePwaOfflineReadiness(
       .then(() => {
         if (!cancelled) {
           setStatus("complete")
+          diagnostics.info("pwa", DIAGNOSTIC_CODES.pwaOffline, {
+            message: "PWA 离线缓存已就绪。",
+            data: { status: "complete" },
+          })
         }
       })
       .catch(() => {
         if (!cancelled) {
           setStatus("error")
+          diagnostics.warn("pwa", DIAGNOSTIC_CODES.pwaOffline, {
+            message: "PWA 离线缓存尚未就绪。",
+            data: { status: "error" },
+          })
         }
       })
 

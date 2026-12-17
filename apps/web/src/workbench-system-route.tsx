@@ -6,6 +6,7 @@ import { Button } from "./components/ui/button.js"
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card.js"
 import { SystemAssistantCard } from "./system-assistant-card.js"
 import { SystemDataStorageCard } from "./system-data-storage-card.js"
+import { SystemDiagnosticsCard } from "./system-diagnostics-card.js"
 import type { WorkbenchController } from "./workbench-controller.js"
 import {
   ArchivedTemplateManagementCard,
@@ -60,6 +61,8 @@ export default function WorkbenchSystemRoute({
           context={controller.context}
           client={systemAssistantClient ?? undefined}
         />
+
+        <SystemDiagnosticsCard />
 
         <ArchivedTemplateManagementCard controller={controller} />
 

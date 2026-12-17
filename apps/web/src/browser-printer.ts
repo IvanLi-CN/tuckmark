@@ -1,3 +1,5 @@
+import { logPrintStage } from "./logging/helpers.js"
+import { diagnostics } from "./logging/index.js"
 import type { ArtifactPackets } from "./types.js"
 
 export type BrowserPrinterSession = {
@@ -286,6 +288,54 @@ export async function connectBrowserPrinter(): Promise<BrowserPrinterSession> {
 }
 
 export async function printPreviewArtifact(
+  session: BrowserPrinterSession,
+  artifact: BrowserPrintArtifact
+): Promise<BrowserPrintResult> {
+  const printerId = session.deviceId
+  const printerName = session.name
+  const artifactId = artifact.packets.artifactId
+  logPrintStage(diagnostics, {
+    path: "browser-direct",
+    stage: "submit",
+    result: "ok",
+    printerId,
+    printerName,
+    artifactId,
+  })
+  try {
+    const result = await writeBrowserPrintPackets(session, artifact)
+    logPrintStage(diagnostics, {
+      path: "browser-direct",
+      stage: "result",
+      result: "ok",
+      printerId,
+      printerName,
+      artifactId,
+    })
+    return result
+  } catch (error) {
+    logPrintStage(diagnostics, {
+      path: "browser-direct",
+      stage: "result",
+      result: "failed",
+      printerId,
+      printerName,
+      artifactId,
+      errorCode: readBrowserPrintErrorCode(error),
+    })
+    throw error
+  }
+}
+
+function readBrowserPrintErrorCode(error: unknown): string | null {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = error.code
+    return typeof code === "string" ? code : null
+  }
+  return null
+}
+
+async function writeBrowserPrintPackets(
   session: BrowserPrinterSession,
   artifact: BrowserPrintArtifact
 ): Promise<BrowserPrintResult> {

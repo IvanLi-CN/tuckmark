@@ -36,6 +36,8 @@ import type {
 } from "../assistant-client.js"
 import { AssistantClientError } from "../assistant-client.js"
 import { isServerHttpDataSurface } from "../devd-data-client.js"
+import { diagnostics } from "../logging/index.js"
+import { DIAGNOSTIC_CODES } from "../logging/types.js"
 import {
   buildInventoryImportBatch,
   describeVerdicts,
@@ -718,6 +720,21 @@ export class BrowserAssistantClient implements AssistantClient {
       this.activeJobs.delete(conversationId)
     }
     await this.store.saveJob({ ...claimed, status, settledAt: Date.now(), errorCode })
+    const safeErrorCode =
+      errorCode === null
+        ? null
+        : /^[a-z][a-z0-9-]{0,40}$/u.test(errorCode)
+          ? errorCode
+          : "unclassified"
+    diagnostics.info("assistant", DIAGNOSTIC_CODES.assistantTurnSettled, {
+      message: "助手回合已结束。",
+      data: {
+        status,
+        errorCode: safeErrorCode,
+        modelSteps: claimed.modelSteps ?? 0,
+        toolCalls: claimed.toolCalls ?? 0,
+      },
+    })
     return true
   }
 
@@ -772,6 +789,10 @@ export class BrowserAssistantClient implements AssistantClient {
     jobId: string | null,
     error: Error
   ): Promise<void> {
+    diagnostics.errorFrom("assistant", DIAGNOSTIC_CODES.assistantError, error, {
+      message: "助手生成失败。",
+      data: { phase: "turn" },
+    })
     await this.settleJob(
       conversationId,
       jobId,
@@ -846,6 +867,12 @@ export class BrowserAssistantClient implements AssistantClient {
               ? "failed"
               : previous.status
             : decided
+        if (part.state === "output-error" && previous?.status !== "failed") {
+          diagnostics.error("assistant", DIAGNOSTIC_CODES.assistantError, {
+            message: "助手工具执行失败。",
+            data: { phase: "tool", tool },
+          })
+        }
         const result = output ?? previous?.result ?? null
         // A settled row that has not changed is not rewritten: every snapshot
         // walks the whole transcript.
@@ -1224,6 +1251,13 @@ export class BrowserAssistantClient implements AssistantClient {
     }
     runtime.job.id = job.id
     this.activeJobs.set(conversationId, job.id)
+    diagnostics.info("assistant", DIAGNOSTIC_CODES.assistantTurnStarted, {
+      message: "助手回合已开始。",
+      data: {
+        surface: this.surface,
+        attachments: attachments.length,
+      },
+    })
     const files = attachments.flatMap((attachment) =>
       attachment.kind === "image" && attachment.dataUrl
         ? [
@@ -1329,6 +1363,15 @@ export class BrowserAssistantClient implements AssistantClient {
         // the write a second time.
         return this.collectApprovals(conversationId, [current])[0]
       }
+      diagnostics.info("assistant", DIAGNOSTIC_CODES.assistantApproval, {
+        message: approved ? "助手审批已确认。" : "助手审批已取消。",
+        data: {
+          tool: approval.toolName,
+          decision: approved ? "confirm" : "cancel",
+          status: next.status,
+          batch: approval.batch !== null,
+        },
+      })
       const reason =
         approved && verdicts.length > 0 ? describeVerdicts(approval.batch, verdicts) : null
       if (approved && verdicts.length > 0) {

@@ -30,6 +30,14 @@ Terms used across Tuckmark product and engineering documents. This file is gloss
 
 ## Templates
 
+## Diagnostics
+
+- `diagnostic event`: one metadata-only record with level, scope, stable code, trace id and explicitly allowlisted fields; never contains credentials, prompts, business content or absolute file paths.
+- `diagnostics bundle`: the manual ZIP export (`tuckmark.diagnostics-bundle.v1`) containing `manifest.json`, `environment.json`, `events.jsonl` and `summary.md`.
+- `log sink`: a diagnostics consumer that stores events; phase 1 has a bounded memory ring and a batched browser IndexedDB sink.
+
+## Templates
+
 - `system template`: a read-only built-in template definition owned by the product.
 - `user template`: an owner-authored template that can be edited in the canvas workspace and printed from the template or inventory workspace.
 - `working copy`: the editable state of one user template, distinct from its saved versions.
