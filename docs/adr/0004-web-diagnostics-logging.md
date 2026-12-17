@@ -6,6 +6,8 @@ Phase 1 implementation: `apps/web/src/logging` (shipped)
 
 Phase 2 implementation: `packages/core/src/diagnostics.ts`, `packages/server/src/diagnostics.ts`, `apps/web/src/logging/data-directory.ts` (shipped)
 
+Phase 3 implementation: `packages/cli/src/diagnostics.ts`, `packages/cli/src/index.ts`, `docs/diagnostics.md` (shipped)
+
 ## Context
 
 Tuckmark's Web app has two runtime surfaces, `browser-static` and `server-http`, and runs the same workbench in both. Until now it had no diagnostic trail: an unexpected route crash, a failed DEVD request, a rejected print, or an assistant provider failure left the user and the owner with nothing but a transient toast or a single persisted data-directory error string.
@@ -20,7 +22,7 @@ The product already enforces a strong privacy contract: the BYOK provider key mu
 
 ## Decision
 
-Adopt a three-phase browser-first diagnostics design. Phases 1 and 2 ship now; phase 3 is planned and not part of the current contract.
+Adopt a three-phase browser-first diagnostics design. Phases 1, 2 and 3 are implemented; the privacy and event contracts remain unchanged across phases.
 
 ### Phase 1 — browser logging and export (implemented)
 
@@ -44,11 +46,15 @@ Adopt a three-phase browser-first diagnostics design. Phases 1 and 2 ship now; p
 - Web opt-in: `/system` gains a data-directory toggle, default off (`localStorage["tuckmark.diagnostics.data-directory"]`). In `server-http` it batch-posts 50 events or every 2 s to DEVD; in `browser-static` it appends through the optional data-directory handle with the same batching, 5 MB segmentation and 7-day pruning. Without a handle the toggle is disabled with explanatory copy; a failed sink degrades to browser-only with one warn. Demo never touches the real data directory.
 - Bundle: `tuckmark.diagnostics-bundle.v1` gains an optional `server-events.jsonl` and `manifest.serverEvents` (`included | unavailable | none`). DEVD events are re-sanitized before zipping. A phase 1 reader still accepts a bundle without the file.
 
-### Phase 3 — readers and support workflow (planned)
+### Phase 3 — readers and support workflow (implemented)
 
-- CLI/MCP readers over exported bundles and (phase 2) service diagnostics for the owner.
-- A support runbook that maps codes to likely causes and next actions.
-- No automatic upload; sharing remains an explicit user action.
+- A read-only `tuckmark diagnostics` CLI command group (`summary`, `query`, `manifest`) reads an explicit `--file` diagnostics bundle ZIP or raw JSONL log. It never derives or reads the data directory, never calls DEVD IPC/HTTP, never contacts the network and never uploads. No `--instance` is required.
+- `summary` prints a compact manifest/environment summary, level/scope counts, first/last timestamps, skipped-line count and the top 20 grouped error-level events with first/last timestamps and latest sanitized message; `--json` returns the same data as structured JSON.
+- `query` filters by exact level, code prefix, inclusive ISO-8601 `--since` and `--trace` (matching `traceId` or `data.requestId`). Default output is compact oldest-first JSONL; `--json` wraps metadata and events. `--limit` defaults to 200 and caps at 5000, reporting truncation in JSON metadata and on stderr for default output.
+- `manifest` prints the full bundle manifest and environment; raw JSONL inputs fail clearly because they have no manifest.
+- The reader detects ZIP vs JSONL, requires valid schema markers and `events.jsonl` in a bundle, accepts optional `server-events.jsonl`, ignores other members and does not extract to disk. It caps input at 50 MB, selected uncompressed members at 20 MB and events at 100000 to reject oversized or zip-bomb-like input. JSONL lines are re-parsed and re-sanitized through the shared core contract; torn lines are skipped and counted; a file with zero valid events and malformed lines fails non-zero. All errors exit non-zero with one concise stderr message and no stack trace.
+- `docs/diagnostics.md` is the support runbook: export entry points, bundle contents, privacy contract, copy-paste agent workflow with a browser/DEVD correlation example, exact `--json` shapes, exit codes and a common-code troubleshooting table.
+- No MCP tools, new Agent Skills, automatic upload, aggregation or remote storage are added; MCP remains an optional future extension outside phase 3.
 
 ## Considered options
 
@@ -67,9 +73,11 @@ Adopt a three-phase browser-first diagnostics design. Phases 1 and 2 ship now; p
 - Phase 2 reuses the same event contract; a second format would make bundles incomparable.
 - The data directory now contains `logs/` beside business JSON. It is deliberately excluded from every business archive, backup and restore path, so restoring data never rolls diagnostics back.
 - Support must read two surfaces: browser events in `events.jsonl` and DEVD events in `server-events.jsonl`. Correlation relies on the request id carried by both.
+- Support reads both surfaces through the CLI without touching the data directory or DEVD process: the diagnostics commands only read the explicit `--file` path and can be handed the exported ZIP or a raw JSONL log directly.
 
 ## Related
 
 - `docs/specs/web-diagnostics/SPEC.md`
+- `docs/diagnostics.md`
 - `docs/adr/0003-browser-assistant-harness.md`
 - `docs/specs/in-product-assistant/SPEC.md` (REQ-ASSISTANT-002/009)

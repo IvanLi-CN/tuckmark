@@ -18,5 +18,5 @@ Legacy 目录保持可读；规范化与迁移由 `$docs-migrate MODE=specs-hygi
 
 | Topic | Lifecycle | Implementation | Spec | Successor | Notes |
 | - | - | - | - | - | - |
-| `web-diagnostics` | active | Phase 1 浏览器日志与导出已实现；Phase 2/3 计划中 | `web-diagnostics/SPEC.md` | - | Web 诊断日志契约；架构见 ADR 0004 |
+| `web-diagnostics` | active | Phase 1/2/3 已实现（浏览器日志与导出、DEVD 服务端事件、只读 CLI 与 runbook） | `web-diagnostics/SPEC.md` | - | Web 诊断日志契约；架构见 ADR 0004；读取器与支持流程见 `docs/diagnostics.md` |
 | `in-product-assistant` | active | browser harness 垂直切片（server v1 已移除） | `in-product-assistant/SPEC.md` | - | 内置助手的长期契约；产品范围见 PRD；架构见 ADR 0003 |
