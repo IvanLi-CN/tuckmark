@@ -109,11 +109,15 @@ function useBatchApproval(
     () =>
       items.map((item): AssistantApprovalItemVerdict => {
         const draft = drafts[item.id]
+        const decision = draft?.decision ?? "add"
         const reason = draft?.reason.trim() ?? ""
+        // The draft keeps a typed reason so toggling back to "problem" restores
+        // it, but an add row never reports a reason: sending one would describe
+        // a decision the row does not carry.
         return {
           itemId: item.id,
-          decision: draft?.decision ?? "add",
-          reason: reason.length === 0 ? null : reason,
+          decision,
+          reason: decision === "add" || reason.length === 0 ? null : reason,
         }
       }),
     [drafts, items]
@@ -167,6 +171,14 @@ function useBatchApproval(
     onConfirm(verdicts)
   }, [disabled, onConfirm, verdicts])
 
+  // The latch only covers one attempt. A failed confirm re-enables the card,
+  // and a new batch may reuse this instance: leaving the flag set made every
+  // later click and Cmd/Ctrl+Enter a silent no-op.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the latch is a ref, so the effect body reads neither value; it must still re-run when the card is handed back or a new batch arrives.
+  React.useEffect(() => {
+    submittedRef.current = false
+  }, [disabled, items])
+
   const resetAll = React.useCallback(() => {
     setDrafts((current) => {
       const next: Record<string, Draft> = {}
@@ -192,6 +204,11 @@ function useBatchApproval(
     // Buttons and inputs are disabled once the approval is running; shortcuts
     // must not keep changing a decision that was already submitted.
     if (disabled) {
+      return
+    }
+    // A Chinese IME reports Enter/Escape while committing a candidate. Acting on
+    // those would move the cursor and swallow the commit.
+    if (event.nativeEvent.isComposing) {
       return
     }
     if (event.metaKey || event.ctrlKey) {
@@ -495,195 +512,203 @@ export function AssistantBatchApproval({
   )
 
   return (
-    <div
-      role="toolbar"
-      aria-orientation="vertical"
-      aria-label="批量审批逐项确认"
-      onKeyDown={(event) => state.handleKeyDown(event, "compact")}
-      className="grid min-w-0 gap-2"
-      data-assistant-approval-batch={batch.kind}
-      data-assistant-batch-cursor={state.cursor}
-      data-assistant-batch-surface="compact"
-    >
-      <TallyLine itemCount={items.length} source={batch.source} tally={state.tally} />
-      {duplicateRowId === null ? null : (
-        <p
-          role="alert"
-          className="rounded-lg border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
-        >
-          这批数据存在重复的行标识（{duplicateRowId}
-          ），逐项决定会互相覆盖，写入会被拒绝；请让助手重新整理这一批。
-        </p>
-      )}
+    <>
+      <div
+        role="toolbar"
+        aria-orientation="vertical"
+        aria-label="批量审批逐项确认"
+        onKeyDown={(event) => state.handleKeyDown(event, "compact")}
+        className="grid min-w-0 gap-2"
+        data-assistant-approval-batch={batch.kind}
+        data-assistant-batch-cursor={state.cursor}
+        data-assistant-batch-surface="compact"
+      >
+        <TallyLine itemCount={items.length} source={batch.source} tally={state.tally} />
+        {duplicateRowId === null ? null : (
+          <p
+            role="alert"
+            className="rounded-lg border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
+          >
+            这批数据存在重复的行标识（{duplicateRowId}
+            ），逐项决定会互相覆盖，写入会被拒绝；请让助手重新整理这一批。
+          </p>
+        )}
 
-      {usesTable ? (
-        <div
-          className="max-h-[26rem] overflow-auto rounded-lg border border-border/60 bg-background/40"
-          data-assistant-batch-layout="table"
-        >
-          <table className="w-full table-fixed border-collapse text-[11px]">
-            <colgroup>
-              <col className="w-6" />
-              <col />
-              <col className="w-[7.5rem]" />
-            </colgroup>
-            <thead className="sticky top-0 z-10 bg-card text-left text-muted-foreground">
-              <tr>
-                <th className="px-2 py-1.5 font-medium">#</th>
-                <th className="px-2 py-1.5 font-medium">物料</th>
-                <th className="px-2 py-1.5 font-medium">处理</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item, index) => {
-                const decision = decisionOf(item)
-                return (
-                  <React.Fragment key={item.id}>
-                    <tr
-                      data-row-index={index}
-                      data-row-decision={decision}
-                      onFocusCapture={() => state.setCursor(index)}
-                      className={`border-t border-border/50 align-top ${
-                        index === state.cursor ? "bg-accent/30" : ""
-                      }`}
-                    >
-                      <td className="px-2 py-1.5 text-right font-mono text-muted-foreground">
-                        {index + 1}
-                      </td>
-                      <td className="min-w-0 px-2 py-1.5">{labelButton(item, index, true)}</td>
-                      <td className="px-2 py-1.5">
-                        <DecisionButtons
-                          index={index}
-                          decision={decision}
-                          dense
-                          disabled={disabled}
-                          onMark={(next) => state.mark("compact", index, next)}
-                        />
-                      </td>
-                    </tr>
-                    {decision === "add" ? null : (
-                      <tr data-row-index={index}>
-                        <td />
-                        <td colSpan={2} className="px-2 pb-1.5">
-                          <ReasonInput
-                            inputRef={state.reasonRef("compact", item.id)}
+        {usesTable ? (
+          <div
+            className="max-h-[26rem] overflow-auto rounded-lg border border-border/60 bg-background/40"
+            data-assistant-batch-layout="table"
+          >
+            <table className="w-full table-fixed border-collapse text-[11px]">
+              <colgroup>
+                <col className="w-6" />
+                <col />
+                <col className="w-[7.5rem]" />
+              </colgroup>
+              <thead className="sticky top-0 z-10 bg-card text-left text-muted-foreground">
+                <tr>
+                  <th className="px-2 py-1.5 font-medium">#</th>
+                  <th className="px-2 py-1.5 font-medium">物料</th>
+                  <th className="px-2 py-1.5 font-medium">处理</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((item, index) => {
+                  const decision = decisionOf(item)
+                  return (
+                    <React.Fragment key={item.id}>
+                      <tr
+                        data-row-index={index}
+                        data-row-decision={decision}
+                        onFocusCapture={() => state.setCursor(index)}
+                        className={`border-t border-border/50 align-top ${
+                          index === state.cursor ? "bg-accent/30" : ""
+                        }`}
+                      >
+                        <td className="px-2 py-1.5 text-right font-mono text-muted-foreground">
+                          {index + 1}
+                        </td>
+                        <td className="min-w-0 px-2 py-1.5">{labelButton(item, index, true)}</td>
+                        <td className="px-2 py-1.5">
+                          <DecisionButtons
                             index={index}
                             decision={decision}
-                            value={reasonOf(item)}
+                            dense
                             disabled={disabled}
-                            onChange={(value) => state.setReason(item.id, decision, value)}
+                            onMark={(next) => state.mark("compact", index, next)}
                           />
                         </td>
                       </tr>
-                    )}
-                    {state.expanded === item.id ? (
-                      <tr>
-                        <td />
-                        <td colSpan={2} className="px-2 pb-2">
-                          <FieldList item={item} className={FIELD_LIST_CLASS} />
-                        </td>
-                      </tr>
-                    ) : null}
-                  </React.Fragment>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <ul className="grid max-h-[22rem] gap-1.5 overflow-y-auto pr-1">
-          {items.map((item, index) => {
-            const decision = decisionOf(item)
-            return (
-              <li
-                key={item.id}
-                data-row-index={index}
-                data-row-decision={decision}
-                onFocusCapture={() => state.setCursor(index)}
-                className={`grid min-w-0 gap-1.5 rounded-lg border px-2.5 py-2 ${
-                  index === state.cursor
-                    ? "border-ring/70 bg-background"
-                    : "border-border/60 bg-background/40"
-                }`}
-              >
-                <div className="flex min-w-0 items-start gap-2">
-                  <span className="mt-1 w-4 shrink-0 text-right font-mono text-[11px] text-muted-foreground">
-                    {index + 1}
-                  </span>
-                  {labelButton(item, index, false)}
-                  <Badge variant={DECISION_VARIANTS[decision]} className="shrink-0">
-                    {DECISION_LABELS[decision]}
-                  </Badge>
-                </div>
+                      {decision === "add" ? null : (
+                        <tr data-row-index={index}>
+                          <td />
+                          <td colSpan={2} className="px-2 pb-1.5">
+                            <ReasonInput
+                              inputRef={state.reasonRef("compact", item.id)}
+                              index={index}
+                              decision={decision}
+                              value={reasonOf(item)}
+                              disabled={disabled}
+                              onChange={(value) => state.setReason(item.id, decision, value)}
+                            />
+                          </td>
+                        </tr>
+                      )}
+                      {state.expanded === item.id ? (
+                        <tr>
+                          <td />
+                          <td colSpan={2} className="px-2 pb-2">
+                            <FieldList item={item} className={FIELD_LIST_CLASS} />
+                          </td>
+                        </tr>
+                      ) : null}
+                    </React.Fragment>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <ul className="grid max-h-[22rem] gap-1.5 overflow-y-auto pr-1">
+            {items.map((item, index) => {
+              const decision = decisionOf(item)
+              return (
+                <li
+                  key={item.id}
+                  data-row-index={index}
+                  data-row-decision={decision}
+                  onFocusCapture={() => state.setCursor(index)}
+                  className={`grid min-w-0 gap-1.5 rounded-lg border px-2.5 py-2 ${
+                    index === state.cursor
+                      ? "border-ring/70 bg-background"
+                      : "border-border/60 bg-background/40"
+                  }`}
+                >
+                  <div className="flex min-w-0 items-start gap-2">
+                    <span className="mt-1 w-4 shrink-0 text-right font-mono text-[11px] text-muted-foreground">
+                      {index + 1}
+                    </span>
+                    {labelButton(item, index, false)}
+                    <Badge variant={DECISION_VARIANTS[decision]} className="shrink-0">
+                      {DECISION_LABELS[decision]}
+                    </Badge>
+                  </div>
 
-                <div className="pl-6">
-                  <DecisionButtons
-                    index={index}
-                    decision={decision}
-                    dense={false}
-                    disabled={disabled}
-                    onMark={(next) => state.mark("compact", index, next)}
-                  />
-                </div>
-
-                {decision === "add" ? null : (
-                  <div className="pl-6" data-row-index={index}>
-                    <ReasonInput
-                      inputRef={state.reasonRef("compact", item.id)}
+                  <div className="pl-6">
+                    <DecisionButtons
                       index={index}
                       decision={decision}
-                      value={reasonOf(item)}
+                      dense={false}
                       disabled={disabled}
-                      onChange={(value) => state.setReason(item.id, decision, value)}
+                      onMark={(next) => state.mark("compact", index, next)}
                     />
                   </div>
-                )}
 
-                {state.expanded === item.id ? (
-                  <div className="pl-6">
-                    <FieldList item={item} className={FIELD_LIST_CLASS} />
-                  </div>
-                ) : null}
-              </li>
-            )
-          })}
-        </ul>
-      )}
+                  {decision === "add" ? null : (
+                    <div className="pl-6" data-row-index={index}>
+                      <ReasonInput
+                        inputRef={state.reasonRef("compact", item.id)}
+                        index={index}
+                        decision={decision}
+                        value={reasonOf(item)}
+                        disabled={disabled}
+                        onChange={(value) => state.setReason(item.id, decision, value)}
+                      />
+                    </div>
+                  )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" disabled={disabled} onClick={state.submit}>
-          <Check className="size-4" />
-          <span>{state.tally.add === 0 ? "提交（不写入）" : `确认导入 ${state.tally.add} 项`}</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={disabled}
-          onClick={state.resetAll}
-        >
-          <RotateCcw className="size-4" />
-          <span>全部添加</span>
-        </Button>
-        <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={onCancel}>
-          <X className="size-4" />
-          <span>取消</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          className="ml-auto h-7 px-2 text-xs text-primary hover:text-primary"
-          data-assistant-batch-open-full="true"
-          onClick={() => setFullOpen(true)}
-        >
-          <Maximize2 className="size-3.5" />
-          <span>完整视图</span>
-        </Button>
+                  {state.expanded === item.id ? (
+                    <div className="pl-6">
+                      <FieldList item={item} className={FIELD_LIST_CLASS} />
+                    </div>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" disabled={disabled} onClick={state.submit}>
+            <Check className="size-4" />
+            <span>
+              {state.tally.add === 0 ? "提交（不写入）" : `确认导入 ${state.tally.add} 项`}
+            </span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={disabled}
+            onClick={state.resetAll}
+          >
+            <RotateCcw className="size-4" />
+            <span>全部添加</span>
+          </Button>
+          <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={onCancel}>
+            <X className="size-4" />
+            <span>取消</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="ml-auto h-7 px-2 text-xs text-primary hover:text-primary"
+            data-assistant-batch-open-full="true"
+            onClick={() => setFullOpen(true)}
+          >
+            <Maximize2 className="size-3.5" />
+            <span>完整视图</span>
+          </Button>
+        </div>
+
+        <ShortcutHint />
       </div>
 
-      <ShortcutHint />
-
+      {/* A sibling in the React tree, not a child of the handler above: a portal
+        still bubbles React events to its ancestors, so nesting the dialog there
+        sent every dialog key to the compact surface and acted on rows behind
+        the modal. */}
       <Dialog open={fullOpen} onOpenChange={setFullOpen}>
         <DialogContent
           className="grid max-h-[min(88dvh,56rem)] w-[min(1120px,calc(100vw-2rem))] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0"
@@ -704,12 +729,7 @@ export function AssistantBatchApproval({
             role="toolbar"
             aria-orientation="vertical"
             aria-label="完整批量审批逐项确认"
-            onKeyDown={(event) => {
-              // The dialog is portaled under the card, so the same event would
-              // otherwise reach the compact handler and act twice.
-              event.stopPropagation()
-              state.handleKeyDown(event, "full")
-            }}
+            onKeyDown={(event) => state.handleKeyDown(event, "full")}
             className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-3 px-5 py-4"
             data-assistant-batch-surface="full"
           >
@@ -850,6 +870,6 @@ export function AssistantBatchApproval({
           </div>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   )
 }

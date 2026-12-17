@@ -23,6 +23,9 @@ test.describe("browser assistant BYOK and CORS", () => {
       await page.setViewportSize({ width: 1440, height: 1000 })
       await page.goto("/system")
       await saveProvider(page, provider.baseUrl, "e2e-secret")
+      // The key is stored, not echoed: React writes the field's value as a DOM
+      // property, so reading the page source would not prove this.
+      await expect(page.getByLabel("API Key")).toHaveValue("")
       await page.getByRole("button", { name: "刷新模型" }).click()
       await expect(page.getByText("已加载 2 个上游模型")).toBeVisible()
       await page.getByLabel("展开模型选项").click()
@@ -75,7 +78,9 @@ test.describe("browser assistant BYOK and CORS", () => {
       await saveProvider(page, provider.baseUrl, "e2e-cors-secret")
       await page.getByRole("button", { name: "测试连接" }).click()
       await expect(page.getByText("浏览器无法连接 provider。")).toBeVisible({ timeout: 10_000 })
-      await expect(page.getByText(/CORS/u).first()).toBeVisible()
+      // The card always renders its own "provider 必须允许浏览器 CORS" alert, so
+      // only the diagnosis hint proves the failure was classified as CORS.
+      await expect(page.getByText(/网络不可达/u).first()).toBeVisible()
     } finally {
       await provider.close()
     }
@@ -197,7 +202,9 @@ test.describe("browser assistant turn control", () => {
 })
 
 test.describe("browser assistant print approval", () => {
-  test("pauses print.execute until approval and reports the missing printer", async ({ page }) => {
+  test("pauses print.execute until approval and refuses an artifact it cannot resolve", async ({
+    page,
+  }) => {
     const provider = await startToolProvider("print_execute")
     try {
       await page.goto("/system")
@@ -205,6 +212,12 @@ test.describe("browser assistant print approval", () => {
       await sendToAssistant(page, "打印 E2E artifact")
       await page.getByRole("button", { name: "批准并保存" }).click()
       await expect(page.getByText("print_execute 失败")).toBeVisible({ timeout: 15_000 })
+      // The write gate ran the tool with valid arguments: the failure is the
+      // artifact lookup, not a rejected argument list.
+      await page.getByText("print_execute 失败").first().click()
+      // The tools own the wording: a miss is reported as a missing artifact,
+      // not as the store's raw `Unknown artifact` throw.
+      await expect(page.getByText(/找不到可打印的 artifact e2e-artifact/u).first()).toBeVisible()
     } finally {
       await provider.close()
     }
@@ -242,7 +255,18 @@ test.describe("browser assistant reload recovery", () => {
       await expect(page.getByText("生成中…")).toBeVisible({ timeout: 15_000 })
       await page.reload()
       await page.getByRole("button", { name: "打开助手" }).click()
-      await expect(page.getByText("失败").first()).toBeVisible({ timeout: 15_000 })
+      // Opening the assistant is what reports the dead turn, and the panel
+      // covers the card: close it before driving the task list.
+      await page.getByRole("button", { name: "关闭助手" }).last().click()
+      // Opening the assistant is what marks the dead turn; the task list was
+      // fetched before that, so it must be refreshed to show the new state.
+      const tasks = page.locator("[data-assistant-tasks]")
+      await tasks.getByRole("button", { name: "刷新", exact: true }).click()
+      // Scoped to the task list: the audit list and other badges also render
+      // "失败", so a page-wide match proved nothing about this turn.
+      await expect(tasks.getByText("失败").first()).toBeVisible({
+        timeout: 15_000,
+      })
     } finally {
       await provider.close()
     }
@@ -282,7 +306,9 @@ test.describe("browser assistant read tools", () => {
       await page.goto("/system")
       await saveProvider(page, provider.baseUrl, "e2e-read-secret")
       await sendToAssistant(page, "列出模板")
-      await expect(page.getByText("引用：/templates?template=shipping-compact")).toBeVisible({
+      await expect(
+        page.getByText("引用：/canvas?source=preset-template&templateId=shipping-compact")
+      ).toBeVisible({
         timeout: 15_000,
       })
       // The follow-up request must carry the tool result the model cited.

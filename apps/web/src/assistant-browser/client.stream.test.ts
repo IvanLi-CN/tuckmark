@@ -287,6 +287,47 @@ describe("browser assistant streaming", () => {
     expect(bodies[0]).toMatchObject({ stream_options: { include_usage: true } })
   })
 
+  it("never asks the provider for a zero output budget", async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    provider = await startFakeProvider("text", (body) => {
+      bodies.push(body as Record<string, unknown>)
+    })
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-budget-test-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    // A zero budget means "no limit" to the stop conditions, but a provider
+    // rejects `max_tokens: 0`, so it must not reach the request.
+    await client.saveConfig({
+      baseUrl: provider.baseUrl,
+      model: "demo",
+      apiKey: "test-key",
+      maxTurnTokens: 0,
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
+    await client.submitMessage(conversation.id, { requestId: "request-budget", content: "ping" })
+    const body = bodies[0] ?? {}
+    const maxTokens = body.max_tokens ?? body.max_completion_tokens
+    expect(typeof maxTokens).toBe("number")
+    expect(maxTokens as number).toBeGreaterThanOrEqual(1)
+  })
+
   it("projects a provider 400 into a failed turn with its message", async () => {
     provider = await startFailingProvider(
       400,

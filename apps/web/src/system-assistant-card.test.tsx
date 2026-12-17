@@ -205,6 +205,71 @@ describe("SystemAssistantCard", () => {
     expect(input.value).toBe("custom-model")
   })
 
+  it("hands the test button back when the provider is edited mid-test", async () => {
+    const client = new FixtureAssistantClient()
+    let release: (() => void) | undefined
+    client.testConfig = () =>
+      new Promise((resolve) => {
+        release = () => resolve({ ok: true, code: "ok", message: "连接成功。", hint: "" })
+      })
+    await renderNode(<SystemAssistantCard context={serverContext} client={client} />)
+
+    await waitFor(() => {
+      expect(findButton("测试连接").disabled).toBe(false)
+    })
+    await click(findButton("测试连接"))
+    await waitFor(() => {
+      expect(findButton("测试中…").disabled).toBe(true)
+    })
+    // Editing the provider mid-test is exactly what a stuck test invites; the
+    // pending flag must not survive the abandoned request.
+    await typeInto(
+      document.querySelector("#assistant-base-url") as HTMLInputElement,
+      "https://edited.example.test/v1"
+    )
+    await act(async () => {
+      release?.()
+      await flush()
+    })
+    await waitFor(() => {
+      expect(findButton("测试连接").disabled).toBe(false)
+    })
+    expect(document.body.textContent).not.toContain("连接成功。")
+  })
+
+  it("keeps a model list that lands after the model was retyped", async () => {
+    const client = new FixtureAssistantClient()
+    let release: ((models: string[]) => void) | undefined
+    client.listModels = () =>
+      new Promise((resolve) => {
+        release = resolve
+      })
+    await renderNode(<SystemAssistantCard context={serverContext} client={client} />)
+
+    await waitFor(() => {
+      expect(findButton("刷新模型").disabled).toBe(false)
+    })
+    await click(findButton("刷新模型"))
+    const modelInput = document.querySelector("#assistant-model") as HTMLInputElement
+    await typeInto(modelInput, "custom-model")
+    await act(async () => {
+      release?.(["upstream-a", "upstream-b"])
+      await flush()
+    })
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("已加载 2 个上游模型")
+    })
+    expect(modelInput.value).toBe("custom-model")
+
+    // The options describe the provider they were fetched from: a different
+    // baseUrl never served them.
+    await typeInto(
+      document.querySelector("#assistant-base-url") as HTMLInputElement,
+      "https://other.example.test/v1"
+    )
+    expect(document.body.textContent).not.toContain("已加载 2 个上游模型")
+  })
+
   it("saves an optional per-turn token cap", async () => {
     const client = new FixtureAssistantClient()
     await renderNode(<SystemAssistantCard context={serverContext} client={client} />)

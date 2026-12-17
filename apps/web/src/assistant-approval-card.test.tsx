@@ -32,6 +32,14 @@ async function render(node: React.ReactNode): Promise<void> {
   })
 }
 
+/** Re-render the same tree, so component state and refs survive the update. */
+async function rerender(node: React.ReactNode): Promise<void> {
+  await act(async () => {
+    mountedRoot?.render(node)
+    await flush()
+  })
+}
+
 async function press(element: Element, init: KeyboardEventInit): Promise<void> {
   await act(async () => {
     element.dispatchEvent(
@@ -238,6 +246,76 @@ describe("assistant approval card batch triage", () => {
     })
     expect(verdicts[1]).toEqual({ itemId: "item-1", decision: "skip", reason: null })
     expect(verdicts[5]).toEqual({ itemId: "item-5", decision: "add", reason: null })
+  })
+
+  it("leaves an IME composition key to the input", async () => {
+    await render(
+      <AssistantApprovalCard approval={batchApproval(6)} onConfirm={vi.fn()} onCancel={vi.fn()} />
+    )
+    await press(rowButton(0), { key: "3" })
+    // A Chinese IME commits a candidate with Enter while isComposing is set;
+    // treating that as navigation would swallow the commit and jump rows.
+    await press(reasonInput(0), { key: "Enter", isComposing: true })
+    expect(
+      document
+        .querySelector('[data-assistant-approval-batch="inventory-import"]')
+        ?.getAttribute("data-assistant-batch-cursor")
+    ).toBe("0")
+  })
+
+  it("closes the full view on Escape", async () => {
+    await render(
+      <AssistantApprovalCard approval={batchApproval(6)} onConfirm={vi.fn()} onCancel={vi.fn()} />
+    )
+    const entry = document.querySelector("[data-assistant-batch-open-full]")
+    if (!(entry instanceof HTMLElement)) {
+      throw new Error("Missing full view entry")
+    }
+    await click(entry)
+    const full = document.querySelector('[data-assistant-batch-surface="full"]')
+    if (!(full instanceof HTMLElement)) {
+      throw new Error("Missing full surface")
+    }
+    await press(full, { key: "Escape" })
+    expect(document.querySelector('[data-assistant-batch-surface="full"]')).toBeNull()
+  })
+
+  it("triages rows from the full view", async () => {
+    await render(
+      <AssistantApprovalCard approval={batchApproval(6)} onConfirm={vi.fn()} onCancel={vi.fn()} />
+    )
+    const entry = document.querySelector("[data-assistant-batch-open-full]")
+    if (!(entry instanceof HTMLElement)) {
+      throw new Error("Missing full view entry")
+    }
+    await click(entry)
+    const full = document.querySelector('[data-assistant-batch-surface="full"]')
+    if (!(full instanceof HTMLElement)) {
+      throw new Error("Missing full surface")
+    }
+    // The full view is the same draft, so its own shortcuts must still triage.
+    await press(full, { key: "3" })
+    expect(tallyText()).toBe("添加 5 · 跳过 0 · 有问题 1")
+  })
+
+  it("accepts another confirm after a failed attempt hands the card back", async () => {
+    const onConfirm = vi.fn()
+    const card = (busy: boolean) => (
+      <AssistantApprovalCard
+        approval={batchApproval(6)}
+        busy={busy}
+        onConfirm={onConfirm}
+        onCancel={vi.fn()}
+      />
+    )
+    await render(card(false))
+    await press(rowButton(1), { key: "Enter", metaKey: true })
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    // The parent starts the write, it fails, and the approval stays pending.
+    await rerender(card(true))
+    await rerender(card(false))
+    await press(rowButton(1), { key: "Enter", metaKey: true })
+    expect(onConfirm).toHaveBeenCalledTimes(2)
   })
 
   it("expands a table row to every field that will be written", async () => {

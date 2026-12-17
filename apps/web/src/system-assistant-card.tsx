@@ -258,6 +258,12 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
    * instead of showing a verdict for a provider the user already left.
    */
   const configEpochRef = React.useRef(0)
+  /**
+   * Bumped only by the provider fields. A model list and a connection verdict
+   * describe the provider they were requested for, while the model name is a
+   * value the user edits *while* reading those answers.
+   */
+  const providerEpochRef = React.useRef(0)
 
   /**
    * Edit one provider field and invalidate every answer requested for the
@@ -266,6 +272,15 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
    */
   const editForm = React.useCallback((patch: Partial<typeof form>) => {
     configEpochRef.current += 1
+    if (patch.baseUrl !== undefined || patch.apiKey !== undefined) {
+      providerEpochRef.current += 1
+      // Answers already on screen describe the provider the user just left:
+      // the option list would offer models this baseUrl never served, and a
+      // settled verdict would vouch for a configuration never tested.
+      setModelOptions([])
+      setModelsError(null)
+      setTestResult(null)
+    }
     setForm((current) => ({ ...current, ...patch }))
   }, [])
 
@@ -458,6 +473,8 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
       })
       if (epoch === configEpochRef.current) setTestResult(result)
     } catch (error) {
+      // The verdict belongs to baseUrl, model and key, so any edit to them
+      // invalidates it.
       if (epoch === configEpochRef.current) {
         setTestResult({
           ok: false,
@@ -471,7 +488,10 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
         })
       }
     } finally {
-      if (epoch === configEpochRef.current) setTesting(false)
+      // The pending flag belongs to this panel's request, not to the
+      // configuration the answer describes: editing a field mid-test drops the
+      // verdict but must still hand the button back.
+      setTesting(false)
     }
   }, [assistantClient, form])
 
@@ -479,6 +499,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
     if (!assistantClient?.clearConfig) return
     // Clearing invalidates every answer requested for the old configuration.
     configEpochRef.current += 1
+    providerEpochRef.current += 1
     setClearing(true)
     setFormError(null)
     setSaveNotice(null)
@@ -516,7 +537,9 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
     }
     setModelsLoading(true)
     setModelsError(null)
-    const epoch = configEpochRef.current
+    // Only the provider fields can invalidate this answer; a model typed while
+    // the list loads is the case the branch below deliberately keeps.
+    const epoch = providerEpochRef.current
     try {
       const requestedBaseUrl = form.baseUrl.trim()
       const models = await assistantClient.listModels({
@@ -524,7 +547,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
         model: form.model.trim(),
         ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
       })
-      if (epoch !== configEpochRef.current) {
+      if (epoch !== providerEpochRef.current) {
         return
       }
       setModelOptions(models)
@@ -540,7 +563,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
       )
     } catch (error) {
       // An error from a configuration the user already left must not reappear.
-      if (epoch === configEpochRef.current) {
+      if (epoch === providerEpochRef.current) {
         setModelsError(errorMessage(error, "无法读取上游模型列表。"))
       }
     } finally {
@@ -831,7 +854,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
 
         {assistantClient ? (
           <>
-            <div className="grid gap-2 border-t border-border/70 pt-4">
+            <div className="grid gap-2 border-t border-border/70 pt-4" data-assistant-tasks="true">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-2 text-sm font-medium">
                   <ListChecks className="size-4 text-primary" />

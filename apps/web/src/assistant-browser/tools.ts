@@ -36,6 +36,17 @@ export const WRITE_TOOL_NAMES = [
   "inventory_apply_adjustment",
   "print_execute",
 ] as const
+
+/** One printer as the assistant reports it, whichever surface supplied it. */
+export type AssistantPrinterSummary = {
+  id: string
+  name: string
+  model: string | null
+  dpi: number | null
+  printWidthDots: number | null
+  supportedPaperTypes: string[]
+}
+
 export type AssistantToolRuntime = {
   surface: "browser-static" | "server-http"
   apiClient: ApiClient
@@ -46,6 +57,14 @@ export type AssistantToolRuntime = {
     printerName?: string
   }): Promise<unknown>
   getRuntimeStatus(): Promise<Record<string, unknown>>
+  /**
+   * Printers the surface can print to when `apiClient` cannot enumerate them.
+   *
+   * `browser-static` prints over Bluetooth and its API client reports no
+   * service-api printers at all, so the connected device would otherwise be
+   * invisible to a tool that the same runtime reports through `runtime_status`.
+   */
+  listPrinters?: () => Promise<AssistantPrinterSummary[]>
   /**
    * Resolve an artifact from the local store of a surface that keeps one.
    *
@@ -58,6 +77,17 @@ export type AssistantToolRuntime = {
 
 function json(value: unknown): Record<string, unknown> {
   return JSON.parse(JSON.stringify(value)) as Record<string, unknown>
+}
+
+/**
+ * Site link that opens one template.
+ *
+ * The templates route does not read a `template` query, so a link to it would
+ * only ever show the first entry; the canvas route resolves both kinds by id.
+ */
+function templateLink(id: string, source: "user-template" | "system-template"): string {
+  const kind = source === "user-template" ? "user-template" : "preset-template"
+  return `/canvas?source=${kind}&templateId=${encodeURIComponent(id)}`
 }
 
 function errorMessage(error: unknown): string {
@@ -186,7 +216,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
               width: template.width,
               height: template.height,
               fields: template.fieldOrder,
-              link: `/templates?template=${encodeURIComponent(template.id)}`,
+              link: templateLink(template.id, "user-template"),
             })),
             ...system.map((template) => ({
               id: template.id,
@@ -195,7 +225,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
               width: template.width,
               height: template.height,
               fields: template.fields.map((field) => field.key),
-              link: `/templates?template=${encodeURIComponent(template.id)}`,
+              link: templateLink(template.id, "system-template"),
             })),
           ],
         })
@@ -223,7 +253,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
               width: user.width,
               height: user.height,
               fields: user.fieldOrder,
-              link: `/templates?template=${encodeURIComponent(user.id)}`,
+              link: templateLink(user.id, "user-template"),
             },
           })
         }
@@ -241,7 +271,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
             width: system.width,
             height: system.height,
             fields: system.fields.map((field) => field.key),
-            link: `/templates?template=${encodeURIComponent(system.id)}`,
+            link: templateLink(system.id, "system-template"),
           },
         })
       },
@@ -287,6 +317,18 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       execute: async (input) => {
         const candidate = parseUserTemplatePackage(asRecord(input)?.package)
         const templateId = optionalText(input, "templateId")?.trim() || undefined
+        if (templateId !== undefined) {
+          const existing = await readUserTemplate(templateId)
+          // Without this the store treats a miss as a create, so an echoed
+          // system id or a stale id would mint a user template under it and
+          // then shadow the system template the model named.
+          if (!existing) {
+            throw new Error(`用户模板 ${templateId} 不存在；新建模板时请省略 templateId。`)
+          }
+          if (existing.archivedAt) {
+            throw new Error(`用户模板 ${templateId} 已归档；请先恢复它，或省略 templateId 新建。`)
+          }
+        }
         const document = createDraftFromUserTemplatePackage(
           candidate
         ) as unknown as CanvasDraftDocument
@@ -299,7 +341,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         return json({
           template: result.template,
           versionId: result.version.id,
-          link: `/templates?template=${encodeURIComponent(result.template.id)}`,
+          link: templateLink(result.template.id, "user-template"),
           surface: runtime.surface,
         })
       },
@@ -507,6 +549,12 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       inputSchema: jsonSchema({ type: "object", properties: {}, additionalProperties: false }),
       execute: async () => {
         try {
+          // The surface's own printers come first: on browser-static the API
+          // client enumerates none, and an empty list next to a connected
+          // device would contradict what runtime_status reports.
+          if (runtime.listPrinters) {
+            return json({ printers: await runtime.listPrinters() })
+          }
           const printers = await runtime.apiClient.listPrinters()
           return json({
             printers: printers.map((printer) => ({

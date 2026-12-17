@@ -388,10 +388,17 @@ export function DemoInspector({
               }}
               onReset={handleReset}
               activePresetId={activePresetId}
-              onNavigatePreset={(presetId) => {
-                setCompactOpen(false)
-                onNavigatePreset?.(presetId)
-              }}
+              // Omitting the prop is documented as read-only, so the section
+              // must stay hidden rather than render buttons that only close
+              // the drawer.
+              onNavigatePreset={
+                onNavigatePreset
+                  ? (presetId) => {
+                      setCompactOpen(false)
+                      onNavigatePreset(presetId)
+                    }
+                  : undefined
+              }
             />
           </div>
         </SheetContent>

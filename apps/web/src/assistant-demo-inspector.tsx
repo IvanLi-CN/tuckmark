@@ -170,6 +170,10 @@ export function AssistantDemoInspector({
       <aside className="border-t border-border/70 lg:border-l lg:border-t-0">
         <div className="sticky top-0 h-screen">
           <AssistantPanel
+            // The panel body keeps its own mode, draft and attachments, so a
+            // new preset needs a new instance or it renders on the tab the
+            // previous scenario left behind.
+            key={`${preset.id}:${nonce}`}
             open
             onOpenChange={() => undefined}
             context={DEMO_CONTEXT}

@@ -170,7 +170,14 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
       if (this.databasePromise === promise) this.databasePromise = null
       reject(error instanceof Error ? error : new Error("IndexedDB open failed."))
     }
-    open.onsuccess = () => resolve(open.result)
+    open.onsuccess = () => {
+      const database = open.result
+      // A bump of DATABASE_VERSION can only upgrade once every open connection
+      // lets go; without this a background tab pins the old version and the
+      // retried open below stays blocked forever.
+      database.onversionchange = () => database.close()
+      resolve(database)
+    }
     open.onerror = () => fail(open.error)
     open.onblocked = () => fail(new Error("IndexedDB upgrade is blocked by another tab."))
     this.databasePromise = promise

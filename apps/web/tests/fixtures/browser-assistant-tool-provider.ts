@@ -77,7 +77,11 @@ export async function startToolProvider(mode: ToolMode): Promise<ToolProvider> {
         const args =
           mode === "templates_save"
             ? { package: TEMPLATE_PACKAGE }
-            : { fullName: "E2E Material", baseName: "E2E" }
+            : mode === "print_execute"
+              ? // `print_execute` takes an artifact and a printer; the inventory
+                // arguments below would fail schema use before the print path.
+                { artifactId: "e2e-artifact", printerId: "e2e-printer" }
+              : { fullName: "E2E Material", baseName: "E2E" }
         const chunk = {
           id: "chatcmpl-tool-e2e",
           object: "chat.completion.chunk",
@@ -117,7 +121,7 @@ export async function startToolProvider(mode: ToolMode): Promise<ToolProvider> {
                 role: "assistant",
                 content:
                   mode === "templates_list"
-                    ? "引用：/templates?template=shipping-compact"
+                    ? "引用：/canvas?source=preset-template&templateId=shipping-compact"
                     : "saved",
               },
               finish_reason: null,

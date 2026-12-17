@@ -144,4 +144,28 @@ describe("AssistantDemoInspector", () => {
       expect(document.body.textContent).toContain("尚未配置 AI 服务")
     })
   })
+
+  it("starts a switched-to preset on its own tab", async () => {
+    // The batch preset is the only one that opens the 批量 tab, and the panel
+    // body keeps that mode locally: without a fresh instance the next preset
+    // would render on the tab the previous scenario left behind.
+    await renderInspector("batch")
+    await waitFor(() => {
+      expect(activePresetId()).toBe("batch")
+    })
+    expect(document.querySelector('[role="log"]')).toBeNull()
+    const readyCard = document.querySelector('[data-demo-preset="ready"]')
+    const button = Array.from(readyCard?.querySelectorAll("button") ?? []).find((entry) =>
+      entry.textContent?.includes("切换到该场景")
+    )
+    expect(button).toBeDefined()
+    await act(async () => {
+      ;(button as HTMLButtonElement).click()
+      await flush()
+    })
+    await waitFor(() => {
+      expect(activePresetId()).toBe("ready")
+      expect(document.querySelector('[role="log"]')).not.toBeNull()
+    })
+  })
 })

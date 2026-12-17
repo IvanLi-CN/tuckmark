@@ -123,7 +123,9 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
       const startedAt = Date.now()
       const turnTokens = config.maxTurnTokens
       const stepOutputCap =
-        turnTokens === null
+        // A non-positive budget means "no limit" everywhere else in this file;
+        // sending it as `maxOutputTokens` would ask providers for 0 tokens.
+        turnTokens === null || turnTokens <= 0
           ? MAX_OUTPUT_TOKENS_PER_STEP
           : Math.min(turnTokens, MAX_OUTPUT_TOKENS_PER_STEP)
       // The stop conditions only run between steps: a provider that accepts
@@ -136,10 +138,14 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
       const onCallerAbort = () => abortTurn(abortSignal?.reason)
       if (abortSignal?.aborted) onCallerAbort()
       else abortSignal?.addEventListener("abort", onCallerAbort, { once: true })
-      const wallClock = setTimeout(
-        () => abortTurn(new Error("助手本轮超过了 5 分钟上限。")),
-        MAX_WALL_CLOCK_MS
-      )
+      const wallClock = setTimeout(() => {
+        const timeout = new Error("助手本轮超过了 5 分钟上限。")
+        // `streamText` reports an abort through `onAbort`, not `onError`, and
+        // the aborted step never reaches `onStepEnd`: without this the stalled
+        // turn would end exactly like a completed one.
+        options.onProviderError?.(timeout, chatId)
+        abortTurn(timeout)
+      }, MAX_WALL_CLOCK_MS)
       const releaseTurn = () => {
         clearTimeout(wallClock)
         abortSignal?.removeEventListener("abort", onCallerAbort)

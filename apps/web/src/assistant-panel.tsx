@@ -684,6 +684,11 @@ function AssistantPanelBody({
       // switch still belongs to the conversation the files were dropped into.
       const epoch = intakeEpoch.current
       const task = intakeQueue.current.then(async () => {
+        // A switch may have happened while this task waited in the queue; its
+        // busy flag and error belong to the conversation the files came from.
+        if (epoch !== intakeEpoch.current) {
+          return
+        }
         setAttachmentBusy(true)
         setAttachmentError(null)
         const accepted: AssistantAttachment[] = []
@@ -718,10 +723,12 @@ function AssistantPanelBody({
             replaceAttachments([...attachmentsRef.current, ...accepted])
           }
         }
-        if (failures.length > 0) {
+        if (failures.length > 0 && epoch === intakeEpoch.current) {
           setAttachmentError(failures.join("；"))
         }
-        setAttachmentBusy(false)
+        if (epoch === intakeEpoch.current) {
+          setAttachmentBusy(false)
+        }
       })
       intakeQueue.current = task.catch(() => {})
       return task
@@ -926,6 +933,7 @@ function AssistantPanelBody({
       setComposer("")
       replaceAttachments([])
       setAttachmentError(null)
+      setAttachmentBusy(false)
     } catch (error) {
       setActionError(noticeFromError(error))
     } finally {
@@ -946,6 +954,7 @@ function AssistantPanelBody({
       setComposer("")
       replaceAttachments([])
       setAttachmentError(null)
+      setAttachmentBusy(false)
     },
     [replaceAttachments]
   )
@@ -973,6 +982,7 @@ function AssistantPanelBody({
         setComposer("")
         replaceAttachments([])
         setAttachmentError(null)
+        setAttachmentBusy(false)
       }
     } catch (error) {
       setActionError(noticeFromError(error))
@@ -1250,7 +1260,7 @@ function AssistantPanelBody({
                       : undefined
                   }
                   onFillComposer={
-                    failedTurnText && lastSubmissionText !== failedTurnText
+                    failedTurnProse && lastSubmissionText !== failedTurnText
                       ? fillFailedTurn
                       : undefined
                   }
@@ -1763,7 +1773,12 @@ export function AssistantPanel({
             const startLeft = drag.startLeft
             if (startLeft !== null) {
               setPosition((current) =>
-                current ? { ...current, left: startLeft - (nextWidth - drag.startWidth) } : current
+                current
+                  ? clampAssistantPanelPosition(
+                      { ...current, left: startLeft - (nextWidth - drag.startWidth) },
+                      nextWidth
+                    )
+                  : current
               )
             }
           }}

@@ -378,12 +378,15 @@ function mapPart(part: AnyUIMessagePart): AssistantMessagePart | null {
   return null
 }
 
-/** Last assistant message of a turn: the one an abort interrupted. */
-function lastAssistantMessageId(messages: readonly UIMessage[]): string | null {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index].role === "assistant") return messages[index].id
-  }
-  return null
+/**
+ * The assistant message an abort interrupted, or null.
+ *
+ * Only the tail counts: an abort that lands before this turn appended an
+ * assistant message would otherwise mark the previous turn's answer aborted.
+ */
+function interruptedMessageId(messages: readonly UIMessage[]): string | null {
+  const last = messages[messages.length - 1]
+  return last?.role === "assistant" ? last.id : null
 }
 
 function mapMessage(
@@ -408,14 +411,13 @@ function mapMessage(
     // model may recover in the next step, so it must not settle the message.
     // An aborted turn keeps its partial text, so the abort flag outranks the
     // parts: without it a stopped answer would be projected as complete.
-    status:
-      abortedMessageIds.has(message.id) && !running
-        ? "aborted"
-        : hasToolError && !running
-          ? "failed"
-          : hasTextStreaming && running
-            ? "streaming"
-            : "complete",
+    status: abortedMessageIds.has(message.id)
+      ? "aborted"
+      : hasToolError && !running
+        ? "failed"
+        : hasTextStreaming && running
+          ? "streaming"
+          : "complete",
     parts: parts.length > 0 ? parts : [{ type: "text", text: "" }],
     createdAt: Date.now() - (index + 1),
   }
@@ -735,7 +737,7 @@ export class BrowserAssistantClient implements AssistantClient {
     // finishing does not make an earlier stopped answer complete.
     const present = new Set(messages.map((message) => message.id))
     const carried = (runtime?.abortedMessageIds ?? []).filter((id) => present.has(id))
-    const abortedId = isAbort ? lastAssistantMessageId(messages) : null
+    const abortedId = isAbort ? interruptedMessageId(messages) : null
     const abortedMessageIds =
       abortedId === null || carried.includes(abortedId) ? carried : [...carried, abortedId]
     try {

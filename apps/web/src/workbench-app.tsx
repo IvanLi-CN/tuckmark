@@ -85,7 +85,7 @@ import {
 import { formatPrintPathStateLabel, getPrintPathStateTone } from "./browser-direct-path.js"
 import type { BrowserPrintSource } from "./browser-print-payload.js"
 import { printPreviewArtifact } from "./browser-printer.js"
-import { readBrowserArtifact } from "./browser-runtime.js"
+import { isArtifactNotFoundError, readBrowserArtifact } from "./browser-runtime.js"
 import {
   buildTemplateFieldsFromDraft,
   type CanvasStoryScenario,
@@ -1955,6 +1955,17 @@ function WorkbenchLayout({
       inventoryScope: inventoryScope && inventoryScope.length > 0 ? inventoryScope : null,
     }
   }, [controller.templates, controller.userTemplates, normalizedPathname, pathname, searchParams])
+  // `/assistant` is not a workbench page: it has no inventory segment, so the
+  // scope a conversation was started in would read as null there. Remember the
+  // last real page context and keep serving it while the page route is open.
+  const assistantPageOriginRouteRef = React.useRef<AssistantRouteContext | null>(null)
+  if (normalizedPathname !== "/assistant") {
+    assistantPageOriginRouteRef.current = assistantRouteContext
+  }
+  const assistantRuntimeRouteContext =
+    normalizedPathname === "/assistant" && assistantPageOriginRouteRef.current
+      ? assistantPageOriginRouteRef.current
+      : assistantRouteContext
   const assistantBatchTemplates = React.useMemo<AssistantBatchTemplate[]>(
     () => [
       ...controller.templates.map((template) => ({
@@ -2063,8 +2074,41 @@ function WorkbenchLayout({
           // reports "missing".
           ...(surface === "browser-static"
             ? {
-                getArtifact: async (artifactId: string) =>
-                  (await readBrowserArtifact(artifactId)).artifact,
+                // A miss is a plain "not found" for the tools; the store throws
+                // instead, so the failure would surface as a crash rather than
+                // the not-found error the tools spell out.
+                getArtifact: async (artifactId: string) => {
+                  try {
+                    return (await readBrowserArtifact(artifactId)).artifact
+                  } catch (error) {
+                    // Only a missing record answers "not found". A broken
+                    // IndexedDB or a corrupt entry is a real failure and must
+                    // not read as an absent artifact.
+                    if (isArtifactNotFoundError(error)) {
+                      return null
+                    }
+                    throw error
+                  }
+                },
+                // The API client on this surface enumerates no printers, so
+                // the connected device is the whole list. Capabilities are
+                // unknown here: the browser writes a prebuilt packet stream
+                // and never negotiates a DPI or a paper type.
+                listPrinters: async () => {
+                  const printer = assistantControllerRef.current.browserPrinter
+                  return printer
+                    ? [
+                        {
+                          id: printer.deviceId,
+                          name: printer.name,
+                          model: null,
+                          dpi: null,
+                          printWidthDots: null,
+                          supportedPaperTypes: [],
+                        },
+                      ]
+                    : []
+                },
               }
             : {}),
         }),
@@ -2095,7 +2139,7 @@ function WorkbenchLayout({
     () => ({
       client: assistantBrowserClient ?? assistantDemoClient ?? null,
       apiBasePath: controller.context.apiBasePath,
-      routeContext: assistantRouteContext,
+      routeContext: assistantRuntimeRouteContext,
       batchTemplates: assistantBatchTemplates,
       onApplyBatchRows: applyAssistantBatchRows,
       onOpenSystem: () => {
@@ -2112,7 +2156,14 @@ function WorkbenchLayout({
       onOpenPanel: () => {
         requestAssistantPanelOpen()
         const origin = assistantPanelOriginRef.current
-        void navigate(normalizeWorkbenchRoutePath(origin) === "/assistant" ? "/" : origin)
+        // The page and the panel are one conversation: collapsing back to the
+        // panel has to keep the page's query, or a reload on
+        // `/assistant?preset=…` would re-run the demo client on the default
+        // scene and lose the template the conversation started from.
+        const originSearch = new URL(origin, "https://tuckmark.local").search
+        void navigate(
+          normalizeWorkbenchRoutePath(origin) === "/assistant" ? `/${originSearch}` : origin
+        )
       },
     }),
     [
@@ -2120,7 +2171,7 @@ function WorkbenchLayout({
       assistantBatchTemplates,
       assistantBrowserClient,
       assistantDemoClient,
-      assistantRouteContext,
+      assistantRuntimeRouteContext,
       assistantHref,
       controller.context.apiBasePath,
       navigate,
