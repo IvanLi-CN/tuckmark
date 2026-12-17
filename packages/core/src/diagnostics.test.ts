@@ -85,6 +85,25 @@ describe("diagnostic sanitization", () => {
     expect(sanitized.message).not.toContain("sk-test-abcdefg")
     expect(sanitized.data).toEqual({ path: "/api/templates" })
   })
+
+  it("redacts credential and path shapes in id, code and traceId", () => {
+    const sanitized = sanitizeDiagnosticEvent({
+      id: "sk-live-SENTINEL-ID-TOKEN",
+      timestamp: "2026-12-17T00:00:00.000Z",
+      level: "warn",
+      scope: "api",
+      code: "Bearer SENTINEL-CODE-TOKEN",
+      message: "API 请求失败。",
+      traceId: "/Users/owner/secret/SENTINEL-TRACE?token=SENTINEL-QUERY",
+      data: {},
+    })
+    expect(sanitized.id).toBe("sk-[redacted]")
+    expect(sanitized.code).toBe("credential [redacted]")
+    expect(sanitized.traceId).toBe("[path]")
+    const serialized = JSON.stringify(sanitized)
+    expect(serialized).not.toContain("SENTINEL")
+    expect(serialized).not.toContain("/Users/owner")
+  })
 })
 
 describe("diagnostic request id and log file helpers", () => {

@@ -293,7 +293,7 @@ export function SystemDiagnosticsCard() {
             {dataDirectory.enabled && dataDirectory.target
               ? ` 当前目标：${dataDirectory.target}（每日一个文件，5 MB 分段，保留 7 天）。`
               : ""}
-            {" logs/ 不进入备份、导出包或 archive restore。"}
+            {" logs/ 不进入业务数据备份、归档导出或恢复。"}
           </p>
 
           {status.lastError?.message ? (

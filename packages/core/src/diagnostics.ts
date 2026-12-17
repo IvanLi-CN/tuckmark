@@ -333,13 +333,16 @@ export function describeDiagnosticError(error: unknown): DiagnosticErrorDescript
 /** Re-apply the privacy filters to an event that was persisted earlier. */
 export function sanitizeDiagnosticEvent(event: DiagnosticEvent): DiagnosticEvent {
   return {
-    id: truncateDiagnosticText(event.id, 80),
+    id: truncateDiagnosticText(sanitizeDiagnosticText(event.id), 80),
     timestamp: truncateDiagnosticText(event.timestamp, 40),
     level: event.level,
     scope: event.scope,
-    code: truncateDiagnosticText(event.code, 60),
+    code: truncateDiagnosticText(sanitizeDiagnosticText(event.code), 60),
     message: sanitizeDiagnosticMessage(event.message),
-    traceId: event.traceId === null ? null : truncateDiagnosticText(event.traceId, 80),
+    traceId:
+      event.traceId === null
+        ? null
+        : truncateDiagnosticText(sanitizeDiagnosticText(event.traceId), 80),
     data: sanitizeDiagnosticData(event.data),
   }
 }

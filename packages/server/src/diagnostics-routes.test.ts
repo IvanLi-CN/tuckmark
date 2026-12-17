@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import type { AddressInfo } from "node:net"
 import os from "node:os"
 import path from "node:path"
@@ -299,6 +299,67 @@ describe("DEVD diagnostics HTTP contract", () => {
     })
     expect(await second.json()).toMatchObject({ accepted: 0, duplicates: 1 })
     await settle()
+  })
+
+  it("redacts secret-shaped id, code and traceId from batches, logs and reads", async () => {
+    const root = await createRoot()
+    const { baseUrl, settle } = await startDiagnosticsApp(root)
+    const rawEvent = webEvent({
+      id: "sk-live-SENTINEL-ID-TOKEN",
+      code: "Bearer SENTINEL-CODE-TOKEN",
+      traceId: "/Users/owner/secret/SENTINEL-TRACE?token=SENTINEL-QUERY",
+    })
+
+    const first = await fetch(`${baseUrl}/api/diagnostics/events`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ events: [rawEvent] }),
+    })
+    expect(first.status).toBe(200)
+    expect(await first.json()).toMatchObject({ accepted: 1, duplicates: 0 })
+    const duplicate = await fetch(`${baseUrl}/api/diagnostics/events`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ events: [rawEvent] }),
+    })
+    expect(await duplicate.json()).toMatchObject({ accepted: 0, duplicates: 1 })
+
+    const logFile = path.join(root, "logs", "web-20261217.jsonl")
+    await appendFile(
+      logFile,
+      `${JSON.stringify({
+        id: "corrupt-sk-SENTINEL-CORRUPT-ID",
+        timestamp: "2026-12-17T08:00:01.000Z",
+        level: "error",
+        scope: "api",
+        code: "Bearer SENTINEL-CORRUPT-CODE",
+        message: null,
+        traceId: "/Users/owner/SENTINEL-CORRUPT-TRACE",
+        data: {},
+      })}\n`,
+      "utf8"
+    )
+    await settle()
+
+    const logsText = await readFile(logFile, "utf8")
+    const listedText = await (await fetch(`${baseUrl}/api/diagnostics/events?limit=100`)).text()
+    for (const secret of ["SENTINEL-ID", "SENTINEL-CODE", "SENTINEL-TRACE", "SENTINEL-QUERY"]) {
+      expect(logsText).not.toContain(secret)
+      expect(listedText).not.toContain(secret)
+    }
+    expect(listedText).not.toContain("SENTINEL-CORRUPT")
+    const listed = JSON.parse(listedText) as {
+      events: Array<{ id: string; code: string; traceId: string | null }>
+    }
+    expect(
+      listed.events.some(
+        (event) =>
+          event.id === "sk-[redacted]" &&
+          event.code === "credential [redacted]" &&
+          event.traceId === "[path]"
+      )
+    ).toBe(true)
+    expect(listed.events.some((event) => event.id === "corrupt-sk-[redacted]")).toBe(true)
   })
 
   it("rejects invalid events query parameters", async () => {
