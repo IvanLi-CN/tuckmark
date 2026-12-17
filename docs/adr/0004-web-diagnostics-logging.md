@@ -22,6 +22,7 @@ Adopt a three-phase browser-first diagnostics design. Phase 1 ships now; phases 
 
 ### Phase 1 — browser logging and export (implemented)
 
+- **Debug gating**: `info` is the default minimum level. `debug` events are recorded only when explicitly enabled with `?diagnostics=verbose` or `localStorage["tuckmark.diagnostics.level"] = "debug"`, so successful request noise cannot fill retention and evict errors.
 - **Contract**: levels `debug | info | warn | error`; scopes `app | route | api | store | print | assistant | data-dir | pwa`; one stable `code` per event class (`app.boot`, `route.changed`, `api.request`, `store.resolved`, `print.stage`, `assistant.turn-settled`, `data-dir.stage`, `pwa.update`, …).
 - **Metadata only**: data is an explicitly allowlisted primitive bag at the call site. URL query, fragment and userinfo are stripped; strings are truncated; credential-shaped values and absolute filesystem paths are redacted; content/credential keys are dropped by the logger even if a caller passes them.
 - **Storage**: a 500-event memory ring plus IndexedDB persistence (database `tuckmark-diagnostics`, version 1, store `events`). Writes are batched (50 events or 500 ms, flushed in idle time). Retention is 5000 events / 7 days / approximately 2 MB, newest wins. On quota or IndexedDB failure the sink degrades to memory-only exactly once, emits one warn, and `/system` shows the degraded mode. Logging never throws and never blocks rendering or assistant streaming.

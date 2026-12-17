@@ -15,6 +15,7 @@ import {
 } from "./sanitize.js"
 import {
   DIAGNOSTIC_CODES,
+  DIAGNOSTIC_LEVEL_RANK,
   DIAGNOSTIC_MEMORY_CAPACITY,
   DIAGNOSTIC_RETENTION,
   type DiagnosticCode,
@@ -50,6 +51,8 @@ export type DiagnosticLoggerOptions = {
   memoryCapacity?: number
   retention?: DiagnosticRetentionPolicy
   databaseName?: string
+  /** Minimum level that is recorded; defaults to `info`. */
+  minimumLevel?: DiagnosticLevel
   /** IndexedDB implementation override; `null` disables persistence. */
   factory?: IDBFactory | null
   /** Injected persistence; `null` makes the logger memory-only. */
@@ -58,6 +61,40 @@ export type DiagnosticLoggerOptions = {
   persistence?: boolean
   now?: () => number
   createId?: () => string
+}
+
+export const DIAGNOSTIC_LEVEL_STORAGE_KEY = "tuckmark.diagnostics.level"
+
+/**
+ * Debug events are off by default. They are only recorded when the owner opts
+ * in with `?diagnostics=verbose` or the local storage override, so a long
+ * session cannot fill the retention window with successful request noise.
+ */
+export function resolveDiagnosticMinimumLevel(input?: {
+  search?: string | null
+  storageValue?: string | null
+}): DiagnosticLevel {
+  let search = input?.search ?? ""
+  let storageValue = input?.storageValue ?? null
+  if (input === undefined) {
+    try {
+      search = typeof window === "undefined" ? "" : window.location.search
+    } catch {
+      search = ""
+    }
+    try {
+      storageValue =
+        typeof localStorage === "undefined"
+          ? null
+          : localStorage.getItem(DIAGNOSTIC_LEVEL_STORAGE_KEY)
+    } catch {
+      storageValue = null
+    }
+  }
+  if (new URLSearchParams(search).get("diagnostics") === "verbose") {
+    return "debug"
+  }
+  return storageValue === "debug" ? "debug" : "info"
 }
 
 const DEFAULT_DESCRIPTOR: DiagnosticRuntimeDescriptor = {
@@ -85,6 +122,7 @@ function defaultCreateId(): string {
 export class DiagnosticLogger {
   private readonly ring: DiagnosticRingBuffer
   private readonly retention: DiagnosticRetentionPolicy
+  private readonly minimumLevel: DiagnosticLevel
   private readonly now: () => number
   private readonly createId: () => string
   private readonly sink: DiagnosticsIdbSink | null
@@ -101,6 +139,7 @@ export class DiagnosticLogger {
   constructor(options: DiagnosticLoggerOptions = {}) {
     this.ring = new DiagnosticRingBuffer(options.memoryCapacity ?? DIAGNOSTIC_MEMORY_CAPACITY)
     this.retention = options.retention ?? DIAGNOSTIC_RETENTION
+    this.minimumLevel = options.minimumLevel ?? resolveDiagnosticMinimumLevel()
     this.now = options.now ?? (() => Date.now())
     this.createId = options.createId ?? defaultCreateId
     this.sessionId = this.createId()
@@ -175,6 +214,9 @@ export class DiagnosticLogger {
     code: DiagnosticCode,
     detail: DiagnosticLogDetail = {}
   ): DiagnosticEvent | null {
+    if (DIAGNOSTIC_LEVEL_RANK[level] < DIAGNOSTIC_LEVEL_RANK[this.minimumLevel]) {
+      return null
+    }
     try {
       const event: DiagnosticEvent = {
         id: this.createId(),

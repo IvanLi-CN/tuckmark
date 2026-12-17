@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
-import { DiagnosticLogger } from "./logger.js"
+import { logApiRequest } from "./helpers.js"
+import { DiagnosticLogger, resolveDiagnosticMinimumLevel } from "./logger.js"
 import { DIAGNOSTIC_CODES } from "./types.js"
 
 describe("diagnostic logger", () => {
@@ -74,5 +75,79 @@ describe("diagnostic logger", () => {
     expect(degradedWarns[0]?.level).toBe("warn")
     expect(degradedWarns[0]?.data).toMatchObject({ reason: "quota", mode: "memory-only" })
     await logger.shutdown()
+  })
+})
+
+describe("diagnostic debug gating", () => {
+  it("suppresses debug events by default while keeping info and above", () => {
+    const logger = new DiagnosticLogger({ persistence: false })
+    expect(logger.debug("api", DIAGNOSTIC_CODES.apiRequest, { message: "debug" })).toBeNull()
+    logger.info("app", DIAGNOSTIC_CODES.appBoot, { message: "boot" })
+    logger.warn("app", DIAGNOSTIC_CODES.pwaOffline, { message: "warn" })
+    expect(logger.getStatus().memoryEventCount).toBe(2)
+    logger.debug("api", DIAGNOSTIC_CODES.apiRequest, { message: "dropped" })
+    expect(logger.getStatus().memoryEventCount).toBe(2)
+  })
+
+  it("drops successful api request events at the default minimum level", () => {
+    const defaultLogger = new DiagnosticLogger({ persistence: false })
+    logApiRequest(defaultLogger, {
+      client: "service-api",
+      method: "GET",
+      path: "/api/templates",
+      status: 200,
+      ok: true,
+      durationMs: 8,
+      traceId: "trace-ok",
+    })
+    expect(defaultLogger.getStatus().memoryEventCount).toBe(0)
+
+    const failedLogger = new DiagnosticLogger({ persistence: false })
+    logApiRequest(failedLogger, {
+      client: "service-api",
+      method: "GET",
+      path: "/api/templates",
+      status: 503,
+      ok: false,
+      durationMs: 8,
+      traceId: "trace-fail",
+    })
+    expect(failedLogger.getStatus().memoryEventCount).toBe(1)
+    expect(failedLogger.getStatus().lastError).toBeNull()
+  })
+
+  it("records debug events when minimumLevel is debug", async () => {
+    const logger = new DiagnosticLogger({ persistence: false, minimumLevel: "debug" })
+    logApiRequest(logger, {
+      client: "service-api",
+      method: "GET",
+      path: "/api/templates",
+      status: 200,
+      ok: true,
+      durationMs: 8,
+      traceId: "trace-ok",
+    })
+    const events = logger.getStatus()
+    expect(events.memoryEventCount).toBe(1)
+    const bundle = await logger.createBundle()
+    expect(bundle.events[0]?.level).toBe("debug")
+    expect(logger.debug("api", DIAGNOSTIC_CODES.apiRequest, { message: "debug" })?.level).toBe(
+      "debug"
+    )
+    expect(logger.getStatus().memoryEventCount).toBe(2)
+  })
+
+  it("resolves the verbose opt-in from query or local storage", () => {
+    expect(resolveDiagnosticMinimumLevel({ search: "", storageValue: null })).toBe("info")
+    expect(resolveDiagnosticMinimumLevel({ search: "?demo=true", storageValue: null })).toBe("info")
+    expect(resolveDiagnosticMinimumLevel({ search: "?diagnostics=verbose" })).toBe("debug")
+    expect(
+      resolveDiagnosticMinimumLevel({
+        search: "?demo=true&diagnostics=verbose",
+        storageValue: null,
+      })
+    ).toBe("debug")
+    expect(resolveDiagnosticMinimumLevel({ search: "", storageValue: "debug" })).toBe("debug")
+    expect(resolveDiagnosticMinimumLevel({ search: "", storageValue: "verbose" })).toBe("info")
   })
 })

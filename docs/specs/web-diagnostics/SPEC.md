@@ -28,6 +28,7 @@
 
 - 每条事件 MUST 带 level、scope、稳定 `code`、ISO 时间戳和唯一 id；`code` 的拼写是支持侧合同，重命名 MUST 与文档同步。
 - 事件 `data` MUST 只包含调用点显式允许的原始类型字段（string / number / boolean / null）。
+- `debug` MUST 默认不记录，最小级别为 `info`；只有显式开启 verbose（`?diagnostics=verbose` 或 `localStorage["tuckmark.diagnostics.level"] = "debug"`）时才记录 `debug`，避免成功的请求事件占满保留窗口并挤掉错误。
 - MUST NOT 记录逐次渲染、逐 token 或高频轮询事件；同类事件按阶段或结果收敛为单条记录。
 - 路由、API、打印、助手与数据目录事件 MAY 携带 trace id 以串联一次操作；trace id MUST 为本地生成的不透明标识。
 
