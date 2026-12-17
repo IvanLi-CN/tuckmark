@@ -264,6 +264,10 @@ describe("diagnostics summary", () => {
     expect(text.stdout).toContain(
       '2x error route/route.error first=2026-12-17T00:00:02.000Z last=2026-12-17T00:00:03.000Z latest="页面路由再次加载失败。"'
     )
+    expect(text.stdout).toContain("Warnings: 1 group(s) total, showing 1 (limit 20)")
+    expect(text.stdout).toContain(
+      '1x warn api/api.request first=2026-12-17T00:00:01.000Z last=2026-12-17T00:00:01.000Z latest="API 请求失败。"'
+    )
 
     const json = await runDiagnostics(["summary", "--file", zipPath, "--json"])
     expect(json.code).toBe(0)
@@ -318,6 +322,20 @@ describe("diagnostics summary", () => {
         firstTimestamp: "2026-12-17T00:00:02.000Z",
         lastTimestamp: "2026-12-17T00:00:03.000Z",
         latestMessage: "页面路由再次加载失败。",
+      },
+    ])
+    expect(summary.warningGroupCount).toBe(1)
+    expect(summary.warningGroupsLimit).toBe(DIAGNOSTICS_SUMMARY_ERROR_GROUP_LIMIT)
+    expect(summary.omittedWarningGroups).toBe(0)
+    expect(summary.warningGroups).toEqual([
+      {
+        code: "api.request",
+        scope: "api",
+        level: "warn",
+        count: 1,
+        firstTimestamp: "2026-12-17T00:00:01.000Z",
+        lastTimestamp: "2026-12-17T00:00:01.000Z",
+        latestMessage: "API 请求失败。",
       },
     ])
   })
@@ -510,6 +528,86 @@ describe("diagnostics summary", () => {
     expect(text.code).toBe(0)
     expect(text.stdout).toContain("Errors: 22 group(s) total, showing 20 (limit 20)")
     expect(text.stdout).toContain("... 2 more error group(s) omitted")
+  })
+
+  it("caps warning groups at 20 independently and reports omitted warnings", async () => {
+    const dir = await createTempDir()
+    const events: DiagnosticEvent[] = [
+      makeEvent({
+        id: "warn-0",
+        timestamp: "2026-12-17T00:00:00.000Z",
+        level: "warn",
+        scope: "api",
+        code: "api.request",
+        message: "first api failure",
+        data: { status: 503 },
+      }),
+      makeEvent({
+        id: "warn-1",
+        timestamp: "2026-12-17T00:00:01.000Z",
+        level: "warn",
+        scope: "api",
+        code: "api.request",
+        message: "latest api failure",
+        data: { status: 503 },
+      }),
+      makeEvent({
+        id: "warn-2",
+        timestamp: "2026-12-17T00:00:02.000Z",
+        level: "warn",
+        scope: "api",
+        code: "api.request",
+        message: "last api failure",
+        data: { status: 503 },
+      }),
+      makeEvent({
+        id: "err-only",
+        timestamp: "2026-12-17T00:00:03.000Z",
+        level: "error",
+        scope: "route",
+        code: "route.error",
+        message: "route failure",
+      }),
+    ]
+    for (let index = 0; index < 21; index += 1) {
+      events.push(
+        makeEvent({
+          id: `warn-group-${index}`,
+          timestamp: `2026-12-17T00:00:${String(10 + index).padStart(2, "0")}.000Z`,
+          level: "warn",
+          scope: "api",
+          code: `api.warn.${index}`,
+          message: `warning group ${index}`,
+        })
+      )
+    }
+    const filePath = path.join(dir, "events.jsonl")
+    await writeFile(filePath, toJsonl(events))
+
+    const json = await runDiagnostics(["summary", "--file", filePath, "--json"])
+    expect(json.code).toBe(0)
+    const summary = JSON.parse(json.stdout) as DiagnosticsSummary
+    expect(summary.warningGroupCount).toBe(22)
+    expect(summary.warningGroups).toHaveLength(20)
+    expect(summary.warningGroupsLimit).toBe(DIAGNOSTICS_SUMMARY_ERROR_GROUP_LIMIT)
+    expect(summary.omittedWarningGroups).toBe(2)
+    expect(summary.warningGroups[0]).toMatchObject({
+      code: "api.request",
+      scope: "api",
+      level: "warn",
+      count: 3,
+      latestMessage: "last api failure",
+    })
+    expect(summary.errorGroupCount).toBe(1)
+    expect(summary.errorGroups).toHaveLength(1)
+    expect(summary.omittedErrorGroups).toBe(0)
+
+    const text = await runDiagnostics(["summary", "--file", filePath])
+    expect(text.code).toBe(0)
+    expect(text.stdout).toContain("Errors: 1 group(s) total, showing 1 (limit 20)")
+    expect(text.stdout).toContain("Warnings: 22 group(s) total, showing 20 (limit 20)")
+    expect(text.stdout).toContain("3x warn api/api.request")
+    expect(text.stdout).toContain("... 2 more warning group(s) omitted")
   })
 })
 

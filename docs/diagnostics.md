@@ -60,7 +60,7 @@ tuckmark diagnostics manifest --file <bundle.zip> [--json]
 
 ### `summary`
 
-打印 manifest/environment 摘要、level/scope 计数、首末事件时间、跳过行数与分组错误。错误分组按 `level === "error"`、`code`、`scope` 聚合，包含每组数量、首次/末次时间与最新脱敏消息；文本输出仅显示前 20 组（按数量降序、最近时间降序）并报告被省略的组数。`--json` 输出与文本同源的结构化数据。
+打印 manifest/environment 摘要、level/scope 计数、首末事件时间、跳过行数与分组问题。`error` 与 `warn` 分组分别按 `code`、`scope` 聚合（组内保留 `level` 字段），包含每组数量、首次/末次时间与最新脱敏消息；两类分组各自仅显示前 20 组（按数量降序、最近时间降序）并分别报告被省略的组数。`--json` 输出与文本同源的结构化数据。
 
 文本输出示例：
 
@@ -74,6 +74,8 @@ Scopes: app=1 route=2 api=1 store=0 print=0 assistant=0 data-dir=0 pwa=0
 Range: 2026-12-17T00:00:00.000Z .. 2026-12-17T00:00:03.000Z
 Errors: 1 group(s) total, showing 1 (limit 20)
   2x error route/route.error first=2026-12-17T00:00:02.000Z last=2026-12-17T00:00:03.000Z latest="页面路由再次加载失败。"
+Warnings: 1 group(s) total, showing 1 (limit 20)
+  1x warn api/api.request first=2026-12-17T00:00:01.000Z last=2026-12-17T00:00:01.000Z latest="API 请求失败。"
 ```
 
 `--json` 输出形状（`tuckmark.diagnostics-summary.v1`）：
@@ -143,11 +145,25 @@ Errors: 1 group(s) total, showing 1 (limit 20)
       "latestMessage": "页面路由再次加载失败。"
     }
   ],
-  "omittedErrorGroups": 0
+  "omittedErrorGroups": 0,
+  "warningGroupCount": 1,
+  "warningGroupsLimit": 20,
+  "warningGroups": [
+    {
+      "code": "api.request",
+      "scope": "api",
+      "level": "warn",
+      "count": 1,
+      "firstTimestamp": "2026-12-17T00:00:01.000Z",
+      "lastTimestamp": "2026-12-17T00:00:01.000Z",
+      "latestMessage": "API 请求失败。"
+    }
+  ],
+  "omittedWarningGroups": 0
 }
 ```
 
-原始 JSONL 输入的 `source.kind` 为 `"jsonl"`，`manifest` 与 `environment` 为 `null`。`errorGroups` 最多返回前 20 组；`errorGroupCount` 是分组总数，`omittedErrorGroups` 是被省略的数量。
+原始 JSONL 输入的 `source.kind` 为 `"jsonl"`，`manifest` 与 `environment` 为 `null`。`errorGroups` 与 `warningGroups` 各自最多返回前 20 组；`errorGroupCount`/`warningGroupCount` 是对应分组总数，`omittedErrorGroups`/`omittedWarningGroups` 是对应被省略的数量。
 
 ### `query`
 
@@ -228,17 +244,18 @@ Errors: 1 group(s) total, showing 1 (limit 20)
 
 下面流程适合宿主 AI Agent 复制执行。把 `<bundle.zip>` 替换为实际导出路径；原始 JSONL 用法相同。
 
-1. 先看整体摘要与错误分组，避免整包逐行读取：
+1. 先看整体摘要与错误/警告分组，避免整包逐行读取：
 
 ```sh
 tuckmark diagnostics summary --file <bundle.zip>
 tuckmark diagnostics summary --file <bundle.zip> --json
 ```
 
-2. 按时间与级别查看最近的错误事件：
+2. 按时间与级别查看最近的错误与失败请求。`--level` 为精确匹配：成功请求记为 `debug`，失败请求（包括浏览器与 DEVD 的 `api.request`、打印失败与数据目录告警）记为 `warn`；`summary` 的 `errorGroups` 与 `warningGroups` 已分别给出前 20 个分组：
 
 ```sh
 tuckmark diagnostics query --file <bundle.zip> --level error --since 2026-12-17T00:00:00.000Z --limit 50 --json
+tuckmark diagnostics query --file <bundle.zip> --level warn --code api. --since 2026-12-17T00:00:00.000Z --limit 50 --json
 ```
 
 3. 选一个 `traceId` 或 `data.requestId`，沿链路查看浏览器与服务端事件：

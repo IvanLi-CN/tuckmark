@@ -99,7 +99,7 @@ export type DiagnosticsSummaryEnvironment = {
   readonly displayMode: string | null
 }
 
-export type DiagnosticsErrorGroup = {
+export type DiagnosticsGroup = {
   readonly code: string
   readonly scope: string
   readonly level: DiagnosticLevel
@@ -125,8 +125,12 @@ export type DiagnosticsSummary = {
   readonly lastTimestamp: string | null
   readonly errorGroupCount: number
   readonly errorGroupsLimit: number
-  readonly errorGroups: readonly DiagnosticsErrorGroup[]
+  readonly errorGroups: readonly DiagnosticsGroup[]
   readonly omittedErrorGroups: number
+  readonly warningGroupCount: number
+  readonly warningGroupsLimit: number
+  readonly warningGroups: readonly DiagnosticsGroup[]
+  readonly omittedWarningGroups: number
 }
 
 export type DiagnosticsQueryOptions = {
@@ -613,7 +617,7 @@ function countByScope(events: readonly DiagnosticEvent[]): Record<DiagnosticScop
   return counts
 }
 
-type MutableErrorGroup = {
+type MutableGroup = {
   code: string
   scope: string
   level: DiagnosticLevel
@@ -623,17 +627,18 @@ type MutableErrorGroup = {
   latestMessage: string | null
 }
 
-function groupErrors(
+function groupEventsByLevel(
   events: readonly DiagnosticEvent[],
+  level: "warn" | "error",
   limit: number
 ): {
-  groups: DiagnosticsErrorGroup[]
+  groups: DiagnosticsGroup[]
   totalGroups: number
   omittedGroups: number
 } {
-  const groupsByKey = new Map<string, MutableErrorGroup>()
+  const groupsByKey = new Map<string, MutableGroup>()
   for (const event of events) {
-    if (event.level !== "error") {
+    if (event.level !== level) {
       continue
     }
     const key = `${event.code}\u0000${event.scope}\u0000${event.level}`
@@ -677,14 +682,16 @@ function groupErrors(
 
 export function summarizeDiagnostics(
   loaded: LoadedDiagnostics,
-  options: { errorGroupLimit?: number } = {}
+  options: { errorGroupLimit?: number; warningGroupLimit?: number } = {}
 ): DiagnosticsSummary {
-  const requestedLimit = options.errorGroupLimit
-  const errorGroupLimit =
-    typeof requestedLimit === "number" && Number.isInteger(requestedLimit) && requestedLimit > 0
-      ? requestedLimit
+  const resolveGroupLimit = (value: number | undefined): number =>
+    typeof value === "number" && Number.isInteger(value) && value > 0
+      ? value
       : DIAGNOSTICS_SUMMARY_ERROR_GROUP_LIMIT
-  const grouped = groupErrors(loaded.events, errorGroupLimit)
+  const errorGroupLimit = resolveGroupLimit(options.errorGroupLimit)
+  const warningGroupLimit = resolveGroupLimit(options.warningGroupLimit ?? options.errorGroupLimit)
+  const errors = groupEventsByLevel(loaded.events, "error", errorGroupLimit)
+  const warnings = groupEventsByLevel(loaded.events, "warn", warningGroupLimit)
   return {
     schema: SUMMARY_SCHEMA,
     source: { kind: loaded.kind },
@@ -699,10 +706,14 @@ export function summarizeDiagnostics(
     scopeCounts: countByScope(loaded.events),
     firstTimestamp: loaded.events[0]?.timestamp ?? null,
     lastTimestamp: loaded.events[loaded.events.length - 1]?.timestamp ?? null,
-    errorGroupCount: grouped.totalGroups,
+    errorGroupCount: errors.totalGroups,
     errorGroupsLimit: errorGroupLimit,
-    errorGroups: grouped.groups,
-    omittedErrorGroups: grouped.omittedGroups,
+    errorGroups: errors.groups,
+    omittedErrorGroups: errors.omittedGroups,
+    warningGroupCount: warnings.totalGroups,
+    warningGroupsLimit: warningGroupLimit,
+    warningGroups: warnings.groups,
+    omittedWarningGroups: warnings.omittedGroups,
   }
 }
 
@@ -787,21 +798,53 @@ export function formatDiagnosticsSummaryText(summary: DiagnosticsSummary): strin
   )
   lines.push(`Range: ${summary.firstTimestamp ?? "none"} .. ${summary.lastTimestamp ?? "none"}`)
   lines.push(
-    `Errors: ${summary.errorGroupCount} group(s) total, showing ${summary.errorGroups.length} (limit ${summary.errorGroupsLimit})`
+    ...formatSummaryGroupSection({
+      label: "Errors",
+      noun: "error",
+      groups: summary.errorGroups,
+      totalGroups: summary.errorGroupCount,
+      limit: summary.errorGroupsLimit,
+      omittedGroups: summary.omittedErrorGroups,
+      emptyMessage: "no error-level events",
+    }),
+    ...formatSummaryGroupSection({
+      label: "Warnings",
+      noun: "warning",
+      groups: summary.warningGroups,
+      totalGroups: summary.warningGroupCount,
+      limit: summary.warningGroupsLimit,
+      omittedGroups: summary.omittedWarningGroups,
+      emptyMessage: "no warning-level events",
+    })
   )
-  if (summary.errorGroups.length === 0) {
-    lines.push("  no error-level events")
+  return lines.join("\n")
+}
+
+function formatSummaryGroupSection(input: {
+  label: string
+  noun: string
+  groups: readonly DiagnosticsGroup[]
+  totalGroups: number
+  limit: number
+  omittedGroups: number
+  emptyMessage: string
+}): string[] {
+  const lines = [
+    `${input.label}: ${input.totalGroups} group(s) total, showing ${input.groups.length} (limit ${input.limit})`,
+  ]
+  if (input.groups.length === 0) {
+    lines.push(`  ${input.emptyMessage}`)
   } else {
-    for (const group of summary.errorGroups) {
+    for (const group of input.groups) {
       lines.push(
         `  ${group.count}x ${group.level} ${group.scope}/${group.code} first=${group.firstTimestamp} last=${group.lastTimestamp} latest=${group.latestMessage === null ? "null" : JSON.stringify(group.latestMessage)}`
       )
     }
   }
-  if (summary.omittedErrorGroups > 0) {
-    lines.push(`  ... ${summary.omittedErrorGroups} more error group(s) omitted`)
+  if (input.omittedGroups > 0) {
+    lines.push(`  ... ${input.omittedGroups} more ${input.noun} group(s) omitted`)
   }
-  return lines.join("\n")
+  return lines
 }
 
 function formatManifestFiles(manifest: JsonObject): string {

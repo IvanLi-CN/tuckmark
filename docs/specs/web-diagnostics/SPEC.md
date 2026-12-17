@@ -98,7 +98,7 @@
 
 - MUST 在 `packages/cli` 提供只读 `tuckmark diagnostics` 命令组：`summary --file <bundle.zip|events.jsonl> [--json]`、`query --file <bundle.zip|events.jsonl> [--level <level>] [--code <prefix>] [--since <iso>] [--trace <id>] [--limit <n>] [--json]`、`manifest --file <bundle.zip> [--json]`。
 - MUST 仅读取显式 `--file` 路径；MUST NOT 推导或读取 Tuckmark 数据目录、调用 `resolveRequiredInstance` 或任何 DEVD IPC/HTTP 客户端、发起网络请求或自动上传；MUST NOT 要求 `--instance`。
-- `summary` MUST 输出 manifest/environment 摘要、level/scope 计数、首末事件时间、跳过行数与分组错误（`code`、`scope`、`level`、count、first/last、latest sanitized message）；文本输出 MUST 限制分组数量（默认前 20）并报告被省略数量；`--json` MUST 输出同构结构化数据。
+- `summary` MUST 输出 manifest/environment 摘要、level/scope 计数、首末事件时间、跳过行数与分组问题：`error` 与 `warn` 分别按 `code`、`scope` 聚合（组内保留 `level` 字段），包含每组数量、首次/末次时间与 latest sanitized message；文本输出 MUST 分别展示错误与警告分组并各自限制为前 20 组、报告被省略数量；`--json` MUST 输出同构结构化数据（`errorGroups` 系列字段与 `warningGroups` 系列字段）。
 - `query` MUST 支持 `--level` 精确匹配、`--code` 前缀匹配、`--since` 包含式 ISO-8601 时间、`--trace` 匹配 `traceId` 或 `data.requestId`、`--limit` 正整数（默认 200，最大 5000，取最旧匹配事件并报告截断）；默认输出 MUST 为按时间升序的紧凑单行 JSONL 事件，`--json` MUST 输出包含元数据与事件的单个 JSON 对象并在 `docs/diagnostics.md` 记录准确形状。
 - `manifest` MUST 输出诊断包的完整 manifest 与 environment；对原始 JSONL MUST 以清晰错误失败（非零退出）。
 - 输入 MUST 按内容/扩展名区分 ZIP 与 JSONL；ZIP MUST 校验 `manifest.json` schema 为 `tuckmark.diagnostics-bundle.v1`、`environment.json` schema 为 `tuckmark.diagnostics-environment.v1`、包含 `events.jsonl`，可选读取 `server-events.jsonl`，忽略其他成员，MUST NOT 解压到磁盘，并 MUST 限制输入大小（50 MB）、选中成员解压后大小（20 MB）与事件数（100000）以拒绝超大或 zip-bomb 输入。
