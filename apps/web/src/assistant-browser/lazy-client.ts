@@ -40,25 +40,37 @@ export class LazyBrowserAssistantClient implements AssistantClient {
   }
 
   private getClient(): Promise<BrowserAssistantClient> {
-    this.clientPromise ??= this.openClient()
-    return this.clientPromise
+    if (this.clientPromise) return this.clientPromise
+    const pending = this.openClient()
+    this.clientPromise = pending
+    // A blocked store or a failed chunk load must not poison the surface for
+    // the life of the page: the next call retries instead of rethrowing. The
+    // identity check matters because `close()` can clear the field while this
+    // open is still in flight, and the newer attempt it started must survive
+    // this one's failure.
+    void pending.catch(() => {
+      if (this.clientPromise === pending) {
+        this.clientPromise = null
+      }
+    })
+    return pending
   }
 
   private async openClient(): Promise<BrowserAssistantClient> {
+    const { BrowserAssistantClient } = await import("./client.js")
+    const client = new BrowserAssistantClient({
+      surface: this.surface,
+      toolRuntime: this.createRuntime(),
+    })
     try {
-      const { BrowserAssistantClient } = await import("./client.js")
-      const client = new BrowserAssistantClient({
-        surface: this.surface,
-        toolRuntime: this.createRuntime(),
-      })
       await client.markInterruptedJobs()
-      return client
     } catch (error) {
-      // A blocked store or a failed chunk load must not poison the surface for
-      // the life of the page: the next call retries instead of rethrowing.
-      this.clientPromise = null
+      // The client holds a store connection; an open that fails here must not
+      // leave it behind for the rest of the page's life.
+      client.close()
       throw error
     }
+    return client
   }
 
   async getStatus(): Promise<AssistantStatus> {
@@ -166,6 +178,11 @@ export class LazyBrowserAssistantClient implements AssistantClient {
   close(): void {
     const pending = this.clientPromise
     this.clientPromise = null
-    void pending?.then((client) => client.close())
+    void pending?.then(
+      (client) => client.close(),
+      // The open's own caller handles its rejection; closing during teardown
+      // must not add an unhandled one.
+      () => {}
+    )
   }
 }

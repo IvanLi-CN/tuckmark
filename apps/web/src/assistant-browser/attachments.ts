@@ -118,9 +118,16 @@ function classify(name: string, mediaType: string): AssistantAttachmentKind {
 }
 
 function resolveMediaType(name: string, mediaType: string, kind: AssistantAttachmentKind): string {
-  if (mediaType) return mediaType
   const extension = extensionOf(name)
-  if (kind === "image") return IMAGE_EXTENSIONS.get(extension) ?? "image/png"
+  // An image's type comes from its extension first. A `.png` handed over as
+  // `application/octet-stream` would otherwise produce a data URL that decides
+  // the attachment is not an image at all.
+  if (kind === "image") {
+    return (
+      IMAGE_EXTENSIONS.get(extension) ?? (mediaType.startsWith("image/") ? mediaType : "image/png")
+    )
+  }
+  if (mediaType) return mediaType
   if (kind === "pdf") return "application/pdf"
   if (kind === "spreadsheet") {
     return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -188,7 +195,11 @@ function spreadsheetUncompressedBytes(bytes: Uint8Array): number {
     const extraLength = view.getUint16(offset + 30, true)
     const commentLength = view.getUint16(offset + 32, true)
     const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength))
-    if (name.startsWith("xl/worksheets/") || name === "xl/sharedStrings.xml") {
+    // Count exactly what the parser inflates: every XML part of the package,
+    // wherever its relationships point. Counting only `xl/worksheets/` would let
+    // a spec-legal sheet elsewhere in the package — or any other XML part —
+    // expand into memory uninspected.
+    if (name.endsWith(".xml") || name.endsWith(".xml.rels")) {
       if (uncompressed === 0xffffffff) return -1
       total += uncompressed
     }

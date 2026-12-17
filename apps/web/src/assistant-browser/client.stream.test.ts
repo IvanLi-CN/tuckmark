@@ -249,6 +249,44 @@ describe("browser assistant streaming", () => {
     expect(reply).toEqual({ role: "assistant", text: "pong" })
   })
 
+  it("asks the provider to report token usage", async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    provider = await startFakeProvider("text", (body) => {
+      bodies.push(body as Record<string, unknown>)
+    })
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-usage-test-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    await client.saveConfig({
+      baseUrl: provider.baseUrl,
+      model: "demo",
+      apiKey: "test-key",
+      maxTurnTokens: null,
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
+    await client.submitMessage(conversation.id, { requestId: "request-usage", content: "ping" })
+    // Usage is opt-in on the provider adapter: without the flag the finish chunk
+    // carries no counts, so the turn budget never fires and the ledger stays 0.
+    expect(bodies[0]).toMatchObject({ stream_options: { include_usage: true } })
+  })
+
   it("projects a provider 400 into a failed turn with its message", async () => {
     provider = await startFailingProvider(
       400,

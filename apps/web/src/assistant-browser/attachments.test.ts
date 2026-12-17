@@ -113,6 +113,39 @@ describe("assistant attachments", () => {
     await expect(readAttachment(file)).rejects.toThrow(/解析上限/)
   })
 
+  it("counts every XML part of a workbook, not just the worksheets folder", async () => {
+    // The parser inflates every *.xml / *.xml.rels part, and a relationship may
+    // point a sheet outside xl/worksheets/. A guard that only counted that
+    // folder would pass this archive and then inflate it.
+    const name = new TextEncoder().encode("xl/sheets/data.xml")
+    const directory = new Uint8Array(46 + name.length)
+    const view = new DataView(directory.buffer)
+    view.setUint32(0, 0x02014b50, true)
+    view.setUint32(24, 0x10000000, true)
+    view.setUint16(28, name.length, true)
+    directory.set(name, 46)
+    const end = new Uint8Array(22)
+    const endView = new DataView(end.buffer)
+    endView.setUint32(0, 0x06054b50, true)
+    endView.setUint16(10, 1, true)
+    endView.setUint32(16, 0, true)
+    const file = new File([directory, end], "hidden.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    })
+    await expect(readAttachment(file)).rejects.toThrow(/解析上限/)
+  })
+
+  it("types an image from its extension when the system reports a generic type", async () => {
+    // A browser without a PNG mapping hands over application/octet-stream; the
+    // data URL still has to be an image one or no consumer can show it.
+    const attachment = await readAttachment(
+      new File([Buffer.from(PNG_1X1, "base64")], "dot.png", { type: "application/octet-stream" })
+    )
+    expect(attachment.kind).toBe("image")
+    expect(attachment.mediaType).toBe("image/png")
+    expect(attachment.dataUrl?.startsWith("data:image/png;base64,")).toBe(true)
+  })
+
   it("round-trips prose, documents and images through the message format", async () => {
     const doc = await readAttachment(new File(["库存规则：先入先出"], "rules.md"))
     const image = await readAttachment(pngFile())

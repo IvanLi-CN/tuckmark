@@ -2018,10 +2018,16 @@ function WorkbenchLayout({
               if (!current.browserPrinter) {
                 throw new Error("请先在设备抽屉连接 browser-direct 打印机。")
               }
-              // The user approved one printer. Printing to whatever is
+              // The approval names one printer, and printing to whatever is
               // connected now would run a different action than the confirmed
-              // one, so a mismatch is refused instead of redirected.
-              if (current.browserPrinter.deviceId !== input.printerId) {
+              // one. The model can only learn the printer's name (that is what
+              // `runtime_status` reports), so either identity the approval
+              // carried is accepted; anything else is refused, not redirected.
+              const approvedPrinter = input.printerId.trim()
+              if (
+                approvedPrinter !== current.browserPrinter.deviceId &&
+                approvedPrinter !== current.browserPrinter.name
+              ) {
                 throw new Error(
                   `已批准的打印机是 ${input.printerName ?? input.printerId}，当前连接的是 ${current.browserPrinter.name}；请重新连接该打印机或重新发起打印审批。`
                 )
@@ -2044,6 +2050,9 @@ function WorkbenchLayout({
               mode: current.context.mode,
               browserDirectAvailable: current.browserDirectAvailable,
               browserPrinter: current.browserPrinter?.name ?? null,
+              // The id a print approval has to carry; the name alone is what a
+              // human reads, and both are accepted.
+              browserPrinterId: current.browserPrinter?.deviceId ?? null,
               dataDirectoryReady:
                 surface === "browser-static" ? await getInventoryDataDirectoryReady() : null,
             }

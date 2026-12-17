@@ -814,7 +814,8 @@ function AssistantPanelBody({
     async (
       content: string,
       requestId?: string,
-      pending: readonly AssistantAttachment[] = attachments
+      pending: readonly AssistantAttachment[] = attachments,
+      clearDraft = true
     ) => {
       const trimmed = content.trim()
       if (!client || !activeId || (!trimmed && pending.length === 0) || !status?.configured) {
@@ -826,9 +827,12 @@ function AssistantPanelBody({
       setLastSubmission({ requestId: nextRequestId, content: trimmed, attachments: pending })
       // Clear the composer immediately so the sent text leaves the input even
       // when the provider call fails; the failed turn keeps its own banner and
-      // a retry path so nothing is lost.
-      setComposer("")
-      replaceAttachments([])
+      // a retry path so nothing is lost. A retry of an earlier turn passes
+      // `clearDraft: false` so it cannot wipe a draft typed since.
+      if (clearDraft) {
+        setComposer("")
+        replaceAttachments([])
+      }
       setAttachmentError(null)
       try {
         await client.submitMessage(activeId, {
@@ -839,6 +843,15 @@ function AssistantPanelBody({
         setAwaitingTurn(true)
         refresh()
       } catch (error) {
+        // A thrown submit persisted nothing, so the turn banner has no copy of
+        // this text: put it back, but only into a field the user has not
+        // already started writing in again.
+        if (clearDraft) {
+          setComposer((current) => (current.length === 0 ? trimmed : current))
+          if (pending.length > 0 && attachmentsRef.current.length === 0) {
+            replaceAttachments(pending)
+          }
+        }
         setActionError({ ...noticeFromError(error), action: "submit" })
       } finally {
         setSubmitting(false)
@@ -970,7 +983,7 @@ function AssistantPanelBody({
     if (!lastSubmission) {
       return
     }
-    void submit(lastSubmission.content, lastSubmission.requestId, lastSubmission.attachments)
+    void submit(lastSubmission.content, lastSubmission.requestId, lastSubmission.attachments, false)
   }, [lastSubmission, submit])
 
   const failedTurn = [...(snapshot?.turns ?? [])].reverse().find((turn) => turn.error)
@@ -1576,7 +1589,11 @@ export function AssistantPanel({
   const [width, setWidth] = React.useState(readAssistantPanelWidth)
   const [position, setPosition] = React.useState(readAssistantPanelPosition)
   const panelRef = React.useRef<HTMLElement | null>(null)
-  const resizeRef = React.useRef<{ startX: number; startWidth: number } | null>(null)
+  const resizeRef = React.useRef<{
+    startX: number
+    startWidth: number
+    startLeft: number | null
+  } | null>(null)
   const dragListenersRef = React.useRef<{
     move: (event: PointerEvent) => void
     end: () => void
@@ -1623,6 +1640,16 @@ export function AssistantPanel({
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) {
+        return
+      }
+      // The panel renders its own select and confirmation dialogs. Escape there
+      // belongs to the open overlay; closing the panel would discard the
+      // composer draft along with it.
+      if (
+        document.querySelector(
+          '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [data-radix-popper-content-wrapper]'
+        ) !== null
+      ) {
         return
       }
       event.preventDefault()
@@ -1714,14 +1741,31 @@ export function AssistantPanel({
           onPointerDown={(event) => {
             event.preventDefault()
             event.currentTarget.setPointerCapture(event.pointerId)
-            resizeRef.current = { startX: event.clientX, startWidth: width }
+            resizeRef.current = {
+              startX: event.clientX,
+              startWidth: width,
+              startLeft: position?.left ?? null,
+            }
           }}
           onPointerMove={(event) => {
             const drag = resizeRef.current
             if (!drag) {
               return
             }
-            setWidth(clampAssistantPanelWidth(drag.startWidth + (drag.startX - event.clientX)))
+            const nextWidth = clampAssistantPanelWidth(
+              drag.startWidth + (drag.startX - event.clientX)
+            )
+            setWidth(nextWidth)
+            // The handle is the left edge. An unmoved panel is anchored on the
+            // right, so widening moves that edge by itself; a positioned panel
+            // is anchored on `left` and would grow the wrong way, until the
+            // viewport clamp shifted the whole panel mid-drag.
+            const startLeft = drag.startLeft
+            if (startLeft !== null) {
+              setPosition((current) =>
+                current ? { ...current, left: startLeft - (nextWidth - drag.startWidth) } : current
+              )
+            }
           }}
           onPointerUp={(event) => {
             resizeRef.current = null
@@ -1731,18 +1775,26 @@ export function AssistantPanel({
             resizeRef.current = null
           }}
           onKeyDown={(event) => {
-            if (event.key === "ArrowLeft") {
-              setWidth((current) => clampAssistantPanelWidth(current + ASSISTANT_PANEL_STEP))
-            } else if (event.key === "ArrowRight") {
-              setWidth((current) => clampAssistantPanelWidth(current - ASSISTANT_PANEL_STEP))
-            } else if (event.key === "Home") {
-              setWidth(ASSISTANT_PANEL_MIN_WIDTH)
-            } else if (event.key === "End") {
-              setWidth(clampAssistantPanelWidth(ASSISTANT_PANEL_MAX_WIDTH))
-            } else {
+            const delta =
+              event.key === "ArrowLeft"
+                ? ASSISTANT_PANEL_STEP
+                : event.key === "ArrowRight"
+                  ? -ASSISTANT_PANEL_STEP
+                  : event.key === "Home"
+                    ? ASSISTANT_PANEL_MIN_WIDTH - width
+                    : event.key === "End"
+                      ? ASSISTANT_PANEL_MAX_WIDTH - width
+                      : null
+            if (delta === null) {
               return
             }
             event.preventDefault()
+            const nextWidth = clampAssistantPanelWidth(width + delta)
+            // The same left-edge rule applies to the keyboard path.
+            if (position) {
+              setPosition({ ...position, left: position.left - (nextWidth - width) })
+            }
+            setWidth(nextWidth)
           }}
         />
       )}

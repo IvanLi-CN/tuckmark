@@ -15,7 +15,7 @@
   - `store.ts`：原生 IndexedDB；provider 配置、会话、消息、任务、审批、用量、审计；30 天/200 会话与 90 天审计保留；`clearConversations` 保留用量/审计。
   - `provider.ts`：OpenAI-compatible BYOK provider、连接测试与认证/CORS/超时/模型错误分类。
   - `transport.ts`：AI SDK `streamText` + `stepCountIs`/工具调用/墙钟/token 预算 + `toolApproval`；`toUIMessageStream()` 输出。
-  - `tools.ts`：模板列表/详情/预览/保存、库存列表/详情/保存/调整、打印机列表/探测、运行时状态、artifact 详情与打印执行；写工具只通过现有 runtime store，不注册 shell/文件/归档工具。
+  - `tools.ts`：模板列表/详情/预览/保存、库存列表/详情/保存/批量导入/调整、打印机列表/探测、运行时状态、artifact 详情与打印执行；写工具只通过现有 runtime store，不注册 shell/文件/归档工具。
   - `client.ts`：`Chat` + 浏览器 transport + IndexedDB 持久化；`sendAutomaticallyWhen` 让审批响应自动回到模型并执行工具；模板审批在确认前生成 preview artifact；会话、流式快照、审批、停止、用量、任务与审计。
   - `lazy-client.ts`：首次打开助手时才动态 import AI SDK/client，初始 bundle 不包含助手 runtime。
   - `template-draft.ts`：把候选包转换为 runtime store 接受的 canvas draft。
@@ -35,12 +35,12 @@
 
 | Requirement | Status | Evidence |
 | --- | --- | --- |
-| `REQ-ASSISTANT-001` 运行面与降级 | 部分 | `browser-static`、`server-http` 均通过显式 browser client 进入面板；server runtime 已删除；本地 CORS 浏览器 E2E 已过；真实用户 provider 未跑。`/inspector?preset=<id>` 与 `?demo=true&preset=<id>`（header 场景选择器）提供 11 个可切换场景，覆盖就绪/生成中/中断/provider 400/状态失败/待审批/无预览/已确认/未配置/用量/批量，与 Storybook 共用 `assistant-demo-presets.ts` 注册表。 |
+| `REQ-ASSISTANT-001` 运行面与降级 | 部分 | `browser-static`、`server-http` 均通过显式 browser client 进入面板；server runtime 已删除；本地 CORS 浏览器 E2E 已过；真实用户 provider 未跑。`/inspector?demo=true&preset=<id>` 与 `?demo=true&preset=<id>`（header 场景选择器）提供 11 个可切换场景，覆盖就绪/生成中/中断/provider 400/状态失败/待审批/无预览/已确认/未配置/用量/批量，与 Storybook 共用 `assistant-demo-presets.ts` 注册表。 |
 | `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、错误分类、`/system` 表单与浏览器 E2E 已过；模型字段支持上游 `/models` 选项和手动输入；E2E 断言 key 只在 IndexedDB、请求带 Bearer、页面/已加载 bundle 不含 key；有清除配置按钮与单测。 |
 | `REQ-ASSISTANT-003` 会话、流式与恢复 | 部分 | `Chat` + AI SDK 流式、IndexedDB 消息、停止、预算；刷新与多标签 E2E 已过，job 按 tab/page 作用域标记 interrupted。 |
 | `REQ-ASSISTANT-004` 上下文与隐私 | 部分 | 沿用现有 context chip 与本地批量解析；浏览器 client 未新增完整草稿外发。 |
 | `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates_preview`/`templates_save` 走 parse + preview + runtime store；浏览器 E2E 已确认审批卡在确认前显示 preview、保存后出现在 `/templates`；未跑真实模型生成候选。 |
-| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` + `sendAutomaticallyWhen`；浏览器 E2E 已覆盖模板保存、库存保存与打印审批门禁；`print_execute` 成功委派有单测；真实硬件打印未跑。 |
+| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` + `sendAutomaticallyWhen`；浏览器 E2E 已覆盖模板保存、库存保存与打印审批门禁；`inventory_import_materials` 的逐项裁决、只写 add 行与拒绝外来裁决集合有单测；`print_execute` 成功委派有单测；真实硬件打印未跑。 |
 | `REQ-ASSISTANT-007` 批量数据 | 通过（沿用） | 现有 `assistant-batch.test.ts` 与面板测试通过；解析仍在浏览器本地。 |
 | `REQ-ASSISTANT-008` 诊断与引用 | 部分 | `templates_list` 读工具 E2E 已过并渲染引用文本；真实模型引用措辞未跑。 |
 | `REQ-ASSISTANT-009` 工具、注入与浏览器安全 | 部分 | 无 shell/文件/归档工具；key 只在 IndexedDB；未做 CSP/静态包扫描与恶意工具输出 E2E。 |

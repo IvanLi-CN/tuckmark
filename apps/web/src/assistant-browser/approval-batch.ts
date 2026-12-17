@@ -159,12 +159,13 @@ export type InventoryImportOutcome = {
 
 /**
  * Index the verdicts of one batch by row id, refusing anything that cannot
- * describe exactly the rows on screen.
+ * describe the rows on screen.
  *
- * A verdict set that is short a row, carries an unknown id or repeats one
- * describes a different batch than the one being written. Treating such a
- * row as "add" would write a material the user skipped, so it throws instead
- * and nothing is saved.
+ * A verdict set that carries an unknown id or repeats one describes a
+ * different batch than the one being written, so it throws and nothing is
+ * saved. A row without a verdict counts as add: that is the default the card
+ * shows and the rule `tallyVerdicts` applies, so the reason sent to the model
+ * can never promise a different outcome than the write produces.
  */
 function verdictsByRow(
   items: readonly AssistantApprovalItem[],
@@ -188,9 +189,6 @@ function verdictsByRow(
     }
     byItem.set(verdict.itemId, verdict)
   }
-  if (byItem.size !== items.length) {
-    throw new Error("审批结果缺少部分行的决定，未写入任何物料。请重新确认这整批。")
-  }
   return byItem
 }
 
@@ -212,10 +210,7 @@ export async function runInventoryImport(
   const problems: { label: string; reason: string | null }[] = []
   for (const [index, item] of items.entries()) {
     const row = batch.items[index]
-    const verdict = byItem.get(row.id)
-    if (verdict === undefined) {
-      throw new Error(`审批结果缺少第 ${index + 1} 行的决定，未写入任何物料。`)
-    }
+    const verdict = byItem.get(row.id) ?? { itemId: row.id, decision: "add", reason: null }
     const reason = cleanReason(verdict.reason)
     if (verdict.decision === "skip") {
       skipped.push({ label: row.label, reason })

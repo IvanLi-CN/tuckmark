@@ -116,17 +116,32 @@ describe("inventory import batch", () => {
     expect(outcome.problems).toEqual([{ label: "B", reason: null }])
   })
 
-  // A verdict set that does not describe exactly the rows on screen belongs to
-  // a different approval; writing it would save a row the user skipped.
-  it("refuses a verdict set that does not cover exactly the batch rows", async () => {
+  it("writes rows the user left at their default as add", async () => {
     const items = readInventoryImportItems({ items: [material("A"), material("B")] })
     const save = vi.fn(async (item: { fullName: string }) => ({
       id: `material-${item.fullName}`,
       fullName: item.fullName,
     }))
-    await expect(
-      runInventoryImport(items, [{ itemId: "item-0", decision: "skip", reason: null }], save)
-    ).rejects.toThrow(/缺少部分行/)
+    const outcome = await runInventoryImport(
+      items,
+      [{ itemId: "item-0", decision: "skip", reason: null }],
+      save
+    )
+    // An unmarked row counts as add in the tally and in the card, so the write
+    // has to agree instead of refusing the row the user never touched.
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(outcome.saved).toEqual([{ id: "material-B", fullName: "B" }])
+    expect(outcome.skipped).toEqual([{ label: "A", reason: null }])
+  })
+
+  // A verdict set naming a row this batch does not have, repeating a row or
+  // carrying an unreadable decision describes a different approval.
+  it("refuses a verdict set that does not describe this batch", async () => {
+    const items = readInventoryImportItems({ items: [material("A"), material("B")] })
+    const save = vi.fn(async (item: { fullName: string }) => ({
+      id: `material-${item.fullName}`,
+      fullName: item.fullName,
+    }))
     await expect(
       runInventoryImport(
         items,

@@ -179,8 +179,9 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
         },
       })
       const stream = result.toUIMessageStream() as ReadableStream<UIMessageChunk>
-      // Release the timer when the stream closes; a cancelled stream leaves a
-      // timer that aborts an already-dead controller, which is harmless.
+      // Release the timer when the stream closes. A cancelled stream skips
+      // `flush`; `Transformer` has no cancel hook in this lib, and the leftover
+      // timer only aborts an already-dead controller.
       return stream.pipeThrough(
         new TransformStream<UIMessageChunk, UIMessageChunk>({
           flush: releaseTurn,

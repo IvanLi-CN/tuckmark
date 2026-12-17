@@ -315,7 +315,7 @@ describe("browser assistant storage errors", () => {
             parts: [{ type: "text", text: "说到一半", state: "done" }],
           },
         ],
-        "assistant-1"
+        ["assistant-1"]
       )
       // A stopped turn keeps its partial text, so only the stored flag can say
       // it was interrupted instead of finished.

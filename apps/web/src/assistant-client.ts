@@ -362,6 +362,8 @@ type DemoConversation = {
   sequence: number
   updatedAt: number
   runningSince: number | null
+  /** Preset-seeded state: the scripted turn must not advance it. */
+  pinned: boolean
   requestIds: Set<string>
 }
 
@@ -447,6 +449,7 @@ export class DemoAssistantClient implements AssistantClient {
       sequence: 1,
       updatedAt: now - 89_000,
       runningSince: null,
+      pinned: false,
       requestIds: new Set(),
     }
     this.#conversations.set(conversation.meta.id, conversation)
@@ -466,6 +469,7 @@ export class DemoAssistantClient implements AssistantClient {
         sequence: snap.sequence,
         updatedAt: snap.updatedAt,
         runningSince: snap.status === "running" ? this.#now() : null,
+        pinned: true,
         requestIds: new Set(),
       })
     }
@@ -603,6 +607,7 @@ export class DemoAssistantClient implements AssistantClient {
       sequence: 0,
       updatedAt: now,
       runningSince: null,
+      pinned: false,
       requestIds: new Set(),
     })
     return meta
@@ -626,9 +631,10 @@ export class DemoAssistantClient implements AssistantClient {
       throw new AssistantClientError("conversation-not-found", "会话不存在。", false, 404)
     }
 
-    // A preset pins one exact state, so it must not be advanced by the
-    // scripted default turn. Only the free-form demo auto-completes.
-    if (this.#preset === null && conversation.runningSince !== null) {
+    // A preset pins one exact state, so the scripted turn must not advance it.
+    // The pin belongs to the seeded conversation, not to the client: a turn the
+    // user sends in a preset scene has to finish like any other.
+    if (!conversation.pinned && conversation.runningSince !== null) {
       const elapsed = this.#now() - conversation.runningSince
       if (elapsed >= 1_200) {
         this.#completeTurn(conversation)
@@ -762,6 +768,9 @@ export class DemoAssistantClient implements AssistantClient {
     ]
     conversation.sequence += 1
     conversation.updatedAt = now
+    // Sending is the user taking over: this conversation is no longer a pinned
+    // preset state, so its turn completes on the next snapshot.
+    conversation.pinned = false
     conversation.runningSince = now
     return {
       conversationId,

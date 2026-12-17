@@ -248,7 +248,10 @@ function useBatchApproval(
       case "r": {
         const item = items[index]
         if (item) {
-          mark(view, index, drafts[item.id]?.decision ?? "problem")
+          // A row marked add has no reason input, so `r` would be a silent no-op
+          // there: attaching a reason means flagging the row.
+          const current = drafts[item.id]?.decision
+          mark(view, index, current === undefined || current === "add" ? "problem" : current)
           setPendingReason({ view, itemId: item.id })
         }
         break

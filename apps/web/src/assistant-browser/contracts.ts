@@ -123,21 +123,20 @@ export interface BrowserAssistantStore {
 
   loadMessages(conversationId: string): Promise<unknown[]>
   /**
-   * Messages of one conversation plus the assistant message the user aborted.
+   * Messages of one conversation plus the assistant messages the user aborted.
    *
-   * An interrupted turn keeps its partial text, so the flag cannot be derived
+   * An interrupted turn keeps its partial text, so the marker cannot be derived
    * from the parts and is stored beside them instead.
    */
   loadMessageRecord(conversationId: string): Promise<{
     messages: unknown[]
-    abortedMessageId: string | null
+    abortedMessageIds: string[]
   }>
   saveMessages(
     conversationId: string,
     messages: readonly unknown[],
-    abortedMessageId?: string | null
+    abortedMessageIds?: readonly string[]
   ): Promise<void>
-
   saveJob(job: BrowserJob): Promise<void>
   getJob(id: string): Promise<BrowserJob | null>
   listJobs(conversationId: string): Promise<BrowserJob[]>

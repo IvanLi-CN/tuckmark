@@ -76,14 +76,14 @@
 
 ### 4.5 诊断与只读问答
 
-- `FR-AS-026` 助手必须能读取模板列表/详情、打印机列表/探测、artifact 列表/详情、库存列表/详情与运行时状态；`server-http` 经 DEVD，`browser-static` 经浏览器本地 store。
+- `FR-AS-026` 助手必须能读取模板列表/详情、打印机列表/探测、artifact 详情、库存列表/详情与运行时状态；`server-http` 经 DEVD，`browser-static` 经浏览器本地 store。
 - `FR-AS-027` 回答必须引用工具实际返回的状态字段与记录 ID、站内链接（`/templates`、`/inventory/:id`、`/system`）；无法取得状态时明确说明，不编造。
 - `FR-AS-028` 同一打印机探测至少间隔 10 秒，超频返回可读错误。
 - `FR-AS-029` v1 允许与标签无关的通用问答，但默认不联网；未配置 Web 搜索时不声称已搜索。
 
 ### 4.6 审批与安全
 
-- `FR-AS-030` v1 写工具限定为 `templates_save`、`inventory_save_material`、`inventory_apply_adjustment` 与 `print_execute`；删除、归档、数据目录、归档导入/替换、备份恢复与模板元数据写工具不得出现在工具列表。
+- `FR-AS-030` v1 写工具限定为 `templates_save`、`inventory_save_material`、`inventory_import_materials`（逐项审批的批量导入）、`inventory_apply_adjustment` 与 `print_execute`；删除、归档、数据目录、归档导入/替换、备份恢复与模板元数据写工具不得出现在工具列表。
 - `FR-AS-031` 写工具必须由 AI SDK `toolApproval` 在执行前暂停；审批绑定会话、工具、输入摘要、目标存储与必要的 artifact/打印机信息，单次使用，10 分钟过期；重复确认返回已记录结果；取消或过期不改业务数据。
 - `FR-AS-032` 审批卡展示工具、输入摘要、目标存储、预览 artifact（无 artifact 时显示明确回退）与修订/基线信息（可用时）；确认后只执行该工具；后续写工具必须重新审批。
 - `FR-AS-033` 保存模板必须使用现有 runtime store 的 revision/冲突语义；浏览器本地写入标注为本地数据，`server-http` 写入标注为 DEVD 数据。冲突保留候选并显示可重试状态。
@@ -131,7 +131,7 @@
 - 模板候选生成、校验、预览与审批保存（浏览器本地或 DEVD）。
 - 批量文本/CSV 结构化、字段映射、问题行与应用。
 - 模板、打印机、artifact、库存、状态的只读问答与引用。
-- 库存物料保存与库存调整（审批）。
+- 库存物料保存、逐项审批的批量导入与库存调整（审批）。
 - browser-direct 打印与 server-http 打印（审批、先预览）。
 - 配置、用量、审计、保留与清空。
 - `browser-static`、`server-http` 与 `demo` 的运行面差异。

@@ -30,7 +30,7 @@
 - `server-http` MUST 复用同一 harness；工具经现有 runtime store 访问 DEVD；MUST NOT 启动 server assistant runtime 或读取 `ai.json`。
 - `demo` MUST 使用脚本化 Mock 回复、工具卡与审批结果；MUST NOT 读取真实配置、密钥或数据目录，MUST NOT 发起网络请求。
 - `demo` MUST 提供可切换的场景预设，覆盖运行态（就绪/生成中/中断）、错误态（provider 400/状态读取失败）、门禁态（待审批/无预览/已确认）、未配置、用量预算与批量整理；每个预设 MUST 说明它证明的界面契约。
-- 场景预设 MUST 由一份共享注册表驱动，`/inspector?preset=<id>`、`?demo=true&preset=<id>` 与 Storybook 必须读取同一份数据；预设 MUST 固定单一状态，MUST NOT 被自由 demo 的脚本化回合推进。
+- 场景预设 MUST 由一份共享注册表驱动，`/inspector?demo=true&preset=<id>`、`?demo=true&preset=<id>` 与 Storybook 必须读取同一份数据；预设 MUST 固定单一状态，MUST NOT 被自由 demo 的脚本化回合推进。
 - `?demo=true` 页面 MUST 自身暴露场景入口（header 场景选择器与「场景说明」），MUST NOT 只依赖手写 query 参数才能看到其它场景。
 - provider 不可用、CORS 被拒绝或配置无效时，历史会话 MUST 仍可读，提交 MUST 禁用，并 MUST 给出分类错误与修复入口。
 
@@ -89,7 +89,7 @@
 
 ### REQ-ASSISTANT-008 — 诊断与引用
 
-- 助手 MUST 能读取模板列表/详情、打印机列表/探测、artifact 列表/详情、库存列表/详情与运行时状态；`server-http` 经 DEVD，`browser-static` 经浏览器本地 store。
+- 助手 MUST 能读取模板列表/详情、打印机列表/探测、artifact 详情、库存列表/详情与运行时状态；`server-http` 经 DEVD，`browser-static` 经浏览器本地 store。
 - 回答 MUST 引用工具实际返回的记录 ID、状态字段与站内链接；无法取得状态时 MUST 明确说明，MUST NOT 编造。
 - 只读工具结果 MUST 携带稳定记录 ID、状态字段与站内链接（如 `id`、`artifactId`、`link`、`pngUrl`/`svgUrl`），并 MUST 原样保留到消息投影；回答正文引用哪些记录由模型负责，工具层不保证措辞。
 - 同一打印机探测 MUST 至少间隔 10 秒；v1 MUST NOT 启用 Web 搜索，未配置时 MUST NOT 声称已搜索。

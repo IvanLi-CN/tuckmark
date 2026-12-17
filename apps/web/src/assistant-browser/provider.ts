@@ -43,13 +43,22 @@ export function createBrowserProvider(config: BrowserProviderConfig) {
     name: "tuckmark-browser",
     baseURL: config.baseUrl,
     apiKey: config.apiKey,
+    // Usage is opt-in on this adapter: without it the finish chunk carries no
+    // counts, so the per-turn token budget never fires and the ledger records
+    // zeros for every step.
+    includeUsage: true,
   })
 }
 
 function classifyProviderError(error: unknown): ProviderTestResult {
   const message = error instanceof Error ? error.message : String(error)
   const lower = message.toLowerCase()
+  // The SDK carries the HTTP status on the error and the provider's own body
+  // need not repeat it, so a plain 429 or 401 would otherwise be unknown.
+  const status = (error as { statusCode?: unknown } | null)?.statusCode
   if (
+    status === 401 ||
+    status === 403 ||
     lower.includes("401") ||
     lower.includes("incorrect api key") ||
     lower.includes("unauthorized")
@@ -61,7 +70,7 @@ function classifyProviderError(error: unknown): ProviderTestResult {
       hint: "检查 API key 是否有效，以及它是否属于当前 baseUrl。",
     }
   }
-  if (lower.includes("429") || lower.includes("rate limit")) {
+  if (status === 429 || lower.includes("429") || lower.includes("rate limit")) {
     return {
       ok: false,
       code: "provider-rate-limit",

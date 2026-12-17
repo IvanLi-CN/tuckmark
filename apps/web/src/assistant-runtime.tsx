@@ -46,6 +46,14 @@ export function useWorkbenchAssistantRuntime(): WorkbenchAssistantRuntime | null
 let panelOpenRequests = 0
 const panelOpenListeners = new Set<() => void>()
 
+/** Module-level identity: an inline arrow would resubscribe on every render. */
+const subscribePanelOpenRequests = (listener: () => void): (() => void) => {
+  panelOpenListeners.add(listener)
+  return () => {
+    panelOpenListeners.delete(listener)
+  }
+}
+
 /** Ask the shell to open the floating panel on the next render. */
 export function requestAssistantPanelOpen(): void {
   panelOpenRequests += 1
@@ -56,12 +64,7 @@ export function requestAssistantPanelOpen(): void {
 
 export function useAssistantPanelOpenRequests(): number {
   return React.useSyncExternalStore(
-    (listener) => {
-      panelOpenListeners.add(listener)
-      return () => {
-        panelOpenListeners.delete(listener)
-      }
-    },
+    subscribePanelOpenRequests,
     () => panelOpenRequests,
     () => 0
   )

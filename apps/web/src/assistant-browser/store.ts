@@ -39,8 +39,8 @@ type StoreName =
 type MessageRecord = {
   conversationId: string
   messages: unknown[]
-  /** Assistant message the user interrupted; the next finished turn clears it. */
-  abortedMessageId?: string | null
+  /** Assistant messages the user interrupted; each keeps its partial text. */
+  abortedMessageIds?: string[]
 }
 
 type UsageRecord = BrowserUsage & { id: "usage" }
@@ -312,28 +312,28 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
 
   async loadMessageRecord(conversationId: string): Promise<{
     messages: unknown[]
-    abortedMessageId: string | null
+    abortedMessageIds: string[]
   }> {
     const { store, transaction } = await this.store("messages")
     const value = (await request(store.get(conversationId))) as MessageRecord | undefined
     await transactionDone(transaction)
     return {
       messages: value?.messages ?? [],
-      abortedMessageId: value?.abortedMessageId ?? null,
+      abortedMessageIds: value?.abortedMessageIds ?? [],
     }
   }
 
   async saveMessages(
     conversationId: string,
     messages: readonly unknown[],
-    abortedMessageId: string | null = null
+    abortedMessageIds: readonly string[] = []
   ): Promise<void> {
     const database = await this.open()
     const transaction = database.transaction(["messages", "conversations"], "readwrite")
     const record: MessageRecord = {
       conversationId,
       messages: [...messages],
-      abortedMessageId,
+      abortedMessageIds: [...abortedMessageIds],
     }
     const conversation = (await request(
       transaction.objectStore("conversations").get(conversationId)

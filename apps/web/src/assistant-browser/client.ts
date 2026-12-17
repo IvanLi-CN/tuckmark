@@ -80,8 +80,8 @@ type Runtime = {
   job: { id: string | null }
   sequence: number
   unsubscribe: (() => void)[]
-  /** Assistant message the user aborted, so the projection can say so. */
-  abortedMessageId: string | null
+  /** Assistant messages the user aborted, so the projection can say so. */
+  abortedMessageIds: readonly string[]
 }
 
 export type BrowserAssistantClientOptions = {
@@ -390,7 +390,7 @@ function mapMessage(
   message: UIMessage,
   index: number,
   running: boolean,
-  abortedMessageId: string | null
+  abortedMessageIds: ReadonlySet<string>
 ): AssistantMessage {
   const parts = message.parts
     .map(mapPart)
@@ -409,7 +409,7 @@ function mapMessage(
     // An aborted turn keeps its partial text, so the abort flag outranks the
     // parts: without it a stopped answer would be projected as complete.
     status:
-      message.id === abortedMessageId && !running
+      abortedMessageIds.has(message.id) && !running
         ? "aborted"
         : hasToolError && !running
           ? "failed"
@@ -453,10 +453,19 @@ function mapTurns(messages: AssistantMessage[], chatError?: unknown): AssistantT
               : assistant.status === "aborted"
                 ? "aborted"
                 : "completed",
-        // One assistant message is one model step; its own parts count the
-        // tool calls that step dispatched.
+        // One assistant message is one model step; its parts count the tool
+        // calls that step dispatched, in both the shapes a call takes: still
+        // awaiting its result, or already carrying one.
         modelSteps: 1,
-        toolCalls: assistant.parts.filter((part) => part.type === "tool-call").length,
+        toolCalls: new Set(
+          assistant.parts.flatMap((part) =>
+            part.type === "tool-call"
+              ? [part.id]
+              : part.type === "tool-result"
+                ? [part.toolCallId]
+                : []
+          )
+        ).size,
         startedAt: now,
         settledAt: assistant.status === "streaming" ? null : now,
       },
@@ -636,7 +645,7 @@ export class BrowserAssistantClient implements AssistantClient {
         job,
         sequence: 0,
         unsubscribe: unsubscribers,
-        abortedMessageId: record.abortedMessageId,
+        abortedMessageIds: record.abortedMessageIds,
       }
     })()
     // A failed first load (blocked IndexedDB, missing conversation) must not
@@ -720,9 +729,17 @@ export class BrowserAssistantClient implements AssistantClient {
     if (!isError) {
       this.providerErrors.delete(conversationId)
     }
-    const abortedMessageId = isAbort ? lastAssistantMessageId(messages) : null
+    const pending = this.runtimes.get(conversationId)
+    const runtime = pending ? await pending.catch(() => null) : null
+    // Carry every marker whose message is still in the transcript: a later turn
+    // finishing does not make an earlier stopped answer complete.
+    const present = new Set(messages.map((message) => message.id))
+    const carried = (runtime?.abortedMessageIds ?? []).filter((id) => present.has(id))
+    const abortedId = isAbort ? lastAssistantMessageId(messages) : null
+    const abortedMessageIds =
+      abortedId === null || carried.includes(abortedId) ? carried : [...carried, abortedId]
     try {
-      await this.store.saveMessages(conversationId, messages, abortedMessageId)
+      await this.store.saveMessages(conversationId, messages, abortedMessageIds)
     } catch (error) {
       // The user can delete the conversation while its turn is still streaming:
       // the deletion wins and there is no row left to update.
@@ -736,13 +753,9 @@ export class BrowserAssistantClient implements AssistantClient {
         return
       }
     }
-    // The snapshot reads the flag from the runtime, so an abort in this page
+    // The snapshot reads the markers from the runtime, so an abort in this page
     // shows before the next reload re-reads the record.
-    const pendingRuntime = this.runtimes.get(conversationId)
-    if (pendingRuntime) {
-      const runtime = await pendingRuntime.catch(() => null)
-      if (runtime) runtime.abortedMessageId = abortedMessageId
-    }
+    if (runtime) runtime.abortedMessageIds = abortedMessageIds
     await this.settleJob(
       conversationId,
       jobId,
@@ -906,8 +919,9 @@ export class BrowserAssistantClient implements AssistantClient {
   async getSnapshot(conversationId: string): Promise<AssistantSnapshot> {
     const runtime = await this.ensureRuntime(conversationId)
     const running = runtime.chat.status === "streaming" || runtime.chat.status === "submitted"
+    const abortedMessageIds = new Set(runtime.abortedMessageIds)
     const messages = runtime.chat.messages.map((message, index) =>
-      mapMessage(message, index, running, runtime.abortedMessageId)
+      mapMessage(message, index, running, abortedMessageIds)
     )
     await this.syncApprovals(conversationId, runtime.chat.messages)
     const approvals = await this.store.listApprovals(conversationId)
@@ -1322,20 +1336,25 @@ export class BrowserAssistantClient implements AssistantClient {
       }
       // Resuming the tool is a turn of its own: its job row must exist before the
       // response can restart the stream, or a fast completion would settle the
-      // id the runtime still held and leave this run unclaimed forever.
-      const resumed: BrowserJob | null = approved
-        ? {
-            id: createId(),
-            conversationId,
-            requestId: createId(),
-            tabId: this.tabId,
-            pageId: this.pageId,
-            status: "running",
-            startedAt: Date.now(),
-            settledAt: null,
-            errorCode: null,
-          }
-        : null
+      // id the runtime still held and leave this run unclaimed forever. A step
+      // can pause on several approvals and the model resumes once, after the
+      // last response, so every confirmation after the first shares the row the
+      // first one opened; a row per confirmation would leave all but the last
+      // one running for good.
+      const resumed: BrowserJob | null =
+        approved && !this.activeJobs.has(conversationId)
+          ? {
+              id: createId(),
+              conversationId,
+              requestId: createId(),
+              tabId: this.tabId,
+              pageId: this.pageId,
+              status: "running",
+              startedAt: Date.now(),
+              settledAt: null,
+              errorCode: null,
+            }
+          : null
       if (resumed) {
         await this.store.saveJob(resumed)
         runtime.job.id = resumed.id
@@ -1350,8 +1369,9 @@ export class BrowserAssistantClient implements AssistantClient {
       } catch (error) {
         // The response never reached the stream, so nothing ran: settle this
         // attempt's job and hand the approval back for the user to retry.
-        if (resumed) {
-          await this.settleJob(conversationId, resumed.id, "failed", "tool-error").catch(() => {})
+        const openJobId = this.activeJobs.get(conversationId) ?? null
+        if (openJobId) {
+          await this.settleJob(conversationId, openJobId, "failed", "tool-error").catch(() => {})
         }
         await this.store
           .updateApproval(approvalId, { status: "pending", result: null })
