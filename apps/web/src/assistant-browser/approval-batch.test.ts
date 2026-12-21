@@ -48,6 +48,34 @@ describe("inventory import batch", () => {
     expect(() => readInventoryImportItems({ items: ["not-an-object"] })).toThrow("不是对象")
   })
 
+  it("reads a positive quantity and rejects values that cannot be stock", () => {
+    const [item] = readInventoryImportItems({
+      items: [material("TPS62933DRLR", { quantity: "39" })],
+    })
+    expect(item?.quantity).toBe(39)
+    expect(readInventoryImportItems({ items: [material("TPS62933DRLR")] })[0]?.quantity).toBeNull()
+    expect(() =>
+      readInventoryImportItems({ items: [material("TPS62933DRLR", { quantity: 0 })] })
+    ).toThrow("quantity 必须是正整数")
+    expect(() =>
+      readInventoryImportItems({ items: [material("TPS62933DRLR", { quantity: 1.5 })] })
+    ).toThrow("quantity 必须是正整数")
+    expect(() =>
+      readInventoryImportItems({ items: [material("TPS62933DRLR", { quantity: "many" })] })
+    ).toThrow("quantity 必须是正整数")
+    expect(() =>
+      readInventoryImportItems({ items: [material("TPS62933DRLR", { quantity: "0x10" })] })
+    ).toThrow("quantity 必须是正整数")
+    expect(() =>
+      readInventoryImportItems({ items: [material("TPS62933DRLR", { quantity: "1e2" })] })
+    ).toThrow("quantity 必须是正整数")
+    expect(() =>
+      readInventoryImportItems({
+        items: [material("TPS62933DRLR", { quantity: Number.MAX_SAFE_INTEGER + 1 })],
+      })
+    ).toThrow("quantity 必须是正整数")
+  })
+
   it("builds one row per item with a stable id and every non-empty field", () => {
     const batch = buildInventoryImportBatch(
       readInventoryImportItems({
@@ -76,6 +104,17 @@ describe("inventory import batch", () => {
         },
       },
     ])
+  })
+
+  it("shows the inbound quantity on the approval row", () => {
+    const batch = buildInventoryImportBatch(
+      readInventoryImportItems({
+        items: [material("TPS62933DRLR", { packageName: "SOT-583", quantity: 39 })],
+      }),
+      null
+    )
+    expect(batch.items[0]?.fields).toMatchObject({ quantity: "39" })
+    expect(batch.items[0]?.detail).toContain("数量 39")
   })
 
   it("counts unmarked rows as add", () => {
@@ -111,7 +150,7 @@ describe("inventory import batch", () => {
     )
     expect(save).toHaveBeenCalledTimes(1)
     expect(save.mock.calls[0]?.[0]).toMatchObject({ fullName: "C" })
-    expect(outcome.saved).toEqual([{ id: "material-C", fullName: "C" }])
+    expect(outcome.saved).toEqual([{ id: "material-C", fullName: "C", quantity: null }])
     expect(outcome.skipped).toEqual([{ label: "A", reason: "重复型号" }])
     expect(outcome.problems).toEqual([{ label: "B", reason: null }])
   })
@@ -130,8 +169,65 @@ describe("inventory import batch", () => {
     // An unmarked row counts as add in the tally and in the card, so the write
     // has to agree instead of refusing the row the user never touched.
     expect(save).toHaveBeenCalledTimes(1)
-    expect(outcome.saved).toEqual([{ id: "material-B", fullName: "B" }])
+    expect(outcome.saved).toEqual([{ id: "material-B", fullName: "B", quantity: null }])
     expect(outcome.skipped).toEqual([{ label: "A", reason: null }])
+  })
+
+  it("adds the inbound quantity after saving a row", async () => {
+    const items = readInventoryImportItems({
+      items: [material("TPS62933DRLR", { quantity: 39 })],
+    })
+    const save = vi.fn(async (item: { fullName: string }) => ({
+      id: `material-${item.fullName}`,
+      fullName: item.fullName,
+    }))
+    const restock = vi.fn(async (_item: unknown, stored: { id: string; fullName: string }) => ({
+      ...stored,
+    }))
+    const outcome = await runInventoryImport(items, [], save, restock)
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(restock).toHaveBeenCalledTimes(1)
+    expect(restock.mock.calls[0]?.[1]).toEqual({
+      id: "material-TPS62933DRLR",
+      fullName: "TPS62933DRLR",
+    })
+    expect(outcome.saved).toEqual([
+      { id: "material-TPS62933DRLR", fullName: "TPS62933DRLR", quantity: 39 },
+    ])
+  })
+
+  it("refuses a quantity row when the batch has no stock writer", async () => {
+    const items = readInventoryImportItems({
+      items: [material("TPS62933DRLR", { quantity: 39 })],
+    })
+    const save = vi.fn(async (item: { fullName: string }) => ({
+      id: `material-${item.fullName}`,
+      fullName: item.fullName,
+    }))
+    await expect(runInventoryImport(items, [], save)).rejects.toThrow("没有配置入库数量写入")
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it("reports the saved material when the stock adjustment fails", async () => {
+    const items = readInventoryImportItems({
+      items: [material("TPS62933DRLR", { quantity: 39 })],
+    })
+    const save = vi.fn(async (item: { fullName: string }) => ({
+      id: `material-${item.fullName}`,
+      fullName: item.fullName,
+    }))
+    const restock = vi.fn(async () => {
+      throw new Error("DEVD unavailable")
+    })
+    const failure = await runInventoryImport(items, [], save, restock).then(
+      () => null,
+      (error: unknown) => error as Error
+    )
+    expect(failure?.message).toContain("DEVD unavailable")
+    expect(failure?.message).toContain("material-TPS62933DRLR")
+    expect(failure?.message).toContain("库存调整可能未生效")
+    expect(failure?.message).toContain("重试该行时带上该物料 id")
+    expect(save).toHaveBeenCalledTimes(1)
   })
 
   // A verdict set naming a row this batch does not have, repeating a row or

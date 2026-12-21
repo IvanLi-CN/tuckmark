@@ -148,6 +148,25 @@ test.describe("browser assistant approvals", () => {
       await provider.close()
     }
   })
+
+  test("approves inventory_import_materials and records the row quantity", async ({ page }) => {
+    const provider = await startToolProvider("inventory_import_materials")
+    try {
+      await page.goto("/system")
+      await saveProvider(page, provider.baseUrl, "e2e-import-secret")
+      await sendToAssistant(page, "导入 E2E 订单里的物料和数量")
+      await expect(page.getByText("1 项待确认")).toBeVisible({ timeout: 15_000 })
+      await expect(page.getByText("1 个物料 · e2e-orders.xlsx")).toBeVisible()
+      await expect(page.getByText(/数量 39/u)).toBeVisible()
+      await page.getByRole("button", { name: "确认导入 1 项" }).click()
+      await expect(page.getByText("saved", { exact: true })).toBeVisible({ timeout: 15_000 })
+      await page.goto("/inventory")
+      const row = page.locator(".tm-inventory__row").filter({ hasText: "E2E Imported Material" })
+      await expect(row).toContainText("39", { timeout: 15_000 })
+    } finally {
+      await provider.close()
+    }
+  })
 })
 
 test.describe("browser assistant turn control", () => {
