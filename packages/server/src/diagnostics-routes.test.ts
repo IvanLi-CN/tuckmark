@@ -25,7 +25,13 @@ const SENTINELS = [
 
 async function startDiagnosticsApp(root: string) {
   const dataService = new DevdDataService(root)
-  const diagnosticsService = new DevdDiagnosticsService(dataService.dataDirectory)
+  // Pin the clock to the date the fixtures use so daily log file names stay
+  // deterministic, and advance one tick per read so same-day events keep their
+  // arrival order instead of falling back to id tie-breaking.
+  let now = Date.parse("2026-12-17T08:00:00.000Z")
+  const diagnosticsService = new DevdDiagnosticsService(dataService.dataDirectory, {
+    now: () => (now += 1),
+  })
   const app = createApp(undefined, { devdDataService: dataService, diagnosticsService })
   const server = app.listen(0)
   cleanup.push(
