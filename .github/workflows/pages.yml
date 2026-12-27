@@ -17,7 +17,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -70,12 +70,14 @@ jobs:
           TUCKMARK_WEB_SURFACE: browser-static
         run: bun run build:web:pages
       - name: Upload EdgeOne site artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: pages-site
           path: apps/web/dist
           if-no-files-found: error
       - uses: actions/upload-pages-artifact@v3
+        continue-on-error: true
         with:
           path: apps/web/dist
 
@@ -93,11 +95,14 @@ jobs:
     name: Pages EdgeOne Deploy
     needs: build
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: refs/heads/main
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: pages-site

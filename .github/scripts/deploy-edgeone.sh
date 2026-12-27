@@ -145,19 +145,13 @@ retryable_preflight_failure() {
       continue
     fi
 
-    if (( saw_transport_failure == 1 )); then
-      if printf '%s\n' "${normalized_line}" | grep -Eiq \
-        '^[[:space:]]*Deployment failed: Invalid EDGEONE_PAGES_API_TOKEN\.[[:space:]]*(Please provide a valid API token with --token or login first with "edgeone login"\. For more information, please refer to https://edgeone\.ai/document/[0-9]+)?[[:space:]]*$'; then
-        continue
-      fi
-      return 1
+    if printf '%s\n' "${normalized_line}" | grep -Eiq \
+      '^[[:space:]]*Deployment failed: Invalid EDGEONE_PAGES_API_TOKEN\.[[:space:]]*(Please provide a valid API token with --token or login first with "edgeone login"\. For more information, please refer to https://edgeone\.ai/document/[0-9]+)?[[:space:]]*$'; then
+      continue
     fi
 
     if printf '%s\n' "${normalized_line}" | grep -Eiq \
       '^[[:space:]]*check and set region failed:[[:space:]]*(AxiosError:[[:space:]]+timeout([[:space:]]+of[[:space:]]+[0-9]+ms[[:space:]]+exceeded)?|AxiosError:[[:space:]]+Network Error|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|socket hang up)[[:space:]]*$'; then
-      if (( saw_preflight_context == 0 )); then
-        return 1
-      fi
       saw_transport_failure=1
       continue
     fi

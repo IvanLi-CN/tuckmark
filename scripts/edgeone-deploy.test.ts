@@ -37,6 +37,11 @@ if (( count <= fail_until )); then
       echo "[cli] check and set region failed: AxiosError: timeout of 15000ms exceeded" >&2
       echo "[cli] Deployment failed: Invalid EDGEONE_PAGES_API_TOKEN." >&2
       ;;
+    preflight-reordered)
+      echo "[cli] Deployment failed: Invalid EDGEONE_PAGES_API_TOKEN." >&2
+      echo "[cli] check and set region failed: AxiosError: timeout of 15000ms exceeded" >&2
+      echo "[cli] Using provided API token for deployment..."
+      ;;
     post-deploy)
       echo "[cli] Validating API endpoint..."
       echo "[cli] Uploading folder to EdgeOne COS..."
@@ -136,6 +141,18 @@ describe("EdgeOne deploy helper", () => {
     expect(result.stderr).toContain("EdgeOne preflight attempt 2 failed")
   })
 
+  it("retries preflight transport failures when output lines arrive out of order", async () => {
+    const fixture = await createFixture()
+    const result = runDeploy(fixture, {
+      EDGEONE_MAX_ATTEMPTS: "2",
+      EDGEONE_TEST_FAIL_UNTIL: "1",
+      EDGEONE_TEST_FAILURE_STAGE: "preflight-reordered",
+    })
+
+    expect(result.status).toBe(0)
+    expect((await readFile(fixture.countFile, "utf8")).trim()).toBe("2")
+  })
+
   it("stops without retry after remote deployment side effects", async () => {
     const fixture = await createFixture()
     const result = runDeploy(fixture, {
@@ -221,5 +238,19 @@ describe("EdgeOne deploy helper", () => {
     expect(result.status).toBe(0)
     expect((await readFile(fixture.countFile, "utf8")).trim()).toBe("1")
     expect(result.stderr).toContain("treating CLI success as authoritative")
+  })
+
+  it("does not retry when output capture fails and the CLI also fails", async () => {
+    const fixture = await createFixture()
+    const result = runDeploy(fixture, {
+      EDGEONE_TEE_BIN: fixture.failingTeePath,
+      EDGEONE_TEST_FAIL_UNTIL: "1",
+      EDGEONE_TEST_FAILURE_STAGE: "post-deploy",
+    })
+
+    expect(result.status).toBe(7)
+    expect((await readFile(fixture.countFile, "utf8")).trim()).toBe("1")
+    expect(result.stderr).toContain("EDGEONE_FAILURE_CLASS=deployment_ambiguous")
+    expect(result.stderr).toContain("output capture failed")
   })
 })
