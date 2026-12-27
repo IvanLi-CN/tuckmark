@@ -11,7 +11,7 @@
 
 - 设计提案（`docs/design/command-palette.html`）经 owner 评审通过后整理为 `SPEC.md` 与 `contracts/capability-matrix.md`。
 - 关键边界由 ADR 0006 记录：命令面板是启动器而非第二套聊天表面；附件在浏览器本地解析、不做服务端上传；CLI / AI 助手 / 命令面板共用 `packages/core` 的纯数据能力注册表；复杂与破坏性动作只做 handoff。
-- 术语已同步至 `GLOSSARY.md`：`command palette`、`palette action`、`capability registry`、`assistant launch handoff`、`assistant attachment`。
+- 术语已同步至 `GLOSSARY.md`：`command palette`、`palette action`、`capability registry`、`assistant launch handoff`、`assistant attachment`、`palette handoff state`。
 - 产品入口与能力全景已同步至 `PRODUCT.md`、`PRD.md` 与 `DESIGN.md`；详细需求留在本主题 `SPEC.md`，不复制到 PRD。
 
 ## Related Changes

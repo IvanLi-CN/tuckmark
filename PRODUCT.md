@@ -41,7 +41,7 @@ The shell uses a single route tree and a single layout contract:
 - middle: routed workspace content
 - bottom: shared status footer
 
-The shell also exposes the command palette as a keyboard-first overlay, not a route page. It searches and navigates, runs safe actions, and launches an assistant conversation with locally parsed attachments; it does not own conversation state or add a server upload endpoint. Capability support across the CLI, the in-product assistant, and the command palette is declared once in the capability registry and projected as the capability matrix.
+The shell also exposes the command palette as a keyboard-first overlay, not a route page. It searches and navigates, runs read-only or single-step confirmed actions, hands complex or destructive actions to canonical surfaces, and launches an assistant conversation with locally parsed attachments; it does not own conversation state or add a server upload endpoint. Capability support across the CLI, the in-product assistant, and the command palette is declared once in the capability registry and projected as the capability matrix.
 
 The `templates`, `canvas`, and `inventory` pages are the formal production
 workspaces. They share the same print artifact seam even though they expose
