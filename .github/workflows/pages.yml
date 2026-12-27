@@ -17,7 +17,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -69,7 +69,15 @@ jobs:
         env:
           TUCKMARK_WEB_SURFACE: browser-static
         run: bun run build:web:pages
+      - name: Upload EdgeOne site artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: pages-site
+          path: apps/web/dist
+          if-no-files-found: error
       - uses: actions/upload-pages-artifact@v3
+        continue-on-error: true
         with:
           path: apps/web/dist
 
@@ -82,3 +90,33 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  deploy_edgeone:
+    name: Pages EdgeOne Deploy
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pages-site
+          path: apps/web/dist
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - name: Stage EdgeOne artifact outside repository
+        run: |
+          edgeone_artifact_dir="$(mktemp -d "$RUNNER_TEMP/edgeone-site.XXXXXX")"
+          cp -R apps/web/dist/. "$edgeone_artifact_dir/"
+          echo "EDGEONE_ARTIFACT_DIR=$edgeone_artifact_dir" >> "$GITHUB_ENV"
+      - name: Deploy to EdgeOne Makers direct-upload project
+        env:
+          EDGEONE_API_TOKEN: ${{ secrets.EDGEONE_API_TOKEN }}
+          EDGEONE_PROJECT_NAME: ${{ vars.EDGEONE_PROJECT_NAME }}
+        run: bash .github/scripts/deploy-edgeone.sh "$EDGEONE_ARTIFACT_DIR" "$EDGEONE_PROJECT_NAME" pages-production

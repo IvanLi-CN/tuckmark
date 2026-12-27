@@ -303,6 +303,49 @@ describe("Pages workflow metadata", () => {
     expect(pagesWorkflow).toContain("ref: refs/heads/main")
     expect(pagesWorkflow).toContain("inputs.release_tag != ''")
   })
+
+  it("deploys the same static site artifact to EdgeOne Makers", () => {
+    const buildJob = pagesWorkflow.slice(
+      pagesWorkflow.indexOf("  build:"),
+      pagesWorkflow.indexOf("\n  deploy:")
+    )
+    const edgeOneUploadStep = buildJob.slice(
+      buildJob.indexOf("- name: Upload EdgeOne site artifact"),
+      buildJob.indexOf("- uses: actions/upload-pages-artifact@v3")
+    )
+    const pagesUploadStep = buildJob.slice(
+      buildJob.indexOf("- uses: actions/upload-pages-artifact@v3")
+    )
+    const deployEdgeOneJob = pagesWorkflow.slice(pagesWorkflow.indexOf("  deploy_edgeone:"))
+
+    expect(pagesWorkflow).toContain("cancel-in-progress: false")
+    expect(buildJob).toContain("actions/upload-artifact@v4")
+    expect(edgeOneUploadStep).toContain("name: pages-site")
+    expect(edgeOneUploadStep).toContain("path: apps/web/dist")
+    expect(edgeOneUploadStep).toContain("if-no-files-found: error")
+    expect(edgeOneUploadStep).toContain("continue-on-error: true")
+    expect(pagesUploadStep).toContain("continue-on-error: true")
+    expect(deployEdgeOneJob).toContain("name: Pages EdgeOne Deploy")
+    expect(deployEdgeOneJob).toContain("needs: build")
+    expect(deployEdgeOneJob).toContain("if: github.ref == 'refs/heads/main'")
+    expect(deployEdgeOneJob).toContain("permissions:\n      contents: read")
+    expect(deployEdgeOneJob).not.toContain("pages: write")
+    expect(deployEdgeOneJob).not.toContain("id-token: write")
+    expect(deployEdgeOneJob).toContain("persist-credentials: false")
+    expect(deployEdgeOneJob).toContain("actions/download-artifact@v4")
+    expect(deployEdgeOneJob).toContain("name: pages-site")
+    expect(deployEdgeOneJob).toContain("path: apps/web/dist")
+    expect(deployEdgeOneJob).toContain('mktemp -d "$RUNNER_TEMP/edgeone-site.XXXXXX"')
+    expect(deployEdgeOneJob).toContain('cp -R apps/web/dist/. "$edgeone_artifact_dir/"')
+    expect(deployEdgeOneJob).toContain(".github/scripts/deploy-edgeone.sh")
+    expect(deployEdgeOneJob).toContain("EDGEONE_API_TOKEN: $" + "{{ secrets.EDGEONE_API_TOKEN }}")
+    expect(deployEdgeOneJob).toContain(
+      "EDGEONE_PROJECT_NAME: $" + "{{ vars.EDGEONE_PROJECT_NAME }}"
+    )
+    expect(deployEdgeOneJob).toContain(
+      'bash .github/scripts/deploy-edgeone.sh "$EDGEONE_ARTIFACT_DIR" "$EDGEONE_PROJECT_NAME" pages-production'
+    )
+  })
 })
 
 describe("Release workflow Pages redeploy", () => {
