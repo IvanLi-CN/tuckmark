@@ -303,6 +303,19 @@ describe("Pages workflow metadata", () => {
     expect(pagesWorkflow).toContain("ref: refs/heads/main")
     expect(pagesWorkflow).toContain("inputs.release_tag != ''")
   })
+
+  it("deploys the same static site artifact to EdgeOne Makers", () => {
+    expect(pagesWorkflow).toContain("actions/upload-artifact@v4")
+    expect(pagesWorkflow).toContain("name: pages-site")
+    expect(pagesWorkflow).toContain("deploy_edgeone:")
+    expect(pagesWorkflow).toContain("name: Pages EdgeOne Deploy")
+    expect(pagesWorkflow).toContain("actions/download-artifact@v4")
+    expect(pagesWorkflow).toContain('mktemp -d "$RUNNER_TEMP/edgeone-site.XXXXXX"')
+    expect(pagesWorkflow).toContain(".github/scripts/deploy-edgeone.sh")
+    expect(pagesWorkflow).toContain("EDGEONE_API_TOKEN: $" + "{{ secrets.EDGEONE_API_TOKEN }}")
+    expect(pagesWorkflow).toContain("EDGEONE_PROJECT_NAME: $" + "{{ vars.EDGEONE_PROJECT_NAME }}")
+    expect(pagesWorkflow).toContain("if: github.ref == 'refs/heads/main'")
+  })
 })
 
 describe("Release workflow Pages redeploy", () => {

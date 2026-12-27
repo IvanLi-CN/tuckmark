@@ -39,6 +39,16 @@ Pages is independent from GitHub Release publication. Mainline pushes produce
 the default owner-facing Pages deployment, while release publication dispatches
 the Pages workflow from `main` with a `release_tag` input so protected Pages
 environments never receive a tag deployment ref.
+The same workflow also deploys the exact same `apps/web/dist` artifact to the
+EdgeOne Makers direct-upload project named by the repository variable
+`EDGEONE_PROJECT_NAME`, using the `EDGEONE_API_TOKEN` secret. The EdgeOne job
+stages the artifact outside the repository before invoking the pinned EdgeOne
+CLI through `.github/scripts/deploy-edgeone.sh`. It deploys only from `main`
+pushes or main-ref dispatches, classifies provider failures by visible
+evidence, retries only bounded preflight transport failures, and stops for
+owner-led recovery once a deployment side effect may have occurred. Custom
+domain binding, certificates, and DNS cutover remain owner-side; the preset
+`*.edgeone.run` domain is token-gated and is not the public entrypoint.
 Owner-facing footer metadata follows one contract:
 
 - tagged deploys show the published release version and keep the build ref in
