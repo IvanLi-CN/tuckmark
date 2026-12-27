@@ -1052,7 +1052,7 @@
           <tr>
             <td><div class="cap-name">运行状态 / 打印路径状态</div></td>
             <td><div class="surface-cell"><span class="pill pill--direct">direct</span><span class="cell-detail"><code>printers</code>；无统一 status（诊断读取归 <code>system.diagnostics</code>）</span></div></td>
-            <td><div class="surface-cell"><span class="pill pill--direct">direct</span><span class="cell-detail"><code>runtime_status</code>（运行面、browser-direct、数据目录就绪；provider 状态由助手面板/系统页展示）</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">direct</span><span class="cell-detail"><code>runtime_status</code>（运行面、browser-direct、数据目录就绪；不含 provider 状态；palette AI 模式另行只读读取现有 assistant client）</span></div></td>
             <td><div class="surface-cell"><span class="pill pill--direct">direct</span><span class="cell-detail">只读状态摘要；设备抽屉/系统页另走动作</span></div></td>
             <td class="rule-cell">状态来自运行时能力，不在 UI 猜测。</td>
           </tr>
@@ -1096,7 +1096,7 @@
           <tr>
             <td><div class="cap-name">文件附件</div></td>
             <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">CLI 用各命令的文件路径参数，不使用助手附件</span></div></td>
-            <td><div class="surface-cell"><span class="pill pill--direct">direct</span><span class="cell-detail">文本 / Markdown / JSON / 表格 / PDF / 图片；本地解析；6 个 / 20 MB、PDF 40 页、表格 8 MB、40,000 / 120,000 字符</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">direct</span><span class="cell-detail">文本 / Markdown / JSON / 表格 / PDF / 图片；本地解析；6 个 / 20 MB、PDF 40 页、表格展开后 8 MB、40,000 / 120,000 字符</span></div></td>
             <td><div class="surface-cell"><span class="pill pill--launch">launch</span><span class="cell-detail">随启动交接；共享文件路由分派 JSON 模板包 / ZIP</span></div></td>
             <td class="rule-cell">无服务端上传；沿用 browser assistant attachments。</td>
           </tr>

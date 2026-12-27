@@ -29,7 +29,7 @@
 | 设备 | 刷新打印机列表 | `device.list_probe` | `run` | `device` | `direct` | 只读；显示结果或分类错误 |
 | 设备 | 探测当前设备 | `device.list_probe` | `run` | `device` | `direct` | 只读；与助手共享 10 秒探测节流 |
 | 设备 | 打开设备抽屉 | `device.select` | `run` | `read` | `direct` | UI 上下文动作；切换设备选择 |
-| 打印 | 打印当前预览… | `print.single_preview` | `run` | `device` | `confirm` | 无预览不出现；有预览但未选设备或路径不可用时禁用并说明原因 |
+| 打印 | 打印当前预览… | `print.single_preview` | `run` | `device` | `confirm` | 无预览不出现；有预览但未选设备或路径不可用时禁用并说明原因，提供打开设备抽屉或 `/system?panel=settings` 入口 |
 | 模板 | 导入模板包… | `template.import_package` | `handoff` | `write` | `handoff` | 选择 JSON → 校验 → 模板表面导入预览确认 |
 | 库存 | 新建物料 | `inventory.save_material` | `handoff` | `write` | `handoff` | 打开 `/inventory/new`；不在面板保存 |
 | 模板 | 打开模板归档 | `template.lifecycle` | `handoff` | `destructive` | `handoff` | 打开 `/system?panel=archived-templates`；不归档/删除 |
@@ -40,9 +40,9 @@
 | 系统 | 打开 AI 助手配置/用量 | `system.ai_settings` | `handoff` | `destructive` | `handoff` | 打开 `/system?panel=assistant`；不展示/修改密钥 |
 | AI | 向助手提问… | `assistant.conversation` | `launchAI` | `write` | `launch` | 创建新对话并提交 prompt/附件/上下文；后续业务写入按助手审批 |
 
-`effect` 是能力本身的最高影响级别；`handoff` 动作只打开目标表面，实际执行仍由目标表面确认。顶级动作目录列出独立命令；`launch` 能力由 AI 模式/`assistant.conversation` 承载，不重复列为独立命令。
+`effect` 是能力本身的最高影响级别；`handoff` 动作只打开目标表面，实际执行仍由目标表面确认。顶级动作目录列出独立命令；`assistant.conversation` 是唯一顶级 AI 启动入口，`template.generate_candidate` 与 `assistant.attachment` 的 `launch` 由 AI 模式承载，不重复列为独立命令。
 
-v1 命令面板 MUST NOT 内联提供：新建/编辑物料、库存调整、画布编辑、版本历史、批量表、归档/删除、数据目录授权/切换、备份/恢复、整库 ZIP 导入导出、诊断清理、助手历史清空、provider 配置/密钥表单。
+v1 命令面板 MUST NOT 内联提供：新建/编辑物料、库存调整、画布编辑、版本历史、批量表、归档/删除、数据目录授权/切换、备份/恢复、整库 ZIP 导入导出、诊断清理、助手历史清空、provider 配置/密钥表单、模板导出、artifact 预览/查看、Agent 导入。
 
 ## v1 handoff 目录
 
@@ -85,7 +85,7 @@ v1 命令面板 MUST NOT 内联提供：新建/编辑物料、库存调整、画
 | `batch.organize` | 数据与批量 · 批量数据整理 | `read` | `direct`：`batch-preview --csv` | `direct`：批量模式本地解析、映射并填表 | `handoff`：模板详情打开批量表 | 应用只填表；AI 批量整理走 `assistant.conversation` 启动 | 应用只填表，不打印、不写库；默认不触网 |
 | `batch.preview_print` | 数据与批量 · 批量预览/批量打印 | `device` | `direct`：`batch-preview`、`print --artifacts` | `unsupported`：只支持单 artifact 打印 | `handoff`：模板详情打开批量表 | 批量打印逐行预览 | 批量打印必须逐行预览与定位错误 |
 | `preview.artifact` | 预览与打印 · 预览/查看 artifact | `read` | `direct`：`preview`、`template-package preview`、`template-package packets` | `direct`：`templates_preview`；`artifacts_get` 仅 `browser-static` | `unsupported`：面板详情展示模板预览；artifact 查看在模板/画布页面 | — | 同一 artifact seam；预览失败不显示占位成功图 |
-| `print.single_preview` | 预览与打印 · 打印单个预览 | `device` | `direct`：`print --artifact`、`print --template`、`print --safe-text`、`template-package print` | `assistant-approval`：`print_execute`，需已有 artifact + printer | `confirm`：当前预览 + 已选设备 → 内联确认 | 无预览不出现；有预览但未选设备/路径不可用则禁用并说明原因 | 不自动打印、不静默切换打印路径 |
+| `print.single_preview` | 预览与打印 · 打印单个预览 | `device` | `direct`：`print --artifact`、`print --template`、`print --safe-text`、`template-package print` | `assistant-approval`：`print_execute`，需已有 artifact + printer | `confirm`：当前预览 + 已选设备 → 内联确认 | 无预览不出现；有预览但未选设备/路径不可用则禁用并说明原因，提供打开设备抽屉或 `/system?panel=settings` 入口 | 不自动打印、不静默切换打印路径 |
 | `device.list_probe` | 预览与打印 · 打印机列表/探测 | `device` | `direct`：`printers`、`probe` | `direct`：`printers_list`、`printers_probe`（只读，10 秒限流） | `direct`：刷新列表、探测当前设备 | 需提取共享探测节流 | 同一 10 秒节流与错误分类 |
 | `device.select` | 预览与打印 · 选择当前设备/打开设备抽屉 | `read` | `unsupported`：命令用 `--printer` 指定 | `unsupported`：工具显式传 `printerId` | `direct`：打开设备抽屉/切换选择 | 纯 UI 上下文操作 | 仅面板 |
 | `inventory.search` | 库存 · 搜索/查看物料 | `read` | `direct`：`inventory list`、`inventory show` | `direct`：`inventory_list`、`inventory_get` | `direct`：搜索并打开物料详情 | — | 同一物料记录、库存与链接 |
@@ -94,13 +94,13 @@ v1 命令面板 MUST NOT 内联提供：新建/编辑物料、库存调整、画
 | `inventory.binding_print` | 库存 · 模板绑定/库存标签打印 | `write` | `direct`：`inventory create --bindings`、`inventory update --bindings`、`inventory print` | `unsupported`：不管理绑定；打印仅经 `print_execute` | `handoff`：物料详情绑定/打印卡 | 绑定写入与打印共用库存/打印 seam | 绑定与库存打印属于库存工作区，不复制到面板 |
 | `inventory.archive` | 库存 · 归档/恢复/删除物料 | `destructive` | `direct`：`inventory archive`、`restore`、`delete` | `unsupported`：保存物料不归档/删除 | `handoff`：库存归档筛选 | 删除在详情页确认；CLI 显式命令直接执行 | 面板/助手不直接执行破坏性操作；Web 经页面确认；CLI 显式命令 |
 | `inventory.agent_import` | 库存 · Agent 导入工作流 | `write` | `direct`：`agent-import catalog`、`inventory`、`create`、`open`、`wait`、`fulfill` | `unsupported`：无 agent-import 工具 | `unsupported`：面板 v1 不承载 | 草案经 agent 确认页写入 | 复用确认页与事务写入，不在面板复制 |
-| `system.runtime_status` | 系统与数据 · 运行状态/打印路径状态 | `read` | `direct`：`printers`；无统一 status（诊断读取归 `system.diagnostics`） | `direct`：`runtime_status`（运行面、browser-direct、数据目录就绪；provider 状态由助手面板/`/system` 展示） | `direct`：面板内只读状态摘要；设备抽屉/系统页另走动作 | service-api 状态由 UI/footer 展示；`dataDirectoryReady` 仅 `browser-static` 有意义 | 状态来自运行时能力，不在 UI 猜测 |
+| `system.runtime_status` | 系统与数据 · 运行状态/打印路径状态 | `read` | `direct`：`printers`；无统一 status（诊断读取归 `system.diagnostics`） | `direct`：`runtime_status`（运行面、browser-direct、数据目录就绪；不含 provider 状态；palette AI 模式另行只读读取现有 assistant client） | `direct`：面板内只读状态摘要；设备抽屉/系统页另走动作 | service-api 状态由 UI/footer 展示；`dataDirectoryReady` 仅 `browser-static` 有意义 | 状态来自运行时能力，不在 UI 猜测 |
 | `system.app_settings` | 系统与数据 · 应用设置（BBOX、默认打印参数） | `write` | `unsupported`：渲染参数随命令传入 | `unsupported`：不写设置 | `handoff`：`/system?panel=settings` | 设置写入进系统页 | 不在面板直接改 |
 | `system.data_directory` | 系统与数据 · 数据目录/备份/恢复/整库 ZIP | `destructive` | `direct`：`config get-data-dir`、`set-data-dir` | `unsupported`：禁止数据目录/归档/备份工具 | `handoff`：`/system?panel=data-storage` | CLI 仅目录配置，无整库备份/恢复/导入导出 | 必须走已有确认、保护快照与写入租约 |
 | `system.diagnostics` | 系统与数据 · 诊断导出/清理 | `destructive` | `direct`：`diagnostics summary`、`query`、`manifest`（只读已导出文件） | `unsupported`：无专用诊断工具；运行状态走 `system.runtime_status` | `handoff`：`/system?panel=diagnostics` | Web 导出/清理在系统页确认；CLI 只读 | 导出与清理走页面确认 |
 | `system.ai_settings` | 系统与数据 · AI provider/用量/审计/清空历史 | `destructive` | `unsupported`：不适用 | `unsupported`：不写配置；运行状态走 `system.runtime_status`；用量/审计/清空在 `/system` | `handoff`：`/system?panel=assistant` | key 只在 IndexedDB；清空历史需页面二次确认 | 不在面板/助手直接改配置或清空 |
 | `assistant.conversation` | 助手与文件 · 发起/继续 AI 对话 | `write` | `unsupported`：确定性表面，不内嵌聊天 | `direct`：新建/切换/删除会话；重命名尚未接入 | `launch`：新对话（prompt + 附件）→ 打开助手 | 打开助手为 `ui.navigation` direct | 只启动一个助手表面，不复制流式/审批 UI |
-| `assistant.attachment` | 助手与文件 · 文件附件 | `read` | `unsupported`：CLI 用各命令的文件路径参数，不使用助手附件 | `direct`：文本/Markdown/JSON/表格/PDF/图片；本地解析；6 个/20 MB、PDF 40 页、表格 8 MB、40,000/120,000 字符 | `launch`：随 `assistant.conversation` 启动交接；文件路由由共享路由器分派 | 共享粘贴入口与文件级错误 UI 待补 | 无服务端上传；沿用 `assistant-browser/attachments` |
+| `assistant.attachment` | 助手与文件 · 文件附件 | `read` | `unsupported`：CLI 用各命令的文件路径参数，不使用助手附件 | `direct`：文本/Markdown/JSON/表格/PDF/图片；本地解析；6 个/20 MB、PDF 40 页、表格展开后 8 MB（未压缩）、40,000/120,000 字符 | `launch`：随 `assistant.conversation` 启动交接；文件路由由共享路由器分派 | 共享粘贴入口与文件级错误 UI 待补 | 无服务端上传；沿用 `assistant-browser/attachments` |
 | `ui.navigation` | 导航 · 页面与助手入口 | `read` | `unsupported`：不适用 | `unsupported`：只读问答与站内链接，不控制 UI | `direct`：页面与打开助手 | — | 纯 UI 能力，仅面板 |
 | `ui.search` | 搜索 · 页面/命令/模板/物料/最近模板 | `read` | `unsupported`：不适用 | `unsupported`：只读问答，不提供列表搜索 | `direct`：搜索并打开权威记录 | 不搜索 artifact/打印历史/助手历史对话 | 纯 UI 能力，仅面板 |
 
