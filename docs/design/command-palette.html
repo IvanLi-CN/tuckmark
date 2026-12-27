@@ -1,0 +1,1168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tuckmark 命令面板 · 设计提案</title>
+<style>
+  :root {
+    color-scheme: light;
+    --background: oklch(0.97 0.012 78);
+    --foreground: oklch(0.22 0.026 42);
+    --card: oklch(0.99 0.005 78);
+    --primary: oklch(0.52 0.105 44);
+    --primary-strong: #6c4022;
+    --primary-soft: oklch(0.92 0.028 72);
+    --muted: oklch(0.95 0.01 78);
+    --muted-foreground: oklch(0.49 0.022 42);
+    --border: oklch(0.88 0.014 72);
+    --border-strong: oklch(0.82 0.018 70);
+    --destructive: oklch(0.58 0.19 28);
+    --success: #2f6b4a;
+    --blue: #5b5f8a;
+    --amber: #8a6a1f;
+    --radius: 0.875rem;
+    --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans GB", "Noto Sans CJK SC", "PingFang SC", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --page-background-image:
+      radial-gradient(circle at 16% 8%, rgba(255, 255, 255, 0.92), transparent 26%),
+      radial-gradient(circle at 84% 12%, rgba(229, 197, 160, 0.26), transparent 28%),
+      linear-gradient(180deg, #f8f2e9 0%, #f3e9dc 100%);
+    --chrome-surface:
+      radial-gradient(circle at 18% 16%, rgba(255, 255, 255, 0.94), rgba(255, 255, 255, 0.72) 34%, rgba(223, 195, 165, 0.34) 100%),
+      linear-gradient(180deg, rgba(255, 248, 242, 0.94), rgba(248, 239, 229, 0.92));
+    --chrome-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 16px 40px rgba(73, 46, 24, 0.08);
+    --panel-surface: rgba(255, 255, 255, 0.78);
+    --panel-shadow: 0 12px 30px rgba(73, 46, 24, 0.06);
+    --palette-surface:
+      radial-gradient(circle at 12% 0%, rgba(255, 255, 255, 0.96), transparent 34%),
+      linear-gradient(180deg, rgba(255, 251, 246, 0.985), rgba(251, 244, 235, 0.985));
+    --selected-surface: linear-gradient(180deg, rgba(255, 250, 244, 0.98), rgba(249, 239, 228, 0.98));
+    --selected-border: rgba(168, 115, 69, 0.3);
+    --selected-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 6px 16px rgba(122, 78, 43, 0.1);
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.55;
+    color: var(--foreground);
+    background: var(--page-background-image);
+    background-attachment: fixed;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea { font: inherit; }
+  button { color: inherit; }
+  .icon { width: 1em; height: 1em; display: inline-block; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+  .page { width: min(1320px, 100%); margin: 0 auto; padding: 34px 24px 64px; }
+
+  /* ---------- page header ---------- */
+  .hero { display: grid; gap: 12px; margin-bottom: 26px; }
+  .hero__eyebrow { display: flex; align-items: center; gap: 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--primary-strong); }
+  .hero__eyebrow::before { content: ""; width: 26px; height: 1px; background: var(--primary); opacity: 0.55; }
+  .hero h1 { margin: 0; font-size: clamp(30px, 4.4vw, 48px); line-height: 1.08; letter-spacing: -0.035em; font-weight: 680; }
+  .hero__lead { margin: 0; max-width: 760px; font-size: 15px; line-height: 1.7; color: var(--muted-foreground); }
+  .hero__meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+  .meta-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 999px; background: rgba(255, 255, 255, 0.58); color: var(--muted-foreground); font-size: 11.5px; font-weight: 500; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8); }
+  .meta-pill strong { color: var(--primary-strong); font-weight: 650; }
+
+  /* ---------- sections ---------- */
+  .section { margin-top: 34px; }
+  .section-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 6px; }
+  .section-num { font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: var(--primary); }
+  .section-head h2 { margin: 0; font-size: 22px; line-height: 1.25; letter-spacing: -0.02em; font-weight: 650; }
+  .section-lead { margin: 0 0 14px; max-width: 860px; font-size: 13px; line-height: 1.7; color: var(--muted-foreground); }
+
+  /* ---------- state tabs ---------- */
+  .state-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 5px; border: 1px solid var(--border); border-radius: 999px; background: rgba(255, 255, 255, 0.46); width: fit-content; max-width: 100%; margin-bottom: 10px; }
+  .state-tab { border: 1px solid transparent; background: transparent; border-radius: 999px; padding: 7px 13px; font-size: 12px; font-weight: 600; color: var(--muted-foreground); cursor: pointer; transition: color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease; }
+  .state-tab:hover { color: var(--foreground); background: rgba(255, 255, 255, 0.55); }
+  .state-tab.is-active { color: var(--primary-strong); background: linear-gradient(180deg, rgba(255, 250, 244, 0.98), rgba(249, 239, 228, 0.98)); border-color: var(--selected-border); box-shadow: var(--selected-shadow); }
+  .state-note { margin: 0 0 12px; min-height: 22px; font-size: 12px; color: var(--muted-foreground); }
+
+  /* ---------- workbench mock ---------- */
+  .mock-stage { position: relative; border: 1px solid var(--border); border-radius: 28px; overflow: hidden; background: var(--page-background-image); box-shadow: var(--panel-shadow); }
+  .workbench { min-height: 690px; display: grid; grid-template-rows: auto 1fr auto; gap: 14px; padding: 18px; }
+  .wb-header, .wb-footer { border: 1px solid rgba(255, 255, 255, 0.72); background: var(--chrome-surface); box-shadow: var(--chrome-shadow); border-radius: 22px; }
+  .wb-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 11px 14px; }
+  .wb-left { display: flex; align-items: center; gap: 18px; min-width: 0; }
+  .wb-brand { display: flex; align-items: center; gap: 9px; flex: none; }
+  .wb-mark { width: 32px; height: 32px; border-radius: 11px; display: grid; place-items: center; font-weight: 750; font-size: 13px; color: var(--primary-strong); background: radial-gradient(circle at 30% 30%, #fff, rgba(255, 255, 255, 0.5) 36%, rgba(198, 146, 108, 0.24) 100%), linear-gradient(180deg, #f5d9c3, #ddb58c); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 8px 18px rgba(82, 48, 20, 0.14); }
+  .wb-brand strong { display: block; font-size: 13px; line-height: 1.15; letter-spacing: -0.01em; }
+  .wb-brand span { display: block; margin-top: 2px; font-size: 7.5px; letter-spacing: 0.15em; color: var(--muted-foreground); font-weight: 600; }
+  .wb-nav { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .wb-nav span { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 550; color: var(--muted-foreground); border: 1px solid transparent; white-space: nowrap; }
+  .wb-nav span.is-active { color: var(--primary-strong); background: var(--selected-surface); border-color: rgba(168, 115, 69, 0.2); box-shadow: var(--selected-shadow); }
+  .wb-right { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end; }
+  .wb-badge { padding: 5px 9px; border-radius: 999px; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.46); font-size: 10.5px; font-weight: 600; color: var(--muted-foreground); white-space: nowrap; }
+  .wb-trigger { display: inline-flex; align-items: center; gap: 7px; padding: 6px 8px 6px 10px; border-radius: 999px; border: 1px solid rgba(168, 115, 69, 0.26); background: rgba(255, 252, 247, 0.9); box-shadow: inset 0 1px 0 #fff, 0 4px 10px rgba(122, 78, 43, 0.08); font-size: 11px; font-weight: 550; color: var(--muted-foreground); white-space: nowrap; }
+  .wb-trigger .icon { color: var(--primary-strong); font-size: 13px; }
+  .wb-assistant { width: 30px; height: 30px; border-radius: 999px; display: grid; place-items: center; border: 1px solid rgba(168, 115, 69, 0.24); background: linear-gradient(180deg, #fffaf4, #f7e9da); color: var(--primary-strong); font-size: 14px; box-shadow: inset 0 1px 0 #fff; }
+  .wb-device { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; background: linear-gradient(180deg, rgba(255, 250, 244, 0.96), rgba(246, 237, 227, 0.96)); border: 1px solid rgba(168, 115, 69, 0.2); font-size: 11px; font-weight: 600; color: var(--primary-strong); white-space: nowrap; }
+  .wb-main { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(220px, 0.8fr); gap: 14px; min-height: 0; }
+  .wb-hero { border: 1px solid rgba(255, 255, 255, 0.72); border-radius: 22px; padding: 22px; background: radial-gradient(circle at 20% 12%, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.76) 38%, rgba(229, 205, 175, 0.25) 100%), linear-gradient(180deg, rgba(255, 248, 243, 0.95), rgba(246, 236, 225, 0.92)); box-shadow: var(--chrome-shadow); }
+  .wb-hero__tag { display: inline-flex; padding: 4px 9px; border-radius: 999px; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.6); font-size: 10px; font-weight: 650; color: var(--muted-foreground); }
+  .wb-hero h3 { margin: 14px 0 6px; font-size: 27px; letter-spacing: -0.03em; line-height: 1.1; }
+  .wb-hero p { margin: 0; font-size: 12px; color: var(--muted-foreground); }
+  .wb-hero__actions { display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+  .wb-hero__actions span { padding: 7px 12px; border-radius: 10px; font-size: 11px; font-weight: 600; background: rgba(255, 255, 255, 0.6); border: 1px solid var(--border); color: var(--primary-strong); }
+  .wb-hero__actions span:first-child { background: var(--primary); border-color: transparent; color: #fff8f0; }
+  .wb-side { border: 1px solid rgba(255, 255, 255, 0.72); border-radius: 22px; padding: 18px; background: rgba(255, 255, 255, 0.72); box-shadow: var(--panel-shadow); display: grid; align-content: start; gap: 8px; }
+  .wb-side strong { font-size: 13px; margin-bottom: 4px; }
+  .wb-side span { display: flex; align-items: center; gap: 7px; padding: 8px 10px; border-radius: 11px; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.66); font-size: 11px; color: var(--muted-foreground); }
+  .wb-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .wb-card { border: 1px solid rgba(255, 255, 255, 0.72); border-radius: 18px; padding: 14px; background: rgba(255, 255, 255, 0.68); box-shadow: var(--panel-shadow); display: grid; gap: 8px; }
+  .wb-card strong { font-size: 12px; }
+  .wb-card span { font-size: 10.5px; color: var(--muted-foreground); padding: 8px 10px; border-radius: 9px; border: 1px dashed var(--border); background: rgba(255, 255, 255, 0.45); }
+  .wb-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 9px 14px; font-size: 10px; color: var(--muted-foreground); }
+  .wb-footer__left { display: flex; gap: 14px; flex-wrap: wrap; }
+  .wb-footer__right { display: flex; gap: 12px; flex-wrap: wrap; }
+
+  /* ---------- palette overlay ---------- */
+  .palette-layer { position: absolute; inset: 0; z-index: 5; display: flex; justify-content: center; align-items: flex-start; padding: 76px 26px 22px; background: rgba(52, 37, 25, 0.28); backdrop-filter: blur(2.5px); overflow-y: auto; }
+  .palette-layer[hidden] { display: none; }
+  .palette { width: min(820px, 100%); max-height: 100%; display: flex; flex-direction: column; overflow: hidden; border: 1px solid rgba(255, 255, 255, 0.78); border-radius: 24px; background: var(--palette-surface); box-shadow: 0 28px 80px rgba(45, 29, 17, 0.32), 0 6px 18px rgba(45, 29, 17, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.95); }
+  .palette__top { flex: none; padding: 15px 18px 11px; border-bottom: 1px solid rgba(168, 115, 69, 0.14); background: linear-gradient(180deg, rgba(255, 255, 255, 0.44), rgba(255, 255, 255, 0)); }
+  .palette__input-row { display: flex; align-items: center; gap: 11px; }
+  .palette__input-row--ai { align-items: flex-start; }
+  .palette__lead-icon { width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; flex: none; color: var(--primary-strong); background: linear-gradient(180deg, rgba(255, 250, 244, 0.98), rgba(247, 235, 222, 0.98)); border: 1px solid rgba(168, 115, 69, 0.2); box-shadow: inset 0 1px 0 #fff; font-size: 17px; }
+  .palette__input-row--ai .palette__lead-icon { margin-top: 1px; }
+  .palette__input { flex: 1; min-width: 0; width: 100%; border: 0; outline: none; background: transparent; color: var(--foreground); font-size: 16.5px; font-weight: 500; letter-spacing: -0.012em; line-height: 1.45; padding: 5px 0; }
+  textarea.palette__input { resize: none; min-height: 58px; padding-top: 4px; overflow: hidden; }
+  .palette__input::placeholder { color: rgba(93, 73, 55, 0.52); }
+  .mode-switch { flex: none; display: inline-flex; padding: 3px; gap: 2px; border-radius: 999px; background: rgba(168, 115, 69, 0.08); border: 1px solid rgba(168, 115, 69, 0.14); }
+  .mode-pill { border: 1px solid transparent; background: transparent; border-radius: 999px; padding: 4px 9px; font-size: 11px; font-weight: 650; color: var(--muted-foreground); white-space: nowrap; cursor: default; }
+  .mode-pill.is-active { color: var(--primary-strong); background: linear-gradient(180deg, #fffdfa, #fbf3e9); border-color: rgba(168, 115, 69, 0.22); box-shadow: 0 2px 6px rgba(73, 46, 24, 0.08); }
+  .mode-pill:focus-visible, .btn-mini:focus-visible, .attachment__remove:focus-visible, .btn-primary:focus-visible, .btn-secondary:focus-visible { outline: 2px solid #a87345; outline-offset: 2px; }
+  kbd { display: inline-flex; align-items: center; justify-content: center; min-height: 20px; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.72); box-shadow: 0 1px 0 rgba(73, 46, 24, 0.08); font-family: var(--font-mono); font-size: 10px; font-weight: 600; line-height: 1; color: var(--muted-foreground); white-space: nowrap; }
+  .palette__context-line { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 7px; padding-left: 45px; font-size: 11px; color: var(--muted-foreground); }
+  .palette__context-line .dot { width: 5px; height: 5px; border-radius: 999px; background: var(--primary); opacity: 0.72; flex: none; }
+  .palette__context-line .context-strong { color: var(--primary-strong); font-weight: 600; }
+  .palette__context-line .context-muted { opacity: 0.78; }
+  .palette__body { display: grid; grid-template-columns: minmax(0, 1fr) 288px; min-height: 0; flex: 1; }
+  .palette__list { min-height: 0; overflow-y: auto; padding: 8px 9px 12px; max-height: 408px; scrollbar-width: thin; scrollbar-color: rgba(168, 115, 69, 0.24) transparent; }
+  .result-group + .result-group { margin-top: 6px; }
+  .group-label { padding: 8px 10px 5px; font-size: 10px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: rgba(108, 64, 34, 0.68); }
+  .result { display: flex; align-items: center; gap: 11px; padding: 9px 10px; border: 1px solid transparent; border-radius: 12px; min-width: 0; }
+  .result + .result { margin-top: 2px; }
+  .result.is-selected { background: var(--selected-surface); border-color: var(--selected-border); box-shadow: var(--selected-shadow); }
+  .result.is-ai { background: linear-gradient(135deg, rgba(255, 248, 240, 0.98), rgba(247, 232, 216, 0.9)); border-color: rgba(168, 115, 69, 0.22); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.86); }
+  .result__icon { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; flex: none; font-size: 16px; color: var(--primary-strong); background: rgba(255, 255, 255, 0.72); border: 1px solid rgba(168, 115, 69, 0.16); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9); }
+  .result.is-ai .result__icon { color: #fff8f0; border-color: transparent; background: radial-gradient(circle at 28% 24%, rgba(255, 255, 255, 0.32), transparent 42%), linear-gradient(180deg, #a5663e, #824c2b); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 5px 12px rgba(122, 78, 43, 0.2); }
+  .result__text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+  .result__text strong { font-size: 13px; font-weight: 620; color: var(--foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .result__text span { font-size: 11px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .result__meta { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+  .tag { display: inline-flex; align-items: center; justify-content: center; padding: 2px 7px; border-radius: 999px; border: 1px solid transparent; font-size: 10px; font-weight: 650; line-height: 1.45; white-space: nowrap; }
+  .tag--soft { color: var(--muted-foreground); background: rgba(255, 255, 255, 0.56); border-color: var(--border); }
+  .tag--primary { color: var(--primary-strong); background: rgba(168, 115, 69, 0.11); border-color: rgba(168, 115, 69, 0.18); }
+  .tag--success { color: var(--success); background: rgba(47, 107, 74, 0.1); border-color: rgba(47, 107, 74, 0.16); }
+  .tag--blue { color: var(--blue); background: rgba(91, 95, 138, 0.1); border-color: rgba(91, 95, 138, 0.16); }
+
+  .palette__detail { min-height: 0; overflow-y: auto; max-height: 408px; display: flex; flex-direction: column; gap: 10px; padding: 14px 14px 13px; border-left: 1px solid rgba(168, 115, 69, 0.14); background: linear-gradient(180deg, rgba(255, 252, 248, 0.84), rgba(248, 241, 232, 0.68)); scrollbar-width: thin; scrollbar-color: rgba(168, 115, 69, 0.24) transparent; }
+  .detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .eyebrow { font-size: 9.5px; font-weight: 750; letter-spacing: 0.1em; text-transform: uppercase; color: var(--primary-strong); }
+  .detail-title { margin: 0; font-size: 17px; line-height: 1.25; letter-spacing: -0.02em; font-weight: 660; }
+  .detail-meta { margin: -4px 0 0; font-size: 11.5px; color: var(--muted-foreground); }
+  .label-preview { display: grid; gap: 6px; padding: 10px; border-radius: 10px; border: 1px solid rgba(215, 220, 215, 0.96); background: #fff; box-shadow: 0 8px 20px rgba(183, 154, 122, 0.14); }
+  .label-preview__top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 8.5px; font-weight: 650; color: #6b5d51; letter-spacing: 0.02em; }
+  .label-preview__model { font-size: 12.5px; font-weight: 750; letter-spacing: 0.01em; color: #2c2119; }
+  .label-preview__barcode { height: 24px; border-radius: 2px; background: repeating-linear-gradient(90deg, #2f241b 0 2px, transparent 2px 4px, #2f241b 4px 5px, transparent 5px 7px, #2f241b 7px 9px, transparent 9px 12px); opacity: 0.88; }
+  .label-preview__row { display: flex; justify-content: space-between; gap: 6px; font-size: 8.5px; color: #4d3b2d; font-weight: 600; }
+  .field-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .field-chip { padding: 3px 7px; border-radius: 6px; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.66); font-size: 10px; color: var(--muted-foreground); }
+  .detail-actions { display: grid; gap: 7px; margin-top: 2px; }
+  .btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 7px 11px; border: 0; border-radius: 10px; background: linear-gradient(180deg, #9b5c36, #824a29); color: #fff8f0; font-size: 12px; font-weight: 650; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 7px 16px rgba(122, 78, 43, 0.2); cursor: default; }
+  .btn-primary kbd { color: rgba(255, 248, 240, 0.9); background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.18); box-shadow: none; }
+  .btn-primary[disabled] { opacity: 0.48; box-shadow: none; }
+  .btn-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 32px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: rgba(255, 255, 255, 0.62); color: var(--primary-strong); font-size: 11.5px; font-weight: 600; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8); cursor: default; }
+  .detail-note { margin: 0; font-size: 10.5px; line-height: 1.6; color: var(--muted-foreground); }
+  .detail-divider { height: 1px; background: rgba(168, 115, 69, 0.12); margin: 2px 0; }
+  .launch-card { display: grid; gap: 7px; padding: 10px; border: 1px solid rgba(168, 115, 69, 0.2); border-radius: 13px; background: rgba(255, 255, 255, 0.58); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8); }
+  .launch-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; font-size: 10.5px; line-height: 1.5; }
+  .launch-row span:first-child { color: var(--muted-foreground); flex: none; }
+  .launch-row strong { font-weight: 600; text-align: right; color: var(--foreground); }
+  .mini-flow { display: grid; gap: 5px; }
+  .mini-flow div { display: flex; align-items: center; gap: 7px; font-size: 10.5px; color: var(--muted-foreground); }
+  .mini-flow span { width: 16px; height: 16px; border-radius: 999px; display: grid; place-items: center; flex: none; font-size: 8.5px; font-weight: 700; color: var(--primary-strong); background: rgba(168, 115, 69, 0.12); border: 1px solid rgba(168, 115, 69, 0.16); }
+  .dropzone { display: flex; align-items: center; gap: 10px; padding: 11px 12px; border: 1px dashed rgba(168, 115, 69, 0.34); border-radius: 13px; background: rgba(255, 255, 255, 0.46); }
+  .dropzone__icon { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; flex: none; font-size: 15px; color: var(--primary-strong); background: rgba(168, 115, 69, 0.1); border: 1px solid rgba(168, 115, 69, 0.14); }
+  .dropzone__text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+  .dropzone__text strong { font-size: 12px; font-weight: 620; }
+  .dropzone__text span { font-size: 10.5px; color: var(--muted-foreground); }
+  .btn-mini { flex: none; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.74); font-size: 10.5px; font-weight: 600; color: var(--primary-strong); white-space: nowrap; }
+  .helper-text { margin: 0; font-size: 10.5px; line-height: 1.6; color: var(--muted-foreground); }
+  .suggestion-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .suggestion { padding: 5px 8px; border-radius: 999px; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.56); font-size: 10.5px; color: var(--muted-foreground); }
+  .composer-pad { padding: 14px 16px; display: grid; gap: 10px; align-content: start; }
+  .attachments-box { display: grid; gap: 7px; padding: 10px; border: 1px solid rgba(168, 115, 69, 0.18); border-radius: 14px; background: rgba(255, 255, 255, 0.5); }
+  .attachments-box__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 650; color: var(--primary-strong); }
+  .attachment-list { display: grid; gap: 5px; }
+  .attachment { display: flex; align-items: center; gap: 8px; padding: 6px 7px; border: 1px solid var(--border); border-radius: 10px; background: rgba(255, 255, 255, 0.8); min-width: 0; }
+  .attachment__icon { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; flex: none; font-size: 13px; color: var(--primary-strong); background: rgba(168, 115, 69, 0.08); }
+  .attachment__body { flex: 1; min-width: 0; display: grid; gap: 0; }
+  .attachment__name { font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .attachment__meta { font-size: 10px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .attachment__remove { width: 20px; height: 20px; border: 0; background: transparent; color: var(--muted-fg, var(--muted-foreground)); display: grid; place-items: center; flex: none; font-size: 12px; opacity: 0.7; }
+  .attachment.is-error { border-color: rgba(156, 47, 34, 0.26); background: rgba(156, 47, 34, 0.04); }
+  .attachment.is-error .attachment__icon { color: var(--destructive); background: rgba(156, 47, 34, 0.08); }
+  .attachment.is-error .attachment__meta { color: var(--destructive); white-space: normal; }
+  .file-routing { display: grid; gap: 5px; padding: 9px 10px; border-radius: 11px; border: 1px dashed rgba(168, 115, 69, 0.26); background: rgba(255, 255, 255, 0.38); }
+  .file-routing div { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10px; color: var(--muted-foreground); }
+  .file-routing strong { font-weight: 600; color: var(--foreground); text-align: right; }
+  .confirm-box { display: grid; gap: 7px; padding: 10px; border: 1px solid rgba(168, 115, 69, 0.2); border-radius: 13px; background: rgba(255, 255, 255, 0.6); }
+  .confirm-row { display: flex; justify-content: space-between; gap: 10px; font-size: 10.5px; }
+  .confirm-row span:first-child { color: var(--muted-foreground); }
+  .confirm-row strong { font-weight: 600; text-align: right; }
+  .warning-box { display: flex; gap: 7px; padding: 8px 9px; border: 1px solid rgba(170, 130, 30, 0.22); border-radius: 10px; background: rgba(170, 130, 30, 0.07); font-size: 10.5px; line-height: 1.55; color: #735714; }
+  .warning-box .icon { margin-top: 2px; font-size: 12px; flex: none; }
+  .palette__footer { flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; padding: 8px 16px; border-top: 1px solid rgba(168, 115, 69, 0.14); background: rgba(255, 249, 242, 0.74); font-size: 10.5px; color: var(--muted-foreground); }
+  .keyhints { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 13px; }
+  .keyhint { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .footer-mode { display: inline-flex; align-items: center; gap: 6px; color: var(--primary-strong); font-weight: 600; white-space: nowrap; }
+  .footer-mode::before { content: ""; width: 5px; height: 5px; border-radius: 999px; background: var(--primary); }
+
+  /* ---------- flow ---------- */
+  .flow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+  .flow-step { position: relative; display: grid; align-content: start; gap: 4px; padding: 13px 13px 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--panel-surface); box-shadow: var(--panel-shadow); }
+  .flow-step__num { width: 20px; height: 20px; border-radius: 999px; display: grid; place-items: center; font-family: var(--font-mono); font-size: 9px; font-weight: 700; color: var(--primary-strong); background: rgba(168, 115, 69, 0.12); border: 1px solid rgba(168, 115, 69, 0.16); }
+  .flow-step strong { margin-top: 3px; font-size: 12.5px; font-weight: 650; }
+  .flow-step span { font-size: 10.5px; line-height: 1.6; color: var(--muted-foreground); }
+  .flow-step:not(:last-child)::after { content: "→"; position: absolute; top: 50%; right: -9px; transform: translateY(-50%); font-size: 12px; color: rgba(108, 64, 34, 0.45); background: #f7f0e6; padding: 2px; z-index: 1; }
+
+  /* ---------- decisions ---------- */
+  .decision-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .decision-card { display: grid; align-content: start; gap: 6px; padding: 15px; border: 1px solid var(--border); border-radius: 17px; background: var(--panel-surface); box-shadow: var(--panel-shadow); }
+  .decision-card__label { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--primary-strong); }
+  .decision-card h3 { margin: 0; font-size: 14px; line-height: 1.35; letter-spacing: -0.01em; font-weight: 650; }
+  .decision-card p { margin: 0; font-size: 11.5px; line-height: 1.65; color: var(--muted-foreground); }
+  .decision-card__tradeoff { margin-top: 2px; padding-top: 7px; border-top: 1px dashed var(--border); font-size: 10.5px; color: var(--muted-foreground); }
+  .decision-card__tradeoff strong { color: var(--primary-strong); font-weight: 600; }
+
+  /* ---------- capability model ---------- */
+  .model { display: grid; gap: 11px; }
+  .registry { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 14px 16px; border: 1px solid rgba(168, 115, 69, 0.24); border-radius: 17px; background: linear-gradient(135deg, rgba(255, 250, 244, 0.96), rgba(247, 235, 222, 0.88)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.86), 0 10px 24px rgba(122, 78, 43, 0.06); }
+  .registry__title { display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 680; color: var(--primary-strong); }
+  .registry__title .icon { font-size: 17px; }
+  .registry__fields { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 240px; }
+  .registry__fields span { padding: 3px 7px; border-radius: 6px; border: 1px solid rgba(168, 115, 69, 0.16); background: rgba(255, 255, 255, 0.58); font-family: var(--font-mono); font-size: 10px; color: #5c4130; }
+  .registry__note { font-size: 10.5px; color: var(--muted-foreground); white-space: nowrap; }
+  .model-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .model-card { display: grid; align-content: start; gap: 7px; padding: 14px; border: 1px solid var(--border); border-radius: 16px; background: var(--panel-surface); box-shadow: var(--panel-shadow); }
+  .model-card__head { display: flex; align-items: center; gap: 8px; }
+  .model-card__icon { width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center; font-size: 14px; color: var(--primary-strong); background: rgba(168, 115, 69, 0.1); border: 1px solid rgba(168, 115, 69, 0.14); }
+  .model-card h3 { margin: 0; font-size: 13px; font-weight: 650; }
+  .model-card__sub { font-size: 10.5px; color: var(--muted-foreground); }
+  .model-card ul { margin: 2px 0 0; padding-left: 16px; display: grid; gap: 4px; font-size: 11px; line-height: 1.55; color: var(--muted-foreground); }
+  .model-card li::marker { color: rgba(168, 115, 69, 0.7); }
+  .model-card code { font-size: 10px; }
+  .rule-bar { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 12px; background: rgba(47, 107, 74, 0.07); border: 1px solid rgba(47, 107, 74, 0.15); font-size: 11.5px; line-height: 1.6; color: #365e47; }
+  .rule-bar .icon { margin-top: 2px; flex: none; font-size: 13px; }
+
+  /* ---------- matrix ---------- */
+  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 10px; font-size: 10.5px; color: var(--muted-foreground); }
+  .legend__item { display: inline-flex; align-items: center; gap: 5px; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 18px; background: rgba(255, 255, 255, 0.66); box-shadow: var(--panel-shadow); }
+  table { width: 100%; min-width: 1040px; border-collapse: collapse; font-size: 11.5px; }
+  thead th { position: sticky; top: 0; z-index: 1; padding: 10px 12px; background: #fbf5ed; border-bottom: 1px solid var(--border); text-align: left; font-size: 10px; font-weight: 750; letter-spacing: 0.06em; text-transform: uppercase; color: rgba(108, 64, 34, 0.76); white-space: nowrap; }
+  tbody td { padding: 9px 12px; border-bottom: 1px solid rgba(168, 115, 69, 0.1); vertical-align: top; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr:hover td { background: rgba(255, 250, 244, 0.44); }
+  .group-row th { padding: 7px 12px; background: rgba(168, 115, 69, 0.065); border-bottom: 1px solid rgba(168, 115, 69, 0.12); font-size: 10px; font-weight: 750; letter-spacing: 0.08em; text-transform: uppercase; color: var(--primary-strong); text-align: left; }
+  .cap-name { font-size: 12px; font-weight: 620; color: var(--foreground); line-height: 1.45; }
+  .surface-cell { display: grid; gap: 4px; justify-items: start; min-width: 120px; }
+  .cell-detail { font-size: 10px; line-height: 1.55; color: var(--muted-foreground); }
+  .rule-cell { min-width: 190px; font-size: 10.5px; line-height: 1.6; color: var(--muted-foreground); }
+  code { display: inline; padding: 1px 4px; border-radius: 5px; border: 1px solid rgba(168, 115, 69, 0.12); background: rgba(168, 115, 69, 0.07); font-family: var(--font-mono); font-size: 10px; color: #5c4130; white-space: nowrap; }
+  .pill { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border: 1px solid transparent; border-radius: 999px; font-size: 10px; font-weight: 700; line-height: 1.5; white-space: nowrap; }
+  .pill--direct { color: var(--success); background: rgba(47, 107, 74, 0.1); border-color: rgba(47, 107, 74, 0.16); }
+  .pill--approve { color: var(--primary-strong); background: rgba(168, 115, 69, 0.11); border-color: rgba(168, 115, 69, 0.18); }
+  .pill--jump { color: var(--blue); background: rgba(91, 95, 138, 0.1); border-color: rgba(91, 95, 138, 0.16); }
+  .pill--partial { color: var(--amber); background: rgba(170, 130, 30, 0.1); border-color: rgba(170, 130, 30, 0.16); }
+  .pill--none { color: var(--muted-foreground); background: rgba(120, 100, 80, 0.06); border-color: rgba(120, 100, 80, 0.12); }
+
+  /* ---------- boundaries ---------- */
+  .boundary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .boundary-card { display: grid; align-content: start; gap: 8px; padding: 15px; border: 1px solid var(--border); border-radius: 17px; background: var(--panel-surface); box-shadow: var(--panel-shadow); }
+  .boundary-card h3 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 13px; font-weight: 650; }
+  .boundary-card h3 .icon { color: var(--primary-strong); font-size: 15px; }
+  .boundary-card ul { margin: 0; padding-left: 16px; display: grid; gap: 5px; font-size: 11px; line-height: 1.6; color: var(--muted-foreground); }
+  .boundary-card li::marker { color: rgba(168, 115, 69, 0.7); }
+  .boundary-card li strong { color: var(--foreground); font-weight: 600; }
+  .boundary-card--warning { border-color: rgba(170, 130, 30, 0.22); background: rgba(255, 250, 239, 0.78); }
+  .boundary-card--warning h3 .icon { color: var(--amber); }
+
+  .page-footer { margin-top: 36px; padding-top: 16px; border-top: 1px solid rgba(168, 115, 69, 0.16); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; font-size: 10.5px; color: var(--muted-foreground); }
+  .page-footer strong { color: var(--primary-strong); font-weight: 600; }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+  }
+
+  @media (max-width: 1120px) {
+    .wb-nav span:nth-child(4), .wb-nav span:nth-child(5) { display: none; }
+    .flow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .flow-step:nth-child(3)::after { display: none; }
+  }
+
+  @media (max-width: 900px) {
+    .page { padding: 24px 14px 48px; }
+    .workbench { min-height: 760px; padding: 12px; gap: 10px; }
+    .wb-header { padding: 10px 11px; }
+    .wb-left { gap: 10px; }
+    .wb-nav { display: none; }
+    .wb-badge { display: none; }
+    .wb-main { grid-template-columns: 1fr; }
+    .wb-side { display: none; }
+    .wb-cards { grid-template-columns: 1fr; }
+    .wb-card:nth-child(2), .wb-card:nth-child(3) { display: none; }
+    .palette-layer { padding: 46px 12px 12px; }
+    .palette { max-height: none; }
+    .palette__body { grid-template-columns: 1fr; }
+    .palette__list { max-height: none; overflow: visible; }
+    .palette__detail { max-height: none; overflow: visible; border-left: 0; border-top: 1px solid rgba(168, 115, 69, 0.14); }
+    .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .flow-step::after { display: none !important; }
+    .decision-grid, .model-grid, .boundary-grid { grid-template-columns: 1fr; }
+  }
+
+  @media (max-width: 620px) {
+    .hero h1 { font-size: 32px; }
+    .wb-trigger span { display: none; }
+    .wb-trigger { padding: 6px 7px; }
+    .wb-device { display: none; }
+    .wb-main { display: none; }
+    .workbench { min-height: 640px; grid-template-rows: auto 1fr auto; }
+    .wb-cards { display: none; }
+    .palette-layer { padding: 12px; align-items: flex-start; }
+    .palette { border-radius: 20px; }
+    .palette__top { padding: 12px 13px 9px; }
+    .palette__input { font-size: 15px; }
+    .palette__context-line { padding-left: 0; margin-top: 8px; }
+    .mode-switch { display: none; }
+    .palette__footer { padding: 8px 12px; }
+    .flow { grid-template-columns: 1fr; }
+    .state-tabs { border-radius: 16px; }
+    .state-tab { padding: 6px 10px; }
+    .wb-footer__right { display: none; }
+  }
+</style>
+</head>
+<body>
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.2l1.7 4.8 4.8 1.7-4.8 1.7L12 16.2l-1.7-4.8L5.5 9.7l4.8-1.7L12 3.2z"/><path d="M18.8 15.2l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8.8-2.1z"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 10.8 12 3.8l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M9.5 20v-5.5h5V20"/></symbol>
+  <symbol id="i-layout" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><path d="M3.5 9.5h17M9.5 9.5V20"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l4.2-1 10.4-10.4a2.1 2.1 0 0 0-3-3L5.2 16 4 20z"/><path d="m13.8 7.4 2.8 2.8"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="M4 8.2 12 4l8 4.2v7.6L12 20l-8-4.2V8.2z"/><path d="M4 8.2 12 12l8-3.8M12 12v8"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 12h2M10 12h10M4 17h7M15 17h5"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="13" cy="17" r="2"/></symbol>
+  <symbol id="i-printer" viewBox="0 0 24 24"><path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="8" rx="2"/><path d="M7 14h10v6H7z"/><path d="M16.5 12.2h.01"/></symbol>
+  <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m20 11.5-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8l-8.4 8.4a1.8 1.8 0 0 1-2.6-2.6l7.6-7.6"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M4.5 16.5v2.2a1.3 1.3 0 0 0 1.3 1.3h12.4a1.3 1.3 0 0 0 1.3-1.3v-2.2"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3.5h7l5 5V20.5H6z"/><path d="M13 3.5v5h5"/><path d="M9 13h6M9 16.5h6"/></symbol>
+  <symbol id="i-sheet" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 9.5h16M4 14.5h16M9.5 4v16"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.4"/><path d="m4.5 17 4.7-4.5 3.4 3.1 2.5-2.1 4.4 4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 6.5"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 10.5v6M12 7.5h.01"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 19 6v5.5c0 4.2-2.7 7.4-7 9-4.3-1.6-7-4.8-7-9V6l7-2.5z"/><path d="m9 12 2.2 2.2L15.5 10"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4.5 12h15M13.5 6l6 6-6 6"/></symbol>
+  <symbol id="i-command" viewBox="0 0 24 24"><path d="M9 7.5A2.5 2.5 0 1 0 6.5 10H9V7.5zM15 7.5A2.5 2.5 0 1 1 17.5 10H15V7.5zM9 16.5A2.5 2.5 0 1 1 6.5 14H9v2.5zM15 16.5a2.5 2.5 0 1 0 2.5-2.5H15v2.5z"/><path d="M9 10h6v4H9z"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 21 20H3L12 4z"/><path d="M12 10v4.5M12 17.2h.01"/></symbol>
+</svg>
+
+<main class="page">
+  <header class="hero">
+    <div class="hero__eyebrow">Tuckmark · Design proposal</div>
+    <h1>命令面板</h1>
+    <p class="hero__lead">一个入口，三种能力：搜索与跳转、执行常用动作、直接发起带文件的 AI 对话。命令面板只负责“启动”，对话、流式生成、审批和附件继续复用现有的助手表面（右侧面板或 /assistant 全页）。</p>
+    <div class="hero__meta">
+      <span class="meta-pill"><strong>⌘K</strong> / Ctrl+K 打开</span>
+      <span class="meta-pill"><strong>Tab</strong> 切换模式 · <strong>Shift+Tab</strong> 控件</span>
+      <span class="meta-pill"><strong>⌘↵ / Ctrl+Enter</strong> 发送并打开助手</span>
+      <span class="meta-pill">桌面 1024–1920 · 窄屏底部面板</span>
+      <span class="meta-pill">无服务端上传</span>
+    </div>
+  </header>
+
+  <section class="section" aria-labelledby="states-title">
+    <div class="section-head"><span class="section-num">01</span><h2 id="states-title">界面状态</h2></div>
+    <p class="section-lead">面板居中覆盖工作台，背景保持 Tuckmark 的暖色纸面与圆角浮层。输入框始终是唯一焦点；结果分为左侧列表和右侧详情，窄屏时详情折叠到列表下方。</p>
+    <div class="state-tabs" role="tablist" aria-label="命令面板状态">
+      <button class="state-tab is-active" type="button" role="tab" aria-selected="true" data-state="commands">默认命令</button>
+      <button class="state-tab" type="button" role="tab" aria-selected="false" data-state="ai">问助手</button>
+      <button class="state-tab" type="button" role="tab" aria-selected="false" data-state="attachments">附件</button>
+      <button class="state-tab" type="button" role="tab" aria-selected="false" data-state="print">打印确认</button>
+    </div>
+    <p class="state-note" data-state-note="commands">空查询：先给建议与导航；选中模板时右侧显示预览、字段与下一步。</p>
+    <p class="state-note" data-state-note="ai" hidden>AI 模式：Tab 切换后输入问题；右侧说明将打开哪里、携带什么上下文、发送后发生什么。</p>
+    <p class="state-note" data-state-note="attachments" hidden>附件状态：文件在浏览器本地解析；类型/数量/大小错误就地提示，不丢失已就绪文件。</p>
+    <p class="state-note" data-state-note="print" hidden>写操作状态：只读命令直接执行；单步打印在面板内确认；复杂/破坏性操作只跳转规范页面。</p>
+
+    <div class="mock-stage">
+      <div class="workbench" aria-hidden="true">
+        <div class="wb-header">
+          <div class="wb-left">
+            <div class="wb-brand">
+              <span class="wb-mark">T</span>
+              <div><strong>Tuckmark</strong><span>LABEL WORKBENCH</span></div>
+            </div>
+            <nav class="wb-nav" aria-label="工作台导航示意">
+              <span><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>首页</span>
+              <span class="is-active"><svg class="icon" aria-hidden="true"><use href="#i-layout"/></svg>模板</span>
+              <span><svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg>画布</span>
+              <span><svg class="icon" aria-hidden="true"><use href="#i-box"/></svg>库存</span>
+              <span><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>系统</span>
+            </nav>
+          </div>
+          <div class="wb-right">
+            <span class="wb-badge">Server HTTP</span>
+            <span class="wb-badge">Runtime</span>
+            <span class="wb-trigger"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>搜索或提问…</span><kbd>⌘K</kbd></span>
+            <span class="wb-assistant"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg></span>
+            <span class="wb-device"><svg class="icon" aria-hidden="true"><use href="#i-printer"/></svg>Studio P2</span>
+          </div>
+        </div>
+
+        <div class="wb-main">
+          <div class="wb-hero">
+            <span class="wb-hero__tag">Tuckmark</span>
+            <h3>打印工作台</h3>
+            <p>模板、批量数据、库存与打印机，收进同一个工作台。</p>
+            <div class="wb-hero__actions"><span>进入模板</span><span>进入画布</span><span>进入库存</span></div>
+          </div>
+          <div class="wb-side">
+            <strong>快捷入口</strong>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-layout"/></svg>模板列表</span>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-box"/></svg>库存管理</span>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>系统设置</span>
+          </div>
+        </div>
+
+        <div class="wb-cards">
+          <div class="wb-card"><strong>最近使用的模板</strong><span>资产标签 · 60 × 40 mm</span></div>
+          <div class="wb-card"><strong>最近打印</strong><span>3 分钟前 · Studio P2</span></div>
+          <div class="wb-card"><strong>设备状态</strong><span>Browser direct · 可用</span></div>
+        </div>
+
+        <div class="wb-footer">
+          <div class="wb-footer__left"><span>Server HTTP</span><span>Runtime</span><span>/templates</span></div>
+          <div class="wb-footer__right"><span>Service API: 可用</span><span>Browser direct: 可用</span></div>
+        </div>
+      </div>
+
+      <!-- STATE: commands -->
+      <div class="palette-layer" data-state-panel="commands">
+        <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板：默认命令">
+          <div class="palette__top">
+            <div class="palette__input-row">
+              <span class="palette__lead-icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></span>
+              <input class="palette__input" value="" placeholder="搜索命令、模板、库存，或直接问助手…" readonly aria-label="搜索或提问">
+              <div class="mode-switch">
+                <button class="mode-pill is-active" type="button" aria-pressed="true">命令</button>
+                <button class="mode-pill" type="button" aria-pressed="false">问助手</button>
+              </div>
+              <kbd>Esc</kbd>
+            </div>
+            <div class="palette__context-line"><span class="dot"></span><span>当前工作区</span><span class="context-strong">模板 · 资产标签</span><span class="context-muted">· 3 个元素</span></div>
+          </div>
+
+          <div class="palette__body">
+            <div class="palette__list">
+              <div class="result-group">
+                <div class="group-label">问助手</div>
+                <div class="result is-ai">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg></span>
+                  <div class="result__text"><strong>向 Tuckmark 助手提问…</strong><span>描述你要做的标签，或附加 PDF、表格、图片</span></div>
+                  <div class="result__meta"><kbd>Tab</kbd></div>
+                </div>
+              </div>
+              <div class="result-group">
+                <div class="group-label">最近与建议</div>
+                <div class="result is-selected">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-layout"/></svg></span>
+                  <div class="result__text"><strong>资产标签</strong><span>用户模板 · 60 × 40 mm · 3 个字段</span></div>
+                  <div class="result__meta"><span class="tag tag--primary">模板</span></div>
+                </div>
+                <div class="result">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-box"/></svg></span>
+                  <div class="result__text"><strong>0603 电阻 10kΩ</strong><span>库存 320 · 2 个模板绑定</span></div>
+                  <div class="result__meta"><span class="tag tag--blue">物料</span></div>
+                </div>
+                <div class="result">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg></span>
+                  <div class="result__text"><strong>导入模板包…</strong><span>选择 tuckmark.user-template-package.v1 JSON</span></div>
+                  <div class="result__meta"><span class="tag tag--soft">操作</span></div>
+                </div>
+              </div>
+              <div class="result-group">
+                <div class="group-label">导航</div>
+                <div class="result">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg></span>
+                  <div class="result__text"><strong>打开首页</strong><span>/</span></div>
+                  <div class="result__meta"><span class="tag tag--soft">页面</span></div>
+                </div>
+                <div class="result">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-layout"/></svg></span>
+                  <div class="result__text"><strong>打开模板</strong><span>/templates</span></div>
+                  <div class="result__meta"><span class="tag tag--soft">页面</span></div>
+                </div>
+                <div class="result">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg></span>
+                  <div class="result__text"><strong>打开画布</strong><span>/canvas</span></div>
+                  <div class="result__meta"><span class="tag tag--soft">页面</span></div>
+                </div>
+                <div class="result">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-box"/></svg></span>
+                  <div class="result__text"><strong>打开库存</strong><span>/inventory</span></div>
+                  <div class="result__meta"><span class="tag tag--soft">页面</span></div>
+                </div>
+                <div class="result">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></span>
+                  <div class="result__text"><strong>打开系统</strong><span>/system</span></div>
+                  <div class="result__meta"><span class="tag tag--soft">页面</span></div>
+                </div>
+                <div class="result">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg></span>
+                  <div class="result__text"><strong>打开助手</strong><span>当前助手表面 · 不新建对话</span></div>
+                  <div class="result__meta"><span class="tag tag--soft">面板</span></div>
+                </div>
+              </div>
+            </div>
+
+            <aside class="palette__detail" aria-label="选中项详情">
+              <div class="detail-head"><span class="eyebrow">模板</span><span class="tag tag--soft">用户模板</span></div>
+              <div class="label-preview" aria-hidden="true">
+                <div class="label-preview__top"><span>资产标签</span><span>60 × 40 mm</span></div>
+                <div class="label-preview__model">TM-0603-10K</div>
+                <div class="label-preview__barcode"></div>
+                <div class="label-preview__row"><span>10kΩ ±1%</span><span>0603</span><span>Qty 320</span></div>
+              </div>
+              <h3 class="detail-title">资产标签</h3>
+              <p class="detail-meta">60 × 40 mm · 3 个字段 · 2 个库存绑定</p>
+              <div class="field-chips"><span class="field-chip">型号</span><span class="field-chip">封装</span><span class="field-chip">数量</span></div>
+              <div class="detail-actions">
+                <button class="btn-primary" type="button">打开模板 <kbd>↵</kbd></button>
+                <button class="btn-secondary" type="button">在画布编辑</button>
+              </div>
+              <p class="detail-note">字段契约、库存绑定与打印共用同一模板定义。面板不修改模板。</p>
+            </aside>
+          </div>
+
+          <div class="palette__footer">
+            <div class="keyhints"><span class="keyhint"><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span class="keyhint"><kbd>↵</kbd> 执行</span><span class="keyhint"><kbd>Tab</kbd> 问助手</span><span class="keyhint"><kbd>Shift+Tab</kbd> 控件</span></div>
+            <span class="footer-mode">命令模式</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- STATE: ai -->
+      <div class="palette-layer" data-state-panel="ai" hidden>
+        <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板：问助手">
+          <div class="palette__top">
+            <div class="palette__input-row palette__input-row--ai">
+              <span class="palette__lead-icon"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg></span>
+              <textarea class="palette__input" readonly rows="2" aria-label="向助手提问">帮我按这批到货物料生成一个 60×40 的库存标签模板，字段：型号、封装、数量、批次。</textarea>
+              <div class="mode-switch">
+                <button class="mode-pill" type="button" aria-pressed="false">命令</button>
+                <button class="mode-pill is-active" type="button" aria-pressed="true">问助手</button>
+              </div>
+              <kbd>Esc</kbd>
+            </div>
+            <div class="palette__context-line"><span class="dot"></span><span>将携带</span><span class="context-strong">模板 · 资产标签 · 3 个元素</span><span class="context-muted">仅路由摘要，不发送完整草稿</span></div>
+          </div>
+
+          <div class="palette__body">
+            <div class="composer-pad">
+              <div class="dropzone">
+                <span class="dropzone__icon"><svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg></span>
+                <div class="dropzone__text"><strong>添加文件</strong><span>拖放、粘贴，或点击选择</span></div>
+                <button class="btn-mini" type="button">选择文件</button>
+              </div>
+              <p class="helper-text">支持 PDF、Markdown、表格、图片 · 最多 6 个 · 每个 ≤ 20 MB · 本地解析</p>
+              <div class="detail-divider"></div>
+              <div class="group-label" style="padding-left:0">试试这样问</div>
+              <div class="suggestion-row">
+                <span class="suggestion">根据附件生成标签模板</span>
+                <span class="suggestion">整理附件里的到货清单</span>
+                <span class="suggestion">检查打印机为什么不可用</span>
+                <span class="suggestion">查一下 0603 电阻的库存</span>
+              </div>
+            </div>
+
+            <aside class="palette__detail" aria-label="AI 启动摘要">
+              <div class="detail-head"><span class="eyebrow">AI 发起</span><span class="tag tag--primary">新对话</span></div>
+              <div class="launch-card">
+                <div class="launch-row"><span>打开位置</span><strong>当前助手表面</strong></div>
+                <div class="launch-row"><span>上下文</span><strong>模板 · 资产标签</strong></div>
+                <div class="launch-row"><span>Provider</span><strong>已配置 · BYOK</strong></div>
+              </div>
+              <div class="mini-flow">
+                <div><span>1</span>命令面板关闭</div>
+                <div><span>2</span>新建一条对话</div>
+                <div><span>3</span>提交消息与附件</div>
+                <div><span>4</span>助手流式回复 / 审批</div>
+              </div>
+              <div class="detail-divider"></div>
+              <p class="detail-note">消息与附件会发送到你配置的 provider；文件先在浏览器本地解析。不会发送完整草稿、库存明细或密钥。</p>
+              <button class="btn-primary" type="button">发送并打开助手 <kbd>⌘↵ / Ctrl+Enter</kbd></button>
+            </aside>
+          </div>
+
+          <div class="palette__footer">
+            <div class="keyhints"><span class="keyhint"><kbd>Tab</kbd> 返回命令</span><span class="keyhint"><kbd>Shift+Tab</kbd> 控件</span><span class="keyhint"><kbd>⌘↵ / Ctrl+Enter</kbd> 发送并打开助手</span><span class="keyhint"><kbd>Esc</kbd> 关闭</span></div>
+            <span class="footer-mode">AI 模式 · 新对话</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- STATE: attachments -->
+      <div class="palette-layer" data-state-panel="attachments" hidden>
+        <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板：附件">
+          <div class="palette__top">
+            <div class="palette__input-row palette__input-row--ai">
+              <span class="palette__lead-icon"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg></span>
+              <textarea class="palette__input" readonly rows="2" aria-label="向助手提问">按这份到货清单和供应商标签，生成 60×40 的库存标签模板，数量用批次字段。</textarea>
+              <div class="mode-switch">
+                <button class="mode-pill" type="button" aria-pressed="false">命令</button>
+                <button class="mode-pill is-active" type="button" aria-pressed="true">问助手</button>
+              </div>
+              <kbd>Esc</kbd>
+            </div>
+            <div class="palette__context-line"><span class="dot"></span><span>将携带</span><span class="context-strong">模板 · 资产标签 · 3 个元素</span><span class="context-muted">附件在本地解析</span></div>
+          </div>
+
+          <div class="palette__body">
+            <div class="composer-pad">
+              <div class="attachments-box">
+                <div class="attachments-box__head"><span>附件 3 / 6</span><button class="btn-mini" type="button">＋ 添加文件</button></div>
+                <div class="attachment-list">
+                  <div class="attachment">
+                    <span class="attachment__icon"><svg class="icon" aria-hidden="true"><use href="#i-sheet"/></svg></span>
+                    <div class="attachment__body"><span class="attachment__name">到货清单.xlsx</span><span class="attachment__meta">表格 · 18.4 KB · 已就绪</span></div>
+                    <button class="attachment__remove" type="button" aria-label="移除 到货清单.xlsx"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+                  </div>
+                  <div class="attachment">
+                    <span class="attachment__icon"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg></span>
+                    <div class="attachment__body"><span class="attachment__name">供应商标签.png</span><span class="attachment__meta">图片 · 1.2 MB · 已就绪</span></div>
+                    <button class="attachment__remove" type="button" aria-label="移除 供应商标签.png"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+                  </div>
+                  <div class="attachment">
+                    <span class="attachment__icon"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg></span>
+                    <div class="attachment__body"><span class="attachment__name">补充说明.pdf</span><span class="attachment__meta">PDF · 4.6 MB · 40 页 · 已就绪</span></div>
+                    <button class="attachment__remove" type="button" aria-label="移除 补充说明.pdf"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+                  </div>
+                  <div class="attachment is-error">
+                    <span class="attachment__icon"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg></span>
+                    <div class="attachment__body"><span class="attachment__name">旧版导出.xls</span><span class="attachment__meta">不支持 .xls，请另存为 .xlsx 或 .csv；已就绪文件不受影响。</span></div>
+                    <button class="attachment__remove" type="button" aria-label="移除 旧版导出.xls"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+                  </div>
+                </div>
+                <p class="helper-text">PDF 仅解析前 40 页；表格展开上限 8 MB；单文件 40,000 字符，文本合计上限 120,000 字符。</p>
+              </div>
+              <div class="dropzone">
+                <span class="dropzone__icon"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg></span>
+                <div class="dropzone__text"><strong>拖放或粘贴文件到这里</strong><span>也可以继续选择文件；粘贴图片会直接作为附件</span></div>
+              </div>
+            </div>
+
+            <aside class="palette__detail" aria-label="附件发送摘要">
+              <div class="detail-head"><span class="eyebrow">AI 发起</span><span class="tag tag--success">3 个附件就绪</span></div>
+              <div class="launch-card">
+                <div class="launch-row"><span>发送内容</span><strong>消息 + 3 个附件</strong></div>
+                <div class="launch-row"><span>解析结果</span><strong>约 48,000 字符 + 1 张图片</strong></div>
+                <div class="launch-row"><span>打开位置</span><strong>当前助手表面</strong></div>
+                <div class="launch-row"><span>上下文</span><strong>模板 · 资产标签</strong></div>
+              </div>
+              <div class="file-routing">
+                <div><span>JSON 模板包</span><strong>作为模板包导入</strong></div>
+                <div><span>ZIP 数据归档</span><strong>前往 /system</strong></div>
+                <div><span>PDF / 表格 / 图片</span><strong>助手附件</strong></div>
+              </div>
+              <p class="detail-note">文件在浏览器本地解析，不经过 Tuckmark 服务端；只有你发送时才会传给 provider。</p>
+              <button class="btn-primary" type="button">发送并打开助手 <kbd>⌘↵ / Ctrl+Enter</kbd></button>
+            </aside>
+          </div>
+
+          <div class="palette__footer">
+            <div class="keyhints"><span class="keyhint"><kbd>Tab</kbd> 返回命令</span><span class="keyhint"><kbd>Shift+Tab</kbd> 控件</span><span class="keyhint"><kbd>⌘↵ / Ctrl+Enter</kbd> 发送并打开助手</span><span class="keyhint"><kbd>Esc</kbd> 关闭</span></div>
+            <span class="footer-mode">附件不会上传到 Tuckmark 服务端</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- STATE: print -->
+      <div class="palette-layer" data-state-panel="print" hidden>
+        <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板：打印确认">
+          <div class="palette__top">
+            <div class="palette__input-row">
+              <span class="palette__lead-icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></span>
+              <input class="palette__input" value="打印" readonly aria-label="搜索命令">
+              <div class="mode-switch">
+                <button class="mode-pill is-active" type="button" aria-pressed="true">命令</button>
+                <button class="mode-pill" type="button" aria-pressed="false">问助手</button>
+              </div>
+              <kbd>Esc</kbd>
+            </div>
+            <div class="palette__context-line"><span class="dot"></span><span>当前预览</span><span class="context-strong">资产标签 · 1 张</span><span class="context-muted">· 已选择 Studio P2</span></div>
+          </div>
+
+          <div class="palette__body">
+            <div class="palette__list">
+              <div class="result-group">
+                <div class="result is-ai">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg></span>
+                  <div class="result__text"><strong>向助手提问：打印…</strong><span>继续输入，或按 Tab 进入 AI 模式</span></div>
+                  <div class="result__meta"><kbd>Tab</kbd></div>
+                </div>
+              </div>
+              <div class="result-group">
+                <div class="group-label">操作</div>
+                <div class="result is-selected">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-printer"/></svg></span>
+                  <div class="result__text"><strong>打印当前预览…</strong><span>资产标签 · 1 张 · Studio P2</span></div>
+                  <div class="result__meta"><span class="tag tag--primary">需确认</span></div>
+                </div>
+                <div class="result">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></span>
+                  <div class="result__text"><strong>探测当前设备</strong><span>只读 · 10 秒内不重复探测</span></div>
+                  <div class="result__meta"><span class="tag tag--soft">只读</span></div>
+                </div>
+                <div class="result">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-printer"/></svg></span>
+                  <div class="result__text"><strong>刷新打印机列表</strong><span>重新读取当前运行面的设备</span></div>
+                  <div class="result__meta"><span class="tag tag--soft">只读</span></div>
+                </div>
+              </div>
+              <div class="result-group">
+                <div class="group-label">模板</div>
+                <div class="result">
+                  <span class="result__icon"><svg class="icon" aria-hidden="true"><use href="#i-layout"/></svg></span>
+                  <div class="result__text"><strong>资产标签</strong><span>用户模板 · 60 × 40 mm</span></div>
+                  <div class="result__meta"><span class="tag tag--primary">模板</span></div>
+                </div>
+              </div>
+            </div>
+
+            <aside class="palette__detail" aria-label="打印确认">
+              <div class="detail-head"><span class="eyebrow">操作 · 打印</span><span class="tag tag--primary">需确认</span></div>
+              <div class="label-preview" aria-hidden="true">
+                <div class="label-preview__top"><span>资产标签</span><span>60 × 40 mm</span></div>
+                <div class="label-preview__model">TM-0603-10K</div>
+                <div class="label-preview__barcode"></div>
+                <div class="label-preview__row"><span>10kΩ ±1%</span><span>0603</span><span>Qty 320</span></div>
+              </div>
+              <div class="confirm-box">
+                <div class="confirm-row"><span>预览</span><strong>资产标签 · 1 张</strong></div>
+                <div class="confirm-row"><span>设备</span><strong>Studio P2</strong></div>
+                <div class="confirm-row"><span>路径</span><strong>Browser direct</strong></div>
+                <div class="confirm-row"><span>目标</span><strong>当前打印机</strong></div>
+              </div>
+              <div class="warning-box"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>将发送 1 张标签到 Studio P2。无预览时不出现此命令；未选设备或路径不可用时禁用并说明原因。</span></div>
+              <div class="detail-actions">
+                <button class="btn-primary" type="button">确认打印 <kbd>↵</kbd></button>
+              </div>
+              <p class="detail-note">批量打印请到模板批量表；命令面板不执行批量打印。</p>
+            </aside>
+          </div>
+
+          <div class="palette__footer">
+            <div class="keyhints"><span class="keyhint"><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span class="keyhint"><kbd>↵</kbd> 确认打印</span><span class="keyhint"><kbd>Esc</kbd> 取消</span></div>
+            <span class="footer-mode">写操作 · 单次确认</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="flow-title">
+    <div class="section-head"><span class="section-num">02</span><h2 id="flow-title">AI 启动链路</h2></div>
+    <p class="section-lead">命令面板不拥有对话状态。提交后它只做一次幂等的交接：关闭面板、打开当前助手表面（右侧 Sheet 或 /assistant）、创建新对话并提交同一份 prompt 与附件；后续流式生成、审批、重试和历史都由现有 browser assistant harness 负责。</p>
+    <div class="flow">
+      <div class="flow-step"><span class="flow-step__num">1</span><strong>⌘K / Ctrl+K</strong><span>打开命令面板；输入框始终聚焦，背景保留当前工作区。</span></div>
+      <div class="flow-step"><span class="flow-step__num">2</span><strong>输入或附文件</strong><span>普通文本自动出现“向助手提问”；Tab 锁定 AI 模式；可拖放、粘贴或选择文件。</span></div>
+      <div class="flow-step"><span class="flow-step__num">3</span><strong>⌘↵ / Ctrl+Enter 发送</strong><span>生成一次 requestId；按钮进入提交中，防止重复创建对话或重复消耗。</span></div>
+      <div class="flow-step"><span class="flow-step__num">4</span><strong>打开当前助手表面</strong><span>面板关闭，当前助手表面（右侧 Sheet 或 /assistant）打开并选中新对话；消息与附件立即可见。</span></div>
+      <div class="flow-step"><span class="flow-step__num">5</span><strong>继续生成</strong><span>流式回复、工具步骤、审批卡都在助手内；关面板或切路由不中断。</span></div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="decisions-title">
+    <div class="section-head"><span class="section-num">03</span><h2 id="decisions-title">三个关键取舍</h2></div>
+    <p class="section-lead">先定边界，再定实现。下面三条决定直接影响命令面板的复杂度与一致性。</p>
+    <div class="decision-grid">
+      <article class="decision-card">
+        <span class="decision-card__label">AI 对话</span>
+        <h3>面板做发射器，对话留在现有助手表面</h3>
+        <p>命令面板只收集 prompt、附件与上下文，然后交给当前助手表面。不复制消息气泡、流式状态、工具卡与审批 UI。</p>
+        <div class="decision-card__tradeoff"><strong>代价：</strong>发送后焦点切到助手表面；收益是一套会话、历史、审批与重试逻辑。</div>
+      </article>
+      <article class="decision-card">
+        <span class="decision-card__label">文件</span>
+        <h3>本地解析，随消息发 provider，不做服务端上传</h3>
+        <p>复用 <code>assistant-browser/attachments</code>：浏览器内解析 PDF/表格/文本，图片作为 data URL；只有用户提交时才发给自己的 provider。</p>
+        <div class="decision-card__tradeoff"><strong>代价：</strong>受 provider CORS 与浏览器解析上限约束；收益是不新增上传 API、不改变现有安全合同。</div>
+      </article>
+      <article class="decision-card">
+        <span class="decision-card__label">写入</span>
+        <h3>只读直接、单步确认、复杂/破坏性跳转</h3>
+        <p>搜索、探测、导航直接执行；打印当前预览在面板内确认；其余写入、备份恢复、整库导入、目录切换、删除/归档只跳转规范页面。</p>
+        <div class="decision-card__tradeoff"><strong>代价：</strong>部分动作多一次跳转；收益是不复制表单，也不绕过已有确认与保护快照。</div>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="model-title">
+    <div class="section-head"><span class="section-num">04</span><h2 id="model-title">能力统一模型</h2></div>
+    <p class="section-lead">CLI、AI 助手和命令面板不是三套功能清单，而是同一份能力注册表的三个适配器。入口只决定交互方式；校验、执行器、审批、错误码和数据归属保持一致。</p>
+    <div class="model">
+      <div class="registry">
+        <div class="registry__title"><svg class="icon" aria-hidden="true"><use href="#i-command"/></svg>Capability Registry</div>
+        <div class="registry__fields"><span>id</span><span>title</span><span>domain</span><span>effect: read | write | destructive | device</span><span>surfaces / per-surface mode</span><span>runtime availability</span></div>
+        <div class="registry__note">一份声明，三端适配</div>
+      </div>
+      <div class="model-grid">
+        <article class="model-card">
+          <div class="model-card__head"><span class="model-card__icon"><svg class="icon" aria-hidden="true"><use href="#i-command"/></svg></span><div><h3>CLI 适配器</h3><div class="model-card__sub">确定性、可脚本、全量管理</div></div></div>
+          <ul>
+            <li>能力映射为 <code>tuckmark &lt;command&gt; --flags</code>，输出 JSON / artifact。</li>
+            <li>覆盖完整管理面：模板导入导出、版本、库存、诊断读取、数据目录配置。</li>
+            <li>通过 named IPC 访问 DEVD；不直接读写数据目录。</li>
+            <li>危险动作依赖显式参数与基线，不提供交互审批。</li>
+          </ul>
+        </article>
+        <article class="model-card">
+          <div class="model-card__head"><span class="model-card__icon"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg></span><div><h3>AI 助手适配器</h3><div class="model-card__sub">自然语言、只读取数、审批写入</div></div></div>
+          <ul>
+            <li>只读工具：模板、库存、打印机、artifact、运行状态。</li>
+            <li>写工具白名单仅 5 个：保存模板、保存物料、批量导入物料、库存调整、打印 artifact。</li>
+            <li>写操作必须经过单次审批卡；无 shell、文件系统、数据目录、归档/备份工具。</li>
+            <li>附件与批量解析在浏览器本地完成，受 provider 与 CORS 约束。</li>
+          </ul>
+        </article>
+        <article class="model-card">
+          <div class="model-card__head"><span class="model-card__icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></span><div><h3>命令面板适配器</h3><div class="model-card__sub">键盘优先、搜索导航、启动 AI</div></div></div>
+          <ul>
+            <li>五类动作：<code>navigate</code>、<code>search</code>、<code>run</code>、<code>handoff</code>、<code>launchAI</code>。</li>
+            <li><code>run</code> 只用于只读或单步可确认动作；<code>handoff</code> 打开规范表单/页面。</li>
+            <li><code>launchAI</code> 只传 prompt、附件、上下文与模式，不直接调用模型。</li>
+            <li>运行时不可用 / 无权限时显示原因与跳转入口，不猜测成功。</li>
+          </ul>
+        </article>
+      </div>
+      <div class="rule-bar"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><strong>统一规则：</strong>同一个能力 id 必须复用同一校验、执行器、审批/确认级别、错误码与数据归属；三端只改变交互形态。新增能力先登记注册表，再分别实现适配器，禁止某个入口私自扩权。</span></div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="matrix-title">
+    <div class="section-head"><span class="section-num">05</span><h2 id="matrix-title">能力矩阵：三处应该支持什么</h2></div>
+    <p class="section-lead">基于当前仓库能力整理。CLI 是完整确定性表面；AI 助手是受限的自然语言表面；命令面板是快捷启动与导航表面，不追求与 CLI 一比一镜像。完整 capability id 与 per-surface mode 见 docs/specs/command-palette/contracts/capability-matrix.md；本页为视觉摘要。</p>
+    <div class="legend">
+      <span class="legend__item"><span class="pill pill--direct">直接</span>直接执行</span>
+      <span class="legend__item"><span class="pill pill--approve">审批 / 确认</span>确认后执行</span>
+      <span class="legend__item"><span class="pill pill--approve">启动</span>启动 AI 新对话</span>
+      <span class="legend__item"><span class="pill pill--jump">跳转</span>打开规范页面/表单</span>
+      <span class="legend__item"><span class="pill pill--partial">部分</span>受限或只读</span>
+      <span class="legend__item"><span class="pill pill--none">—</span>不支持 / 边界外</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">能力</th><th scope="col">CLI</th><th scope="col">AI 助手</th><th scope="col">命令面板</th><th scope="col">统一规则</th></tr>
+        </thead>
+        <tbody>
+          <tr class="group-row"><th colspan="5">模板</th></tr>
+          <tr>
+            <td><div class="cap-name">搜索 / 查看模板与字段</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>template list</code> <code>show</code>；<code>templates</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>templates_list</code> <code>templates_get</code>（只读）</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">搜索 / 跳转</span><span class="cell-detail">打开模板与打印入口</span></div></td>
+            <td class="rule-cell">同一模板列表、字段契约与站内链接。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">生成模板候选</div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">只校验/导入现成包</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail">候选 → 校验 → 预览，不保存</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--approve">启动 AI</span><span class="cell-detail">“生成标签模板…”</span></div></td>
+            <td class="rule-cell">候选不是已保存模板；未经审批零写入。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">保存 / 更新模板</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>template import [--update]</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--approve">审批</span><span class="cell-detail"><code>templates_save</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转</span><span class="cell-detail">画布 / 导入确认预览，不在面板写库</span></div></td>
+            <td class="rule-cell">同一 runtime store 与 revision 冲突语义；冲突保留候选。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">导入模板包</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>template import</code> <code>template-package validate</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--partial">部分</span><span class="cell-detail">可作为附件或候选预览</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转</span><span class="cell-detail">校验 → 模板表面导入预览确认</span></div></td>
+            <td class="rule-cell">同一 <code>parseUserTemplatePackage</code>；<code>.json</code> 模板包可路由到导入。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">画布编辑 / 版本历史</div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">无逐元素编辑</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">v1 不支持逐元素改写</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转</span><span class="cell-detail"><code>/canvas</code>、版本历史</span></div></td>
+            <td class="rule-cell">编辑器与版本只保留一个规范界面。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">元数据 / 归档 / 删除</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>template update</code> <code>rename</code> <code>archive</code> <code>restore</code> <code>delete</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">不在工具白名单</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转</span><span class="cell-detail">打开模板归档管理；重命名/删除在模板页</span></div></td>
+            <td class="rule-cell">破坏性操作只经页面确认，不在面板直接执行。</td>
+          </tr>
+
+          <tr class="group-row"><th colspan="5">数据与批量</th></tr>
+          <tr>
+            <td><div class="cap-name">批量数据整理（解析 / 映射）</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>batch-preview --csv</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail">批量模式：本地解析、映射、填表</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--approve">启动 AI</span><span class="cell-detail">或跳转模板批量表</span></div></td>
+            <td class="rule-cell">应用只填表，不打印、不写库；默认不触网。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">批量预览 / 批量打印</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>batch-preview</code>、<code>print --artifacts</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">只支持单 artifact 打印</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转</span><span class="cell-detail">模板批量表</span></div></td>
+            <td class="rule-cell">批量打印必须逐行预览与定位错误，不在面板直接执行。</td>
+          </tr>
+
+          <tr class="group-row"><th colspan="5">预览与打印</th></tr>
+          <tr>
+            <td><div class="cap-name">预览 / 查看 artifact</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>preview</code> <code>template-package preview</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>templates_preview</code>；<code>artifacts_get</code> 仅 browser-static</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转 / 查看</span><span class="cell-detail">打开当前预览或模板</span></div></td>
+            <td class="rule-cell">同一 artifact seam；预览失败不显示占位成功图。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">打印单个预览</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>print --artifact</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--approve">审批</span><span class="cell-detail"><code>print_execute</code>，需已有 artifact + printer</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--approve">确认</span><span class="cell-detail">当前预览 + 已选设备 → 内联确认</span></div></td>
+            <td class="rule-cell">无预览、无设备不出现命令；不自动回退打印路径。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">打印机列表 / 探测</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>printers</code> / <code>probe</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>printers_list</code> <code>printers_probe</code>（只读，10s 限流）</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail">刷新 / 探测（只读）</span></div></td>
+            <td class="rule-cell">复用同一探测节流与错误分类。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">选择当前设备 / 打开设备抽屉</div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">命令用 <code>--printer</code> 指定</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">工具显式传 <code>printerId</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail">打开设备抽屉 / 切换</span></div></td>
+            <td class="rule-cell">纯 UI 上下文操作，仅面板。</td>
+          </tr>
+
+          <tr class="group-row"><th colspan="5">库存</th></tr>
+          <tr>
+            <td><div class="cap-name">搜索 / 查看物料</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>inventory list</code> <code>show</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>inventory_list</code> <code>inventory_get</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">搜索 / 跳转</span><span class="cell-detail">打开物料详情</span></div></td>
+            <td class="rule-cell">同一物料记录、库存与链接。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">新建 / 更新物料</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>inventory create</code> <code>update</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--approve">审批</span><span class="cell-detail"><code>inventory_save_material</code> / <code>inventory_import_materials</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转</span><span class="cell-detail">新建 / 编辑表单（可预填）</span></div></td>
+            <td class="rule-cell">同一 schema；批量导入逐项审批，仅写 add 行。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">库存调整（入库 / 出库 / 校正）</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>inventory adjust</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--approve">审批</span><span class="cell-detail"><code>inventory_apply_adjustment</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转</span><span class="cell-detail">物料详情 → 库存调整卡</span></div></td>
+            <td class="rule-cell">actor 固定；冲突保留输入并提供重试。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">模板绑定 / 库存标签打印</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>inventory update --bindings</code>、<code>inventory print</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">不管理绑定；打印仅经 <code>print_execute</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转</span><span class="cell-detail">物料详情 → 绑定 / 打印卡</span></div></td>
+            <td class="rule-cell">绑定与库存打印属于库存工作区，不复制到面板。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">归档 / 恢复 / 删除物料</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail"><code>inventory archive</code> <code>restore</code> <code>delete</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">保存物料不归档 / 删除</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转</span><span class="cell-detail">库存归档筛选；删除在详情页确认</span></div></td>
+            <td class="rule-cell">破坏性操作不进面板直接执行。</td>
+          </tr>
+
+          <tr class="group-row"><th colspan="5">系统与数据</th></tr>
+          <tr>
+            <td><div class="cap-name">运行状态 / 打印路径状态</div></td>
+            <td><div class="surface-cell"><span class="pill pill--partial">部分</span><span class="cell-detail"><code>printers</code>、<code>diagnostics</code>；无统一 status</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--partial">部分</span><span class="cell-detail"><code>runtime_status</code>（browser-direct/数据目录就绪；service-api 状态由 UI/footer 展示）</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转 / 展示</span><span class="cell-detail">设备抽屉、<code>/system</code>、footer</span></div></td>
+            <td class="rule-cell">状态来自运行时能力，不在 UI 猜测。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">应用设置（BBOX、默认打印参数）</div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">渲染参数随命令传入</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">不写设置</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转</span><span class="cell-detail">打开 <code>/system</code> 应用设置（不内联切换）</span></div></td>
+            <td class="rule-cell">设置写入进系统页，不在面板直接改。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">数据目录 / 备份 / 恢复 / 整库 ZIP</div></td>
+            <td><div class="surface-cell"><span class="pill pill--partial">部分</span><span class="cell-detail"><code>config get-data-dir</code> / <code>set-data-dir</code>；无整库备份</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">禁止数据目录 / 归档 / 备份工具</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转</span><span class="cell-detail"><code>/system</code> 数据存储卡，不直接执行</span></div></td>
+            <td class="rule-cell">必须走已有确认、保护快照与写入租约。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">诊断导出 / 清理</div></td>
+            <td><div class="surface-cell"><span class="pill pill--partial">部分（只读）</span><span class="cell-detail"><code>diagnostics summary</code> <code>query</code> <code>manifest</code>；不导出 / 清理</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--partial">部分</span><span class="cell-detail">无专用工具；可读状态 / 分析附件</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转</span><span class="cell-detail"><code>/system</code> 诊断卡</span></div></td>
+            <td class="rule-cell">导出与清理走页面确认；CLI 只读已导出文件。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">AI provider / 用量 / 审计 / 清空历史</div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">不适用</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--partial">部分</span><span class="cell-detail">只读自身运行状态；不写配置；用量 / 审计在 <code>/system</code></span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--jump">跳转</span><span class="cell-detail"><code>/system</code> AI 卡；不采集 / 展示密钥</span></div></td>
+            <td class="rule-cell">key 只在 IndexedDB；清空历史需页面二次确认。</td>
+          </tr>
+
+          <tr class="group-row"><th colspan="5">助手与文件</th></tr>
+          <tr>
+            <td><div class="cap-name">发起 / 继续 AI 对话</div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">确定性表面，不内嵌聊天</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail">新建 / 切换 / 删除会话（重命名尚未接入）</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--approve">启动</span><span class="cell-detail">新对话（prompt + 附件）→ 打开助手</span></div></td>
+            <td class="rule-cell">只启动一个助手 surface，不复制流式 / 审批 UI。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">文件附件</div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail">文件路径参数（<code>--file</code> / <code>--csv</code>）</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail">PDF / MD / 表格 / 图片；本地解析；最多 6 个 / 20 MB</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--approve">启动</span><span class="cell-detail">选择 / 拖放 / 粘贴 → 交给助手</span></div></td>
+            <td class="rule-cell">无服务端上传；沿用 browser assistant attachments。</td>
+          </tr>
+          <tr>
+            <td><div class="cap-name">搜索 / 导航</div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">不适用</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--none">—</span><span class="cell-detail">只读问答与站内链接，不控制 UI</span></div></td>
+            <td><div class="surface-cell"><span class="pill pill--direct">直接</span><span class="cell-detail">页面 / 模板 / 物料 / 命令</span></div></td>
+            <td class="rule-cell">纯 UI 能力，仅面板。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="boundary-title">
+    <div class="section-head"><span class="section-num">06</span><h2 id="boundary-title">边界与状态</h2></div>
+    <p class="section-lead">这些状态在实现前先定义，避免面板变成第二个设置页或绕过审批的后门。</p>
+    <div class="boundary-grid">
+      <article class="boundary-card boundary-card--warning">
+        <h3><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>不在面板直接执行</h3>
+        <ul>
+          <li><strong>数据目录：</strong>授权、切换、同步。</li>
+          <li><strong>整库数据：</strong>备份、恢复、导入 / 导出 ZIP。</li>
+          <li><strong>破坏性操作：</strong>删除/归档模板或物料、清空诊断日志或助手历史。</li>
+          <li><strong>配置与密钥：</strong>AI provider、API key、默认打印参数。</li>
+          <li><strong>批量与编辑：</strong>批量打印、画布逐元素编辑。</li>
+        </ul>
+      </article>
+      <article class="boundary-card">
+        <h3><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>文件路由规则</h3>
+        <ul>
+          <li><strong>PDF / Markdown / 表格 / 图片：</strong>进入 AI 附件，浏览器本地解析。</li>
+          <li><strong>JSON 模板包：</strong>结果里出现“作为模板包导入”，校验后在模板表面展示导入确认预览（待实现）。</li>
+          <li><strong>ZIP 数据归档：</strong>只提供“前往 /system 导入数据”，不在面板处理。</li>
+          <li><strong>旧格式表格：</strong><code>.xls</code> / <code>.ods</code> / <code>.numbers</code> 就地提示转存为 <code>.xlsx</code> 或 <code>.csv</code>。</li>
+          <li><strong>上限：</strong>最多 6 个、每个 20 MB；PDF 前 40 页；表格展开 8 MB；单文件 40,000 字符，文本合计 120,000 字符。</li>
+        </ul>
+      </article>
+      <article class="boundary-card">
+        <h3><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>降级与保护</h3>
+        <ul>
+          <li><strong>AI 未配置：</strong>输入与附件可保留，发送禁用；提供“前往 /system 配置”和继续查看历史会话。</li>
+          <li><strong>附件解析失败：</strong>失败文件就地标错并可手动移除，保留已就绪附件与已输入文本。</li>
+          <li><strong>写冲突 409：</strong>保留输入与上下文，显示冲突原因与重试 / 打开详情入口。</li>
+          <li><strong>Demo：</strong>AI 走脚本化 Mock，不触网；设备与数据操作标注模拟。</li>
+          <li><strong>可访问性：</strong>焦点陷阱、Escape 关闭、焦点回到触发点、可见焦点、尊重 reduced motion；输入框 Tab 切换模式，Shift+Tab 可达可聚焦控件；关闭面板保留未发送草稿到本次页面会话。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <footer class="page-footer">
+    <span><strong>Tuckmark 命令面板</strong> · 设计提案 · 2026-12-27</span>
+    <span>文档已对齐：SPEC / 能力矩阵 / ADR 0006。</span>
+  </footer>
+</main>
+
+<script>
+  (() => {
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('.state-tab'));
+    var panels = Array.prototype.slice.call(document.querySelectorAll('[data-state-panel]'));
+    var notes = Array.prototype.slice.call(document.querySelectorAll('[data-state-note]'));
+
+    function autoSize(textarea) {
+      if (!textarea || textarea.offsetParent === null) return;
+      textarea.style.height = 'auto';
+      textarea.style.height = Math.min(textarea.scrollHeight, 190) + 'px';
+    }
+
+    function resizeVisibleTextareas() {
+      panels.forEach((panel) => {
+        if (panel.hidden) return;
+        Array.prototype.forEach.call(panel.querySelectorAll('textarea.palette__input'), autoSize);
+      });
+    }
+
+    function setState(state) {
+      tabs.forEach((tab) => {
+        var active = tab.getAttribute('data-state') === state;
+        tab.classList.toggle('is-active', active);
+        tab.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      panels.forEach((panel) => {
+        panel.hidden = panel.getAttribute('data-state-panel') !== state;
+      });
+      notes.forEach((note) => {
+        note.hidden = note.getAttribute('data-state-note') !== state;
+      });
+      resizeVisibleTextareas();
+    }
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        setState(tab.getAttribute('data-state'));
+      });
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.altKey || event.metaKey || event.ctrlKey) return;
+      if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA') && !event.target.readOnly) return;
+      if (event.key === '1' || event.key === '2' || event.key === '3' || event.key === '4') {
+        const map = { '1': 'commands', '2': 'ai', '3': 'attachments', '4': 'print' };
+        setState(map[event.key]);
+      }
+    });
+
+    resizeVisibleTextareas();
+    window.addEventListener('resize', resizeVisibleTextareas);
+  })();
+</script>
+</body>
+</html>

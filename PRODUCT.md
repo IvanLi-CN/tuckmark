@@ -41,6 +41,8 @@ The shell uses a single route tree and a single layout contract:
 - middle: routed workspace content
 - bottom: shared status footer
 
+The shell also exposes the command palette as a keyboard-first overlay, not a route page. It searches and navigates, runs safe actions, and launches an assistant conversation with locally parsed attachments; it does not own conversation state or add a server upload endpoint. Capability support across the CLI, the in-product assistant, and the command palette is declared once in the capability registry and projected as the capability matrix.
+
 The `templates`, `canvas`, and `inventory` pages are the formal production
 workspaces. They share the same print artifact seam even though they expose
 different editing and browsing models.
@@ -155,6 +157,8 @@ DEVD-backed runtime stores and the active print path. `demo` is mock only.
 Panel close and route changes do not stop a running generation. A full page
 reload marks an in-flight stream as interrupted and allows a retry; it does not
 resume the provider stream, and write tools are never auto-replayed.
+
+The command palette may launch a new assistant conversation through a single-use handoff that carries the prompt, locally parsed attachments, and the route context summary. The browser assistant harness owns the resulting conversation, streaming, approvals, and history; the palette does not render a second chat surface. Attachment intake is shared by the assistant panel and the command palette and never uploads files to a Tuckmark server.
 
 ## Release Contract
 

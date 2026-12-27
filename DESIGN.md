@@ -32,6 +32,9 @@ The shell owns the following cross-route concerns:
 - device drawer
 - runtime capability disclosure
 - shared status footer
+- command palette overlay
+
+The command palette is a shell overlay, not a route page. It is opened with `Cmd/Ctrl+K`, searches pages, commands, templates, materials, and recent templates, runs read-only or single-step confirmed actions, hands complex or destructive actions to canonical surfaces, and launches new assistant conversations through a single-use handoff. It never renders a second assistant chat surface, never uploads attachments to a Tuckmark server, and never duplicates complex write forms.
 
 Route pages own their workspace-specific state, but preview and print actions
 must still flow through the shared artifact seam.
