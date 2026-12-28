@@ -12,19 +12,31 @@ import {
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import path from "node:path"
 import {
+  activateInventoryDemand,
+  adjustInventoryDemandLineReservation,
   applyInventoryAdjustment,
+  cancelInventoryDemand,
+  completeInventoryDemand,
+  createInventoryDemandDraft,
   ensureInventoryMaterialActive,
   ensureInventoryMaterialDeletionAllowed,
+  ensureInventoryMaterialDemandMutationAllowed,
   type InventoryAdjustment,
   type InventoryAdjustmentInput,
+  type InventoryDemand,
+  type InventoryDemandDraftInput,
   type InventoryMaterial,
   inventoryAdjustmentInputSchema,
   inventoryAdjustmentSchema,
+  inventoryDemandSchema,
   inventoryMaterialSchema,
   inventoryTemplateBindingSchema,
   materialMatchesQuery,
   sortInventoryAdjustmentsNewestFirst,
+  sortInventoryDemandsNewestFirst,
   sortInventoryMaterialsByName,
+  validateInventoryAdjustmentLinks,
+  validateInventoryDemands,
 } from "@tuckmark/inventory"
 import { z } from "zod"
 
@@ -156,8 +168,26 @@ export type InventoryMutation = {
     | "restore-material"
     | "delete-material"
     | "apply-adjustment"
+    | "save-demand"
+    | "delete-demand"
+    | "activate-demand"
+    | "adjust-reservation"
+    | "complete-demand"
+    | "cancel-demand"
   expectedRevision: number
   args: Record<string, any>
+}
+
+type InventoryDemandSaveLineArgs = {
+  id?: string
+  materialId?: string | null
+  fullName: string
+  packageName?: string
+  description?: string
+  deviceDetails?: string
+  baseQuantity: number
+  quantityOverridden?: boolean
+  requiredQuantity?: number
 }
 
 export type DevdDataArchive = {
@@ -167,6 +197,7 @@ export type DevdDataArchive = {
   inventory: {
     materials: InventoryMaterial[]
     adjustments: InventoryAdjustment[]
+    demands: InventoryDemand[]
   }
 }
 
@@ -430,6 +461,7 @@ const devdDataArchiveSchema = z.object({
   inventory: z.object({
     materials: z.array(inventoryMaterialSchema),
     adjustments: z.array(inventoryAdjustmentSchema),
+    demands: z.array(inventoryDemandSchema).default([]),
   }),
 })
 
@@ -519,6 +551,48 @@ const inventoryMutationArgsSchemas = {
     materialId: dataIdentifierSchema,
     input: inventoryAdjustmentInputSchema,
   }),
+  "save-demand": z.object({
+    id: dataIdentifierSchema.optional(),
+    name: dataIdentifierSchema,
+    source: z.string().nullable().optional(),
+    buildQuantity: z.number().int().positive().optional(),
+    lines: z.array(
+      z.object({
+        id: dataIdentifierSchema.optional(),
+        materialId: dataIdentifierSchema.nullable().optional(),
+        fullName: dataIdentifierSchema,
+        packageName: z.string().optional(),
+        description: z.string().optional(),
+        deviceDetails: z.string().optional(),
+        baseQuantity: z.number().int().positive(),
+        quantityOverridden: z.boolean().optional(),
+        requiredQuantity: z.number().int().positive().optional(),
+      })
+    ),
+  }),
+  "delete-demand": z.object({ demandId: dataIdentifierSchema }),
+  "activate-demand": z.object({
+    demandId: dataIdentifierSchema,
+    actor: dataIdentifierSchema,
+  }),
+  "adjust-reservation": z.object({
+    demandId: dataIdentifierSchema,
+    lineId: dataIdentifierSchema,
+    delta: z
+      .number()
+      .int()
+      .refine((value) => value !== 0, "Reservation delta must be non-zero."),
+    actor: dataIdentifierSchema,
+  }),
+  "complete-demand": z.object({
+    demandId: dataIdentifierSchema,
+    actor: dataIdentifierSchema,
+    force: z.boolean().optional(),
+  }),
+  "cancel-demand": z.object({
+    demandId: dataIdentifierSchema,
+    actor: dataIdentifierSchema,
+  }),
 } satisfies Record<InventoryMutation["command"], z.ZodType>
 
 export type DevdArchiveInspection = {
@@ -529,6 +603,7 @@ export type DevdArchiveInspection = {
     workingCopies: number
     materials: number
     adjustments: number
+    demands: number
   }
   conflicts: string[]
 }
@@ -876,6 +951,7 @@ export class DevdDataService {
     const snapshot = await this.runtimeSnapshot(false)
     const materials = await this.listMaterials("", true, false)
     const adjustments = await this.listAdjustments(undefined, false)
+    const demands = await this.listDemands(false)
     return {
       configured: true,
       health: "healthy" as const,
@@ -887,6 +963,7 @@ export class DevdDataService {
         workingCopies: snapshot.workingCopies.length,
         materials: materials.length,
         adjustments: adjustments.length,
+        demands: demands.length,
       },
     }
   }
@@ -964,6 +1041,14 @@ export class DevdDataService {
     })
   }
 
+  async readDemands() {
+    return await this.serialize(async () => {
+      await this.recoverTransactions()
+      const revision = await this.readRevision()
+      return { revision, data: await this.listDemands(false) }
+    })
+  }
+
   async currentRevision(): Promise<number> {
     return await this.serialize(async () => {
       await this.recoverTransactions()
@@ -1022,6 +1107,16 @@ export class DevdDataService {
       .sort(sortInventoryAdjustmentsNewestFirst)
   }
 
+  async listDemands(recover = true): Promise<InventoryDemand[]> {
+    if (recover) await this.recoverTransactions()
+    const demands = await Promise.all(
+      (await listJsonFiles(path.join(this.dataDir, "inventory", "demands"))).map(async (filePath) =>
+        inventoryDemandSchema.parse(JSON.parse(await readFile(filePath, "utf8")))
+      )
+    )
+    return demands.sort(sortInventoryDemandsNewestFirst)
+  }
+
   async mutateRuntime(input: RuntimeMutation): Promise<{ revision: number; data: any }> {
     const args = runtimeMutationArgsSchemas[input.command].parse(input.args)
     return await this.serialize(async () => {
@@ -1055,12 +1150,21 @@ export class DevdDataService {
       await this.assertRevision(input.expectedRevision)
       const materials = await this.listMaterials("", true, false)
       const adjustments = await this.listAdjustments(undefined, false)
-      const result = this.applyInventoryCommand(materials, adjustments, input.command, args)
+      const demands = await this.listDemands(false)
+      const result = this.applyInventoryCommand(
+        materials,
+        adjustments,
+        demands,
+        input.command,
+        args
+      )
       const { writes, deletes } = this.inventoryDelta(
         materials,
         adjustments,
+        demands,
         result.materials,
-        result.adjustments
+        result.adjustments,
+        result.demands
       )
       const revision = await this.commit({
         expectedRevision: input.expectedRevision,
@@ -1086,7 +1190,8 @@ export class DevdDataService {
         data: this.buildArchive(
           await this.runtimeSnapshot(false),
           await this.listMaterials("", true, false),
-          await this.listAdjustments(undefined, false)
+          await this.listAdjustments(undefined, false),
+          await this.listDemands(false)
         ),
       }
     })
@@ -1094,12 +1199,13 @@ export class DevdDataService {
 
   async inspectArchive(input: unknown): Promise<DevdArchiveInspection> {
     const archive = this.parseArchive(input)
-    const [runtime, materials, adjustments] = await Promise.all([
+    const [runtime, materials, adjustments, demands] = await Promise.all([
       this.runtimeSnapshot(),
       this.listMaterials("", true),
       this.listAdjustments(),
+      this.listDemands(),
     ])
-    const conflicts = this.findArchiveConflicts(archive, runtime, materials, adjustments)
+    const conflicts = this.findArchiveConflicts(archive, runtime, materials, adjustments, demands)
     return {
       archiveHash: this.hashArchive(archive),
       summary: {
@@ -1108,6 +1214,7 @@ export class DevdDataService {
         workingCopies: archive.runtime.workingCopies.length,
         materials: archive.inventory.materials.length,
         adjustments: archive.inventory.adjustments.length,
+        demands: archive.inventory.demands.length,
       },
       conflicts,
     }
@@ -1128,6 +1235,7 @@ export class DevdDataService {
       const currentRuntime = await this.runtimeSnapshot(false)
       const currentMaterials = await this.listMaterials("", true, false)
       const currentAdjustments = await this.listAdjustments(undefined, false)
+      const currentDemands = await this.listDemands(false)
       const inspection = await this.inspectArchive(archive)
       if (input.mode === "merge" && inspection.conflicts.length > 0) {
         throw new Error(`Archive merge conflicts: ${inspection.conflicts.join(", ")}`)
@@ -1149,7 +1257,16 @@ export class DevdDataService {
         input.mode === "replace"
           ? archive.inventory.adjustments
           : [...currentAdjustments, ...archive.inventory.adjustments]
-      const protection = this.buildArchive(currentRuntime, currentMaterials, currentAdjustments)
+      const demands =
+        input.mode === "replace"
+          ? archive.inventory.demands
+          : [...currentDemands, ...archive.inventory.demands]
+      const protection = this.buildArchive(
+        currentRuntime,
+        currentMaterials,
+        currentAdjustments,
+        currentDemands
+      )
       const runtimeChanges =
         input.mode === "replace"
           ? {
@@ -1160,10 +1277,17 @@ export class DevdDataService {
       const inventoryChanges =
         input.mode === "replace"
           ? {
-              writes: this.inventoryWrites(materials, adjustments),
-              deletes: await this.inventoryDeletes(materials, adjustments),
+              writes: this.inventoryWrites(materials, adjustments, demands),
+              deletes: await this.inventoryDeletes(materials, adjustments, demands),
             }
-          : this.inventoryDelta(currentMaterials, currentAdjustments, materials, adjustments)
+          : this.inventoryDelta(
+              currentMaterials,
+              currentAdjustments,
+              currentDemands,
+              materials,
+              adjustments,
+              demands
+            )
       const writes = [
         ...runtimeChanges.writes,
         ...inventoryChanges.writes,
@@ -1197,7 +1321,8 @@ export class DevdDataService {
       const archive = this.buildArchive(
         await this.runtimeSnapshot(false),
         await this.listMaterials("", true, false),
-        await this.listAdjustments(undefined, false)
+        await this.listAdjustments(undefined, false),
+        await this.listDemands(false)
       )
       const name = `${Date.now()}-${randomUUID()}.json`
       const revision = await this.commit({
@@ -1488,11 +1613,13 @@ export class DevdDataService {
   private applyInventoryCommand(
     currentMaterials: InventoryMaterial[],
     currentAdjustments: InventoryAdjustment[],
+    currentDemands: InventoryDemand[],
     command: InventoryMutation["command"],
     args: any
   ) {
     const materials = clone(currentMaterials)
     const adjustments = clone(currentAdjustments)
+    const demands = clone(currentDemands)
     const existing = args.materialId
       ? materials.find((item) => item.id === args.materialId)
       : args.id
@@ -1526,6 +1653,13 @@ export class DevdDataService {
       data = material
     } else if (command === "archive-material" || command === "restore-material") {
       if (!existing) throw new DevdDataNotFoundError("Material was not found.")
+      if (command === "archive-material") {
+        ensureInventoryMaterialDemandMutationAllowed({
+          materialId: existing.id,
+          demands,
+          action: "archive",
+        })
+      }
       const material = inventoryMaterialSchema.parse({
         ...existing,
         archivedAt: command === "archive-material" ? now : null,
@@ -1536,6 +1670,11 @@ export class DevdDataService {
       data = material
     } else if (command === "delete-material") {
       if (!existing) throw new DevdDataNotFoundError("Material was not found.")
+      ensureInventoryMaterialDemandMutationAllowed({
+        materialId: existing.id,
+        demands,
+        action: "delete",
+      })
       ensureInventoryMaterialDeletionAllowed({
         material: existing,
         adjustments: adjustments.filter((item) => item.materialId === existing.id),
@@ -1544,16 +1683,129 @@ export class DevdDataService {
     } else if (command === "apply-adjustment") {
       if (!existing) throw new DevdDataNotFoundError("Material was not found.")
       ensureInventoryMaterialActive(existing, "调整库存")
+      const input = args.input as InventoryAdjustmentInput
+      const linkedDemand =
+        input.kind === "out" && input.demandId
+          ? demands.find((demand) => demand.id === input.demandId)
+          : undefined
       const result = applyInventoryAdjustment({
         material: existing,
-        input: args.input as InventoryAdjustmentInput,
+        input,
         adjustmentId: `inventory-adjustment-${randomUUID()}`,
+        demands,
+        ...(linkedDemand ? { demand: linkedDemand } : {}),
       })
       materials[materials.indexOf(existing)] = result.material
       adjustments.push(result.adjustment)
+      if (result.demand) {
+        const index = demands.findIndex((demand) => demand.id === result.demand?.id)
+        if (index >= 0) demands[index] = result.demand
+      }
+      validateInventoryDemands(materials, demands)
       data = result
+    } else if (command === "save-demand") {
+      const existingDemand = args.id ? demands.find((demand) => demand.id === args.id) : undefined
+      if (args.id && !existingDemand) {
+        throw new DevdDataNotFoundError("Demand was not found.")
+      }
+      if (existingDemand && existingDemand.status !== "draft") {
+        throw new Error("Only draft demands can be edited.")
+      }
+      const id = args.id ?? `inventory-demand-${randomUUID()}`
+      const input: InventoryDemandDraftInput = {
+        id,
+        name: args.name,
+        source: args.source ?? existingDemand?.source ?? null,
+        buildQuantity: args.buildQuantity ?? existingDemand?.buildQuantity ?? 1,
+        lines: args.lines.map((line: InventoryDemandSaveLineArgs) => ({
+          id: line.id ?? `inventory-demand-line-${randomUUID()}`,
+          materialId: line.materialId ?? null,
+          fullName: line.fullName,
+          packageName: line.packageName,
+          description: line.description,
+          deviceDetails: line.deviceDetails,
+          baseQuantity: line.baseQuantity,
+          quantityOverridden: line.quantityOverridden,
+          requiredQuantity: line.requiredQuantity,
+        })),
+        createdAt: existingDemand?.createdAt ?? now,
+        updatedAt: now,
+      }
+      const demand = createInventoryDemandDraft(input)
+      const nextDemands = existingDemand
+        ? demands.map((item) => (item.id === demand.id ? demand : item))
+        : [...demands, demand]
+      validateInventoryDemands(materials, nextDemands)
+      demands.splice(0, demands.length, ...nextDemands)
+      data = demand
+    } else if (command === "delete-demand") {
+      const index = demands.findIndex((demand) => demand.id === args.demandId)
+      if (index < 0) throw new DevdDataNotFoundError("Demand was not found.")
+      if (demands[index]?.status !== "draft") {
+        throw new Error("Only draft demands can be deleted.")
+      }
+      demands.splice(index, 1)
+    } else if (command === "activate-demand") {
+      const index = demands.findIndex((demand) => demand.id === args.demandId)
+      if (index < 0) throw new DevdDataNotFoundError("Demand was not found.")
+      const current = demands[index]
+      if (!current) throw new DevdDataNotFoundError("Demand was not found.")
+      const demand = activateInventoryDemand({
+        demand: current,
+        materials,
+        demands,
+        actor: args.actor,
+        now,
+      })
+      demands[index] = demand
+      validateInventoryDemands(materials, demands)
+      data = demand
+    } else if (command === "adjust-reservation") {
+      const index = demands.findIndex((demand) => demand.id === args.demandId)
+      if (index < 0) throw new DevdDataNotFoundError("Demand was not found.")
+      const current = demands[index]
+      if (!current) throw new DevdDataNotFoundError("Demand was not found.")
+      const demand = adjustInventoryDemandLineReservation({
+        demand: current,
+        lineId: args.lineId,
+        delta: args.delta,
+        materials,
+        demands,
+        actor: args.actor,
+        now,
+      })
+      demands[index] = demand
+      validateInventoryDemands(materials, demands)
+      data = demand
+    } else if (command === "complete-demand") {
+      const index = demands.findIndex((demand) => demand.id === args.demandId)
+      if (index < 0) throw new DevdDataNotFoundError("Demand was not found.")
+      const current = demands[index]
+      if (!current) throw new DevdDataNotFoundError("Demand was not found.")
+      const demand = completeInventoryDemand({
+        demand: current,
+        actor: args.actor,
+        force: args.force,
+        now,
+      })
+      demands[index] = demand
+      validateInventoryDemands(materials, demands)
+      data = demand
+    } else if (command === "cancel-demand") {
+      const index = demands.findIndex((demand) => demand.id === args.demandId)
+      if (index < 0) throw new DevdDataNotFoundError("Demand was not found.")
+      const current = demands[index]
+      if (!current) throw new DevdDataNotFoundError("Demand was not found.")
+      const demand = cancelInventoryDemand({
+        demand: current,
+        actor: args.actor,
+        now,
+      })
+      demands[index] = demand
+      validateInventoryDemands(materials, demands)
+      data = demand
     }
-    return { materials, adjustments, data }
+    return { materials, adjustments, demands, data }
   }
 
   private ensureMaterialUnique(materials: InventoryMaterial[], draft: InventoryMaterial) {
@@ -1620,6 +1872,14 @@ export class DevdDataService {
       "adjustment",
       archive.inventory.adjustments.map((item) => item.id)
     )
+    assertUnique(
+      "demand",
+      archive.inventory.demands.map((item) => item.id)
+    )
+    assertUnique(
+      "demand line",
+      archive.inventory.demands.flatMap((demand) => demand.lines.map((line) => line.id))
+    )
 
     const templates = new Map(
       (archive.runtime.templates as TemplateRecord[]).map((template) => [template.id, template])
@@ -1676,6 +1936,8 @@ export class DevdDataService {
         }
       }
     }
+    validateInventoryDemands(archive.inventory.materials, archive.inventory.demands)
+    validateInventoryAdjustmentLinks(archive.inventory.adjustments, archive.inventory.demands)
   }
 
   private hashArchive(archive: DevdDataArchive): string {
@@ -1685,13 +1947,18 @@ export class DevdDataService {
   private buildArchive(
     runtime: any,
     materials: InventoryMaterial[],
-    adjustments: InventoryAdjustment[]
+    adjustments: InventoryAdjustment[],
+    demands: InventoryDemand[]
   ): DevdDataArchive {
     return {
       schema: "tuckmark.devd-data-archive.v1",
       exportedAt: new Date().toISOString(),
       runtime: clone(runtime),
-      inventory: { materials: clone(materials), adjustments: clone(adjustments) },
+      inventory: {
+        materials: clone(materials),
+        adjustments: clone(adjustments),
+        demands: clone(demands),
+      },
     }
   }
 
@@ -1699,7 +1966,8 @@ export class DevdDataService {
     archive: DevdDataArchive,
     runtime: any,
     materials: InventoryMaterial[],
-    adjustments: InventoryAdjustment[]
+    adjustments: InventoryAdjustment[],
+    demands: InventoryDemand[]
   ): string[] {
     const conflicts = new Set<string>()
     const templateIds = new Set(runtime.templates.map((item: TemplateRecord) => item.id))
@@ -1711,6 +1979,8 @@ export class DevdDataService {
     const materialNames = new Set(materials.map((item) => item.fullName))
     const matrixCodes = new Set(materials.map((item) => item.matrixCode).filter(Boolean))
     const adjustmentIds = new Set(adjustments.map((item) => item.id))
+    const demandIds = new Set(demands.map((item) => item.id))
+    const demandLineIds = new Set(demands.flatMap((item) => item.lines.map((line) => line.id)))
     for (const item of archive.runtime.templates as TemplateRecord[])
       if (templateIds.has(item.id)) conflicts.add(`template:${item.id}`)
     for (const item of archive.runtime.versions as VersionRecord[])
@@ -1725,6 +1995,12 @@ export class DevdDataService {
     }
     for (const item of archive.inventory.adjustments)
       if (adjustmentIds.has(item.id)) conflicts.add(`adjustment:${item.id}`)
+    for (const item of archive.inventory.demands) {
+      if (demandIds.has(item.id)) conflicts.add(`demand:${item.id}`)
+      for (const line of item.lines) {
+        if (demandLineIds.has(line.id)) conflicts.add(`demand-line:${line.id}`)
+      }
+    }
     return [...conflicts].sort()
   }
 
@@ -1828,7 +2104,8 @@ export class DevdDataService {
 
   private inventoryWrites(
     materials: InventoryMaterial[],
-    adjustments: InventoryAdjustment[]
+    adjustments: InventoryAdjustment[],
+    demands: InventoryDemand[]
   ): JsonWrite[] {
     return [
       ...materials.map((item) => ({
@@ -1839,18 +2116,24 @@ export class DevdDataService {
         relativePath: `inventory/adjustments/${safeSegment(item.id)}.json`,
         value: item,
       })),
+      ...demands.map((item) => ({
+        relativePath: `inventory/demands/${safeSegment(item.id)}.json`,
+        value: item,
+      })),
     ]
   }
 
   private inventoryDelta(
     previousMaterials: InventoryMaterial[],
     previousAdjustments: InventoryAdjustment[],
+    previousDemands: InventoryDemand[],
     nextMaterials: InventoryMaterial[],
-    nextAdjustments: InventoryAdjustment[]
+    nextAdjustments: InventoryAdjustment[],
+    nextDemands: InventoryDemand[]
   ): { writes: JsonWrite[]; deletes: string[] } {
     return this.writeDelta(
-      this.inventoryWrites(previousMaterials, previousAdjustments),
-      this.inventoryWrites(nextMaterials, nextAdjustments)
+      this.inventoryWrites(previousMaterials, previousAdjustments, previousDemands),
+      this.inventoryWrites(nextMaterials, nextAdjustments, nextDemands)
     )
   }
 
@@ -1875,10 +2158,11 @@ export class DevdDataService {
 
   private async inventoryDeletes(
     materials: InventoryMaterial[],
-    adjustments: InventoryAdjustment[]
+    adjustments: InventoryAdjustment[],
+    demands: InventoryDemand[]
   ): Promise<string[]> {
     const desired = new Set(
-      this.inventoryWrites(materials, adjustments).map((item) => item.relativePath)
+      this.inventoryWrites(materials, adjustments, demands).map((item) => item.relativePath)
     )
     const existing = [
       ...(await listJsonFiles(path.join(this.dataDir, "inventory", "materials"))).map(
@@ -1886,6 +2170,9 @@ export class DevdDataService {
       ),
       ...(await listJsonFiles(path.join(this.dataDir, "inventory", "adjustments"))).map(
         (file) => `inventory/adjustments/${path.basename(file)}`
+      ),
+      ...(await listJsonFiles(path.join(this.dataDir, "inventory", "demands"))).map(
+        (file) => `inventory/demands/${path.basename(file)}`
       ),
     ]
     return existing.filter((relativePath) => !desired.has(relativePath))

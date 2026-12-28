@@ -1153,4 +1153,72 @@ describe("DevdDataService", () => {
     )
     expect((await service.status()).revision).toBe(1)
   })
+
+  it("persists demand reservations, linked outbound consumption, and archive export", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-data-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: { id: "demand-material", fullName: "Demand mock material" },
+    })
+    await service.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 1,
+      args: {
+        materialId: "demand-material",
+        input: { kind: "in", quantity: 10, actor: "web" },
+      },
+    })
+    const draft = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 2,
+      args: {
+        name: "DEVD 需求",
+        lines: [
+          {
+            materialId: "demand-material",
+            fullName: "Demand mock material",
+            baseQuantity: 5,
+          },
+        ],
+      },
+    })
+    const demandId = draft.data.id
+    const lineId = draft.data.lines[0].id
+
+    const active = await service.mutateInventory({
+      command: "activate-demand",
+      expectedRevision: 3,
+      args: { demandId, actor: "web" },
+    })
+    expect(active.data.lines[0].activeReservedQuantity).toBe(5)
+
+    const consumed = await service.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 4,
+      args: {
+        materialId: "demand-material",
+        input: {
+          kind: "out",
+          quantity: 2,
+          actor: "web",
+          demandId,
+          demandLineId: lineId,
+        },
+      },
+    })
+    expect(consumed.data.material.currentQuantity).toBe(8)
+    expect(consumed.data.demand.lines[0]).toMatchObject({
+      fulfilledQuantity: 2,
+      activeReservedQuantity: 3,
+    })
+
+    const archive = await service.exportArchive()
+    expect(archive.inventory.demands).toHaveLength(1)
+    expect(archive.inventory.demands[0]?.lines[0]?.activeReservedQuantity).toBe(3)
+    const inspection = await service.inspectArchive(archive)
+    expect(inspection.summary.demands).toBe(1)
+  })
 })

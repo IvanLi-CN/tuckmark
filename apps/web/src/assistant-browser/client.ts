@@ -70,6 +70,7 @@ const WRITE_TOOL_TITLES: Record<string, string> = {
   templates_save: "保存模板候选",
   inventory_save_material: "保存物料",
   inventory_import_materials: "批量导入物料",
+  inventory_create_demand_draft: "生成需求草稿",
   inventory_apply_adjustment: "库存调整",
   print_execute: "打印 artifact",
 }
@@ -284,6 +285,12 @@ function summaryForTool(tool: string, input: unknown): string {
     const source =
       typeof args.source === "string" && args.source.trim() ? ` · ${args.source.trim()}` : ""
     return `${items} 个物料${source}`
+  }
+  if (tool === "inventory_create_demand_draft") {
+    const lines = Array.isArray(args.lines) ? args.lines.length : 0
+    const source =
+      typeof args.source === "string" && args.source.trim() ? ` · ${args.source.trim()}` : ""
+    return `${String(args.name ?? "需求草稿")} · ${lines} 行${source}`
   }
   if (tool === "inventory_apply_adjustment") {
     return `${String(args.kind ?? "调整")} · ${String(args.materialId ?? "物料")} · ${

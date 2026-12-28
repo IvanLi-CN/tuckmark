@@ -40,6 +40,23 @@ describe("assistant attachments", () => {
     expect(attachment.text).toBe("名称,数量\n铜版纸,20")
   })
 
+  it("accepts netlist text extensions without a MIME type", async () => {
+    const attachment = await readAttachment(
+      new File(["R1 10k 0603\nC1 100nF 0603"], "board.net", { type: "" })
+    )
+    expect(attachment.kind).toBe("text")
+    expect(attachment.text).toContain("R1 10k 0603")
+    expect(attachment.truncated).toBe(false)
+  })
+
+  it("keeps netlist text above the generic 40k attachment cap", async () => {
+    const text = "R1 10k 0603\n".repeat(5_000)
+    const attachment = await readAttachment(new File([text], "board.net", { type: "" }))
+    expect(attachment.truncated).toBe(false)
+    expect(attachment.text?.length).toBe(text.length)
+    expect(composeMessageText("", [attachment])).toContain("R1 10k 0603")
+  })
+
   it("extracts an xlsx sheet into tab separated text", async () => {
     const attachment = await readAttachment(
       await fixture(

@@ -187,6 +187,9 @@
 ## Visual Evidence
 
 - 本主题涉及 `/inventory` 需求列表/详情、预留调整、关联出库与确认界面；UI 变更 MUST 按 `ui-visual-evidence` 产出浏览器截图或 Playwright 证据。
+- 需求单列表（Storybook canvas，1280×900）：![需求单列表](./assets/demand-list.png)
+- 需求草稿详情（Storybook canvas，1280×900）：![需求草稿详情](./assets/demand-draft-detail.png)
+- 需求执行详情（Storybook canvas，1280×900，play 验证数量输入与关联出库按钮）：![需求执行详情](./assets/demand-active-detail.png)
 
 ## References
 

@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  activateInventoryDemand,
+  adjustInventoryDemandLineReservation,
   applyInventoryAdjustment,
   buildInventoryTemplateInput,
+  cancelInventoryDemand,
+  createInventoryDemandDraft,
   ensureInventoryMaterialActive,
   ensureInventoryMaterialDeletionAllowed,
+  getInventoryAvailableQuantity,
   inventoryMaterialSchema,
 } from "../src/inventory.js"
 
@@ -123,5 +128,168 @@ describe("inventory plugin", () => {
         "调整库存"
       )
     ).toThrow("已归档物料不能调整库存，请先恢复。")
+  })
+
+  it("activates a demand, reserves stock, consumes a linked outbound, and releases on cancel", () => {
+    const draft = createInventoryDemandDraft({
+      id: "demand-1",
+      name: "测试需求",
+      buildQuantity: 2,
+      lines: [
+        {
+          id: "demand-line-1",
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 3,
+        },
+      ],
+      createdAt: "2026-07-20T01:00:00.000Z",
+    })
+    expect(draft.lines[0]?.requiredQuantity).toBe(6)
+
+    const active = activateInventoryDemand({
+      demand: draft,
+      materials: [material],
+      demands: [draft],
+      actor: "web",
+      now: "2026-07-20T01:01:00.000Z",
+    })
+    expect(active.status).toBe("active")
+    expect(active.lines[0]?.activeReservedQuantity).toBe(6)
+    expect(getInventoryAvailableQuantity(material, [active])).toBe(6)
+    const activeLineId = active.lines[0]?.id
+    if (!activeLineId) throw new Error("missing active demand line")
+
+    const consumed = applyInventoryAdjustment({
+      material,
+      input: {
+        kind: "out",
+        quantity: 2,
+        note: "领料",
+        actor: "web",
+        demandId: active.id,
+        demandLineId: activeLineId,
+        createdAt: "2026-07-20T01:02:00.000Z",
+      },
+      adjustmentId: "adj-demand-1",
+      demands: [active],
+      demand: active,
+    })
+    expect(consumed.material.currentQuantity).toBe(10)
+    expect(consumed.adjustment).toMatchObject({
+      demandId: active.id,
+      demandLineId: activeLineId,
+      quantityDelta: -2,
+    })
+    const consumedDemand = consumed.demand
+    if (!consumedDemand) throw new Error("missing consumed demand")
+    expect(consumedDemand.lines[0]).toMatchObject({
+      fulfilledQuantity: 2,
+      activeReservedQuantity: 4,
+    })
+    expect(getInventoryAvailableQuantity(consumed.material, [consumedDemand])).toBe(6)
+
+    expect(() =>
+      applyInventoryAdjustment({
+        material: consumed.material,
+        input: { kind: "out", quantity: 7, note: "超额", actor: "web" },
+        adjustmentId: "adj-over",
+        demands: [consumedDemand],
+      })
+    ).toThrow(/已预留 4/)
+    expect(() =>
+      applyInventoryAdjustment({
+        material: consumed.material,
+        input: { kind: "correction", targetQuantity: 3, note: "盘点", actor: "web" },
+        adjustmentId: "adj-correction",
+        demands: [consumedDemand],
+      })
+    ).toThrow(/低于已预留 4/)
+
+    const released = adjustInventoryDemandLineReservation({
+      demand: consumedDemand,
+      lineId: activeLineId,
+      delta: -2,
+      materials: [consumed.material],
+      demands: [consumedDemand],
+      actor: "web",
+      now: "2026-07-20T01:03:00.000Z",
+    })
+    expect(released.lines[0]).toMatchObject({
+      activeReservedQuantity: 2,
+      releasedQuantity: 2,
+    })
+
+    const cancelled = cancelInventoryDemand({
+      demand: released,
+      actor: "web",
+      now: "2026-07-20T01:04:00.000Z",
+    })
+    expect(cancelled.status).toBe("cancelled")
+    expect(cancelled.lines[0]).toMatchObject({
+      activeReservedQuantity: 0,
+      releasedQuantity: 4,
+      fulfilledQuantity: 2,
+    })
+    expect(getInventoryAvailableQuantity(consumed.material, [cancelled])).toBe(10)
+  })
+
+  it("auto-completes a demand when every line is fulfilled", () => {
+    const smallMaterial = { ...material, currentQuantity: 5 }
+    const draft = createInventoryDemandDraft({
+      id: "demand-2",
+      name: "整单完成",
+      lines: [
+        {
+          id: "demand-line-2",
+          materialId: smallMaterial.id,
+          fullName: smallMaterial.fullName,
+          baseQuantity: 5,
+        },
+      ],
+      createdAt: "2026-07-20T02:00:00.000Z",
+    })
+    const active = activateInventoryDemand({
+      demand: draft,
+      materials: [smallMaterial],
+      demands: [draft],
+      actor: "web",
+      now: "2026-07-20T02:01:00.000Z",
+    })
+    const activeLineId = active.lines[0]?.id
+    if (!activeLineId) throw new Error("missing active demand line")
+    const result = applyInventoryAdjustment({
+      material: smallMaterial,
+      input: {
+        kind: "out",
+        quantity: 5,
+        note: "整单领料",
+        actor: "web",
+        demandId: active.id,
+        demandLineId: activeLineId,
+        createdAt: "2026-07-20T02:02:00.000Z",
+      },
+      adjustmentId: "adj-demand-2",
+      demands: [active],
+      demand: active,
+    })
+    expect(result.demand?.status).toBe("completed")
+    expect(result.demand?.lines[0]).toMatchObject({
+      fulfilledQuantity: 5,
+      activeReservedQuantity: 0,
+    })
+  })
+
+  it("rejects duplicate material lines in one demand", () => {
+    expect(() =>
+      createInventoryDemandDraft({
+        id: "demand-3",
+        name: "重复物料",
+        lines: [
+          { id: "line-a", materialId: material.id, fullName: material.fullName, baseQuantity: 1 },
+          { id: "line-b", materialId: material.id, fullName: material.fullName, baseQuantity: 1 },
+        ],
+      })
+    ).toThrow(/同一物料只能绑定一条需求行/)
   })
 })

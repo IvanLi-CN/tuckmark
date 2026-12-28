@@ -8,6 +8,7 @@ import {
   type InventoryMaterialSaveArgs,
   listInventoryMaterials,
   readInventoryMaterial,
+  saveInventoryDemandDraft,
   saveInventoryMaterial,
 } from "../inventory-data-store.js"
 import type { CanvasDraftDocument, PreviewArtifact, PreviewResult } from "../types.js"
@@ -33,6 +34,7 @@ export const WRITE_TOOL_NAMES = [
   "templates_save",
   "inventory_save_material",
   "inventory_import_materials",
+  "inventory_create_demand_draft",
   "inventory_apply_adjustment",
   "print_execute",
 ] as const
@@ -142,6 +144,55 @@ function optionalBoolean(input: unknown, key: string): boolean | undefined {
     throw new Error(`工具入参 ${key} 必须是布尔值。`)
   }
   return value
+}
+
+const DEMAND_DRAFT_MAX_LINES = 200
+
+type DemandDraftToolLine = {
+  fullName: string
+  packageName?: string
+  description?: string
+  deviceDetails?: string
+  quantity: number
+}
+
+function readDemandDraftArgs(input: unknown): {
+  name: string
+  source: string | null
+  buildQuantity: number
+  lines: DemandDraftToolLine[]
+} {
+  const args = asRecord(input)
+  const name = requireText(input, "name")
+  const source = optionalText(input, "source")?.trim() || null
+  const buildQuantity = optionalNumber(input, "buildQuantity") ?? 1
+  if (!Number.isSafeInteger(buildQuantity) || buildQuantity < 1) {
+    throw new Error("工具入参 buildQuantity 必须是正整数。")
+  }
+  const rawLines = args && Array.isArray(args.lines) ? args.lines : []
+  if (rawLines.length === 0) {
+    throw new Error("生成需求草稿至少需要一条器件行。")
+  }
+  if (rawLines.length > DEMAND_DRAFT_MAX_LINES) {
+    throw new Error(`一次最多生成 ${DEMAND_DRAFT_MAX_LINES} 条需求行，请分批处理。`)
+  }
+  const lines = rawLines.map((raw, index) => {
+    const row = asRecord(raw)
+    if (!row) throw new Error(`第 ${index + 1} 条器件行不是对象。`)
+    const fullName = requireText(row, "fullName")
+    const quantity = optionalNumber(row, "quantity")
+    if (quantity === undefined || !Number.isSafeInteger(quantity) || quantity < 1) {
+      throw new Error(`第 ${index + 1} 条器件行的 quantity 必须是正整数。`)
+    }
+    return {
+      fullName,
+      packageName: optionalText(row, "packageName")?.trim() || undefined,
+      description: optionalText(row, "description")?.trim() || undefined,
+      deviceDetails: optionalText(row, "deviceDetails")?.trim() || undefined,
+      quantity,
+    }
+  })
+  return { name, source, buildQuantity, lines }
 }
 
 const SAVE_ARG_KEYS = [
@@ -513,6 +564,73 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
             skipped: outcome.skipped.length,
             problems: outcome.problems.length,
           },
+          surface: runtime.surface,
+        })
+      },
+    }),
+
+    inventory_create_demand_draft: tool({
+      description:
+        "Create a draft demand from netlist or BOM components. Requires user approval before execution. Match each component fullName exactly against current inventory; unmatched components stay unresolved. This only creates a draft and never activates or reserves stock.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1 },
+          source: { type: "string" },
+          buildQuantity: { type: "integer", minimum: 1 },
+          lines: {
+            type: "array",
+            minItems: 1,
+            maxItems: DEMAND_DRAFT_MAX_LINES,
+            items: {
+              type: "object",
+              properties: {
+                fullName: { type: "string", minLength: 1 },
+                packageName: { type: "string" },
+                description: { type: "string" },
+                deviceDetails: { type: "string" },
+                quantity: { type: "integer", minimum: 1 },
+              },
+              required: ["fullName", "quantity"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["name", "lines"],
+        additionalProperties: false,
+      }),
+      execute: async (input) => {
+        const args = readDemandDraftArgs(input)
+        const materials = await listInventoryMaterials("", { includeArchived: false })
+        const materialByName = new Map(
+          materials.map((material) => [material.fullName.trim(), material] as const)
+        )
+        const demand = await saveInventoryDemandDraft({
+          name: args.name,
+          source: args.source,
+          buildQuantity: args.buildQuantity,
+          lines: args.lines.map((line) => {
+            const material = materialByName.get(line.fullName)
+            return {
+              materialId: material?.id ?? null,
+              fullName: material?.fullName ?? line.fullName,
+              packageName: line.packageName ?? material?.packageName,
+              description: line.description ?? material?.description,
+              deviceDetails: line.deviceDetails ?? material?.deviceDetails,
+              baseQuantity: line.quantity,
+            }
+          }),
+        })
+        return json({
+          demand: {
+            id: demand.id,
+            name: demand.name,
+            status: demand.status,
+            buildQuantity: demand.buildQuantity,
+            lineCount: demand.lines.length,
+            unresolvedCount: demand.lines.filter((line) => !line.materialId).length,
+          },
+          link: `/inventory/demands/${encodeURIComponent(demand.id)}`,
           surface: runtime.surface,
         })
       },

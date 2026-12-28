@@ -405,6 +405,12 @@ const inventoryDataCommandSchema = z.enum([
   "restore-material",
   "delete-material",
   "apply-adjustment",
+  "save-demand",
+  "delete-demand",
+  "activate-demand",
+  "adjust-reservation",
+  "complete-demand",
+  "cancel-demand",
 ])
 
 const dataMutationSchema = z.object({
@@ -733,6 +739,15 @@ export function createApp(
       const service = requireDevdDataService(devdDataService)
       const materialId = typeof req.query.materialId === "string" ? req.query.materialId : undefined
       res.json(await service.readAdjustments(materialId))
+    } catch (error) {
+      sendDataError(res, error)
+    }
+  })
+
+  app.get("/api/data/inventory/demands", async (_req, res) => {
+    try {
+      const service = requireDevdDataService(devdDataService)
+      res.json(await service.readDemands())
     } catch (error) {
       sendDataError(res, error)
     }

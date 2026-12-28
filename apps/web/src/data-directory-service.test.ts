@@ -630,6 +630,7 @@ describe("browser-local inventory archives", () => {
         createdAt: "2026-07-17T07:00:00.000Z",
       },
     ],
+    demands: [],
   }
 
   it("restores archive inventory into browser-local storage without an attached directory", async () => {
@@ -680,7 +681,7 @@ describe("browser-local inventory archives", () => {
         runExclusiveRuntimeReplacement: async <T>(task: () => Promise<T>) => await task(),
       } as never,
       snapshot,
-      inventorySnapshot: { materials: [], adjustments: [] },
+      inventorySnapshot: { materials: [], adjustments: [], demands: [] },
       discardDrafts: true,
     })
 
@@ -768,6 +769,7 @@ describe("browser-local inventory archives", () => {
           createdAt: "2026-07-17T07:00:00.000Z",
         },
       ],
+      demands: [],
     }
     runtimeStoreMocks.exportRuntimeSnapshot.mockResolvedValue(snapshot)
     writeBrowserLocalInventorySnapshot(inventorySnapshot)
@@ -861,7 +863,7 @@ describe("browser-local inventory archives", () => {
       new File([legacyArchive], "legacy-export.zip", { type: "application/zip" })
     )
     expect(inspection.snapshot.schema).toBe("tuckmark.runtime-export.v1")
-    expect(inspection.inventorySnapshot).toEqual({ materials: [], adjustments: [] })
+    expect(inspection.inventorySnapshot).toEqual({ materials: [], adjustments: [], demands: [] })
   })
 
   it("rejects a directory ZIP when its manifest reports records that are missing", async () => {
@@ -1051,6 +1053,7 @@ describe("inventory directory preservation", () => {
       },
     ],
     adjustments: [],
+    demands: [],
   }
 
   const coordinator = {

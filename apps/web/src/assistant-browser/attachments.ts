@@ -28,6 +28,8 @@ export const ATTACHMENT_LIMITS = {
   maxFileBytes: 20 * 1024 * 1024,
   maxTextCharsPerFile: 40_000,
   maxTextCharsTotal: 120_000,
+  maxNetlistCharsPerFile: 200_000,
+  maxNetlistCharsTotal: 400_000,
 } as const
 
 /**
@@ -41,7 +43,18 @@ const SPREADSHEET_MAX_UNCOMPRESSED_BYTES = 8 * 1024 * 1024
 const PDF_MAX_PAGES = 40
 
 export const ATTACHMENT_ACCEPT =
-  ".md,.markdown,.mdx,.txt,.csv,.tsv,.json,.jsonl,.yaml,.yml,.xml,.log,.xlsx,.xlsm,.pdf,.png,.jpg,.jpeg,.webp,.gif"
+  ".md,.markdown,.mdx,.txt,.csv,.tsv,.json,.jsonl,.yaml,.yml,.xml,.log,.net,.cir,.sp,.spice,.xlsx,.xlsm,.pdf,.png,.jpg,.jpeg,.webp,.gif"
+
+const NETLIST_EXTENSIONS: Readonly<Record<string, true>> = {
+  net: true,
+  cir: true,
+  sp: true,
+  spice: true,
+}
+
+function isNetlistName(name: string): boolean {
+  return NETLIST_EXTENSIONS[extensionOf(name)] === true
+}
 
 const TEXT_EXTENSIONS = new Set([
   "md",
@@ -97,6 +110,9 @@ function classify(name: string, mediaType: string): AssistantAttachmentKind {
   }
   if (IMAGE_EXTENSIONS.has(extension)) {
     return "image"
+  }
+  if (NETLIST_EXTENSIONS[extension] === true) {
+    return "text"
   }
   if (TEXT_EXTENSIONS.has(extension)) {
     return "text"
@@ -333,7 +349,9 @@ export async function readAttachment(file: File): Promise<AssistantAttachment> {
   }
   const kind = classify(name, file.type)
   const mediaType = resolveMediaType(name, file.type, kind)
-  const limit = ATTACHMENT_LIMITS.maxTextCharsPerFile
+  const limit = isNetlistName(name)
+    ? ATTACHMENT_LIMITS.maxNetlistCharsPerFile
+    : ATTACHMENT_LIMITS.maxTextCharsPerFile
   const parsed =
     kind === "image"
       ? { text: null, dataUrl: await readDataUrl(file, mediaType), truncated: false }
@@ -402,9 +420,12 @@ export function composeMessageText(
   attachments: readonly AssistantAttachment[]
 ): string {
   const totalChars = attachmentCharCount(attachments)
-  if (totalChars > ATTACHMENT_LIMITS.maxTextCharsTotal) {
+  const limit = attachments.some((attachment) => isNetlistName(attachment.name))
+    ? ATTACHMENT_LIMITS.maxNetlistCharsTotal
+    : ATTACHMENT_LIMITS.maxTextCharsTotal
+  if (totalChars > limit) {
     throw new AssistantAttachmentError(
-      `附件文本合计 ${totalChars} 字符，超过单条消息 ${ATTACHMENT_LIMITS.maxTextCharsTotal} 字符上限；请移除部分附件后重试。`
+      `附件文本合计 ${totalChars} 字符，超过单条消息 ${limit} 字符上限；请移除部分附件后重试。`
     )
   }
   const blocks = attachments.map(attachmentBlock)

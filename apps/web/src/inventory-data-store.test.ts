@@ -13,9 +13,14 @@ const dataDirectoryServiceMocks = vi.hoisted(() => ({
 vi.mock("./data-directory-service.js", () => dataDirectoryServiceMocks)
 
 import {
+  activateInventoryDemandById,
+  adjustInventoryDemandReservation,
   applyInventoryMaterialAdjustment,
+  cancelInventoryDemandById,
   listInventoryAdjustments,
+  listInventoryDemands,
   listInventoryMaterials,
+  saveInventoryDemandDraft,
   saveInventoryMaterial,
 } from "./inventory-data-store.js"
 
@@ -265,5 +270,81 @@ describe("inventory-data-store", () => {
       expect.anything(),
       "recover.json"
     )
+  })
+
+  it("activates a demand, consumes reserved stock, and releases the remainder on cancel", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    const material = await saveInventoryMaterial({
+      fullName: "TPS62933DRLR",
+      packageName: "SOT-583",
+      labelBindings: [],
+    })
+    await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input: { kind: "in", quantity: 10, note: "补货", actor: "web" },
+    })
+
+    const draft = await saveInventoryDemandDraft({
+      name: "控制板打样",
+      buildQuantity: 1,
+      lines: [
+        {
+          materialId: material.id,
+          fullName: material.fullName,
+          packageName: material.packageName,
+          baseQuantity: 5,
+        },
+      ],
+    })
+    expect(draft.status).toBe("draft")
+
+    const active = await activateInventoryDemandById(draft.id, "web")
+    expect(active.lines[0]?.activeReservedQuantity).toBe(5)
+    const activeLineId = active.lines[0]?.id
+    if (!activeLineId) throw new Error("missing active demand line")
+
+    const consumed = await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input: {
+        kind: "out",
+        quantity: 2,
+        note: "领料",
+        actor: "web",
+        demandId: active.id,
+        demandLineId: activeLineId,
+      },
+    })
+    expect(consumed.material.currentQuantity).toBe(8)
+    expect(consumed.demand?.lines[0]).toMatchObject({
+      fulfilledQuantity: 2,
+      activeReservedQuantity: 3,
+    })
+
+    const released = await adjustInventoryDemandReservation({
+      demandId: active.id,
+      lineId: activeLineId,
+      delta: -1,
+      actor: "web",
+    })
+    expect(released.lines[0]).toMatchObject({
+      activeReservedQuantity: 2,
+      releasedQuantity: 1,
+    })
+
+    await expect(
+      applyInventoryMaterialAdjustment({
+        materialId: material.id,
+        input: { kind: "out", quantity: 7, note: "超额", actor: "web" },
+      })
+    ).rejects.toThrow(/已预留 2/)
+
+    const cancelled = await cancelInventoryDemandById({ demandId: active.id, actor: "web" })
+    expect(cancelled.status).toBe("cancelled")
+    expect(cancelled.lines[0]).toMatchObject({
+      activeReservedQuantity: 0,
+      releasedQuantity: 3,
+    })
+    const demands = await listInventoryDemands()
+    expect(demands[0]?.status).toBe("cancelled")
   })
 })

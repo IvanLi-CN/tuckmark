@@ -17,12 +17,15 @@ import {
   buildInventoryTemplateInput,
   ensureInventoryMaterialActive,
   ensureInventoryMaterialDeletionAllowed,
+  ensureInventoryMaterialDemandMutationAllowed,
   type InventoryAdjustment,
   type InventoryAdjustmentInput,
+  type InventoryDemand,
   type InventoryMaterial,
   type InventoryTemplateBinding,
   inventoryAdjustmentSchema,
   inventoryAdjustmentTransactionSchema,
+  inventoryDemandSchema,
   inventoryMaterialSchema,
   materialMatchesQuery,
   sortInventoryAdjustmentsNewestFirst,
@@ -35,6 +38,7 @@ const CLI_CONFIG_PATH = path.join(os.homedir(), ".config", "tuckmark", "config.j
 const TEMPLATES_ROOT = "templates"
 const INVENTORY_MATERIALS_ROOT = path.join("inventory", "materials")
 const INVENTORY_ADJUSTMENTS_ROOT = path.join("inventory", "adjustments")
+const INVENTORY_DEMANDS_ROOT = path.join("inventory", "demands")
 const INVENTORY_TRANSACTIONS_ROOT = path.join("inventory", "transactions")
 const AGENT_IMPORT_TRANSACTIONS_ROOT = path.join("inventory", "agent-import-transactions")
 const DATA_DIRECTORY_MANIFEST_PATH = "manifest.json"
@@ -63,6 +67,7 @@ const dataDirectoryManifestSchema = z.object({
     workingCopies: z.number().int().min(0),
     materials: z.number().int().min(0),
     adjustments: z.number().int().min(0),
+    demands: z.number().int().min(0).default(0),
   }),
 })
 
@@ -977,6 +982,10 @@ function resolveInventoryAdjustmentsRoot(dataDir: string): string {
   return path.join(dataDir, INVENTORY_ADJUSTMENTS_ROOT)
 }
 
+function resolveInventoryDemandsRoot(dataDir: string): string {
+  return path.join(dataDir, INVENTORY_DEMANDS_ROOT)
+}
+
 function resolveInventoryTransactionsRoot(dataDir: string): string {
   return path.join(dataDir, INVENTORY_TRANSACTIONS_ROOT)
 }
@@ -1041,6 +1050,7 @@ async function writeDataDirectoryManifest(dataDir: string): Promise<void> {
       workingCopies: templateCounts.reduce((total, count) => total + count.workingCopies, 0),
       materials: (await listJsonFiles(resolveInventoryMaterialsRoot(dataDir))).length,
       adjustments: (await listJsonFiles(resolveInventoryAdjustmentsRoot(dataDir))).length,
+      demands: (await listJsonFiles(resolveInventoryDemandsRoot(dataDir))).length,
     },
   })
   await writeJsonFile(path.join(dataDir, DATA_DIRECTORY_MANIFEST_PATH), manifest)
@@ -1100,6 +1110,12 @@ async function recoverInventoryAdjustmentTransactions(dataDir: string): Promise<
       path.join(resolveInventoryAdjustmentsRoot(dataDir), `${transaction.adjustment.id}.json`),
       transaction.adjustment
     )
+    if (transaction.demand) {
+      await writeJsonFile(
+        path.join(resolveInventoryDemandsRoot(dataDir), `${transaction.demand.id}.json`),
+        transaction.demand
+      )
+    }
     await rm(
       path.join(resolveInventoryTransactionsRoot(dataDir), `${transaction.adjustment.id}.json`),
       { force: true }
@@ -1114,11 +1130,13 @@ async function commitInventoryAdjustmentTransaction(args: {
   dataDir: string
   material: InventoryMaterial
   adjustment: InventoryAdjustment
+  demand?: InventoryDemand
 }): Promise<void> {
   const transaction = inventoryAdjustmentTransactionSchema.parse({
     schema: "tuckmark.inventory-adjustment-transaction.v1",
     material: args.material,
     adjustment: args.adjustment,
+    ...(args.demand ? { demand: args.demand } : {}),
   })
   await writeJsonFile(
     path.join(resolveInventoryTransactionsRoot(args.dataDir), `${args.adjustment.id}.json`),
@@ -1132,6 +1150,12 @@ async function commitInventoryAdjustmentTransaction(args: {
     path.join(resolveInventoryMaterialsRoot(args.dataDir), `${args.material.id}.json`),
     args.material
   )
+  if (args.demand) {
+    await writeJsonFile(
+      path.join(resolveInventoryDemandsRoot(args.dataDir), `${args.demand.id}.json`),
+      args.demand
+    )
+  }
   await rm(
     path.join(resolveInventoryTransactionsRoot(args.dataDir), `${args.adjustment.id}.json`),
     { force: true }
@@ -1475,6 +1499,13 @@ export async function listInventoryAdjustmentsFromDirectory(args: {
     .sort(sortInventoryAdjustmentsNewestFirst)
 }
 
+async function listInventoryDemandsFromDirectory(dataDir: string): Promise<InventoryDemand[]> {
+  return await readInventoryEntries(
+    resolveInventoryDemandsRoot(dataDir),
+    inventoryDemandSchema.parse
+  )
+}
+
 export async function saveInventoryMaterialToDirectory(args: {
   dataDir: string
   material: InventoryMaterialSaveArgs
@@ -1527,6 +1558,8 @@ export async function archiveInventoryMaterialInDirectory(
     throw new Error("Material not found.")
   }
   ensureInventoryMaterialActive(material, "归档")
+  const demands = await listInventoryDemandsFromDirectory(dataDir)
+  ensureInventoryMaterialDemandMutationAllowed({ materialId, demands, action: "archive" })
   await writeJsonFile(path.join(resolveInventoryMaterialsRoot(dataDir), `${material.id}.json`), {
     ...material,
     archivedAt: new Date().toISOString(),
@@ -1578,6 +1611,8 @@ export async function deleteInventoryMaterialFromDirectory(
     throw new Error("Material not found.")
   }
   const adjustments = await listInventoryAdjustmentsFromDirectory({ dataDir, materialId })
+  const demands = await listInventoryDemandsFromDirectory(dataDir)
+  ensureInventoryMaterialDemandMutationAllowed({ materialId, demands, action: "delete" })
   ensureInventoryMaterialDeletionAllowed({ material, adjustments })
   await rm(path.join(resolveInventoryMaterialsRoot(dataDir), `${material.id}.json`), {
     force: true,
@@ -1599,15 +1634,24 @@ export async function adjustInventoryMaterialInDirectory(args: {
     throw new Error("Material not found.")
   }
   ensureInventoryMaterialActive(material, "调整库存")
+  const demands = await listInventoryDemandsFromDirectory(args.dataDir)
+  const input = args.input
+  const linkedDemand =
+    input.kind === "out" && input.demandId
+      ? demands.find((demand) => demand.id === input.demandId)
+      : undefined
   const result = applyInventoryAdjustment({
     material,
-    input: args.input,
+    input,
     adjustmentId: createId("inventory-adjustment"),
+    demands,
+    ...(linkedDemand ? { demand: linkedDemand } : {}),
   })
   await commitInventoryAdjustmentTransaction({
     dataDir: args.dataDir,
     material: result.material,
     adjustment: result.adjustment,
+    ...(result.demand ? { demand: result.demand } : {}),
   })
   await writeDataDirectoryManifest(args.dataDir)
   return result

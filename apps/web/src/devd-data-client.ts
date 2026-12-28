@@ -205,6 +205,7 @@ export class DevdDataClient {
         workingCopies: number
         materials: number
         adjustments: number
+        demands?: number
       }
     }>("/status")
     this.acceptRevision(status.revision)
@@ -329,6 +330,12 @@ export class DevdDataClient {
     const params = new URLSearchParams()
     if (materialId) params.set("materialId", materialId)
     const response = await this.request<RevisionResponse<any[]>>(`/inventory/adjustments?${params}`)
+    this.acceptRevision(response.revision)
+    return response.data
+  }
+
+  async listDemands() {
+    const response = await this.request<RevisionResponse<any[]>>("/inventory/demands")
     this.acceptRevision(response.revision)
     return response.data
   }

@@ -10,6 +10,24 @@ const inventoryStore = vi.hoisted(() => ({
     fullName: args.fullName,
     currentQuantity: 0,
   })),
+  saveDemand: vi.fn(
+    async (args: {
+      name: string
+      buildQuantity?: number
+      lines: Array<{ materialId?: string | null; fullName: string; baseQuantity: number }>
+    }) => ({
+      id: "demand-1",
+      name: args.name,
+      status: "draft",
+      buildQuantity: args.buildQuantity ?? 1,
+      lines: args.lines.map((line, index) => ({
+        id: `demand-line-${index}`,
+        materialId: line.materialId ?? null,
+        fullName: line.fullName,
+        baseQuantity: line.baseQuantity,
+      })),
+    })
+  ),
   adjust: vi.fn(async (args: { materialId: string; input: { quantity: number } }) => ({
     material: {
       id: args.materialId,
@@ -18,12 +36,24 @@ const inventoryStore = vi.hoisted(() => ({
     },
     adjustment: { id: "adjustment-1" },
   })),
+  list: vi.fn(
+    async (): Promise<
+      Array<{
+        id: string
+        fullName: string
+        packageName?: string
+        description?: string
+        deviceDetails?: string
+      }>
+    > => []
+  ),
 }))
 
 vi.mock("../inventory-data-store.js", () => ({
   saveInventoryMaterial: inventoryStore.save,
+  saveInventoryDemandDraft: inventoryStore.saveDemand,
   applyInventoryMaterialAdjustment: inventoryStore.adjust,
-  listInventoryMaterials: vi.fn(async () => []),
+  listInventoryMaterials: inventoryStore.list,
   readInventoryMaterial: vi.fn(async () => null),
 }))
 
@@ -184,6 +214,58 @@ describe("browser assistant tools", () => {
     expect(result).toMatchObject({
       saved: [{ id: "material-TPS62933DRLR", fullName: "TPS62933DRLR", quantity: 39 }],
       counts: { saved: 1 },
+    })
+  })
+
+  it("creates a demand draft from components and keeps unmatched lines unresolved", async () => {
+    inventoryStore.list.mockResolvedValueOnce([
+      {
+        id: "material-tps",
+        fullName: "TPS62933DRLR",
+        packageName: "SOT-583",
+        description: "同步降压",
+        deviceDetails: "",
+      },
+    ])
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+    })
+    const execute = tools.inventory_create_demand_draft?.execute as
+      | ((input: unknown) => Promise<unknown>)
+      | undefined
+    const result = await execute?.({
+      name: "控制板打样",
+      source: "board.net",
+      buildQuantity: 2,
+      lines: [
+        { fullName: "TPS62933DRLR", quantity: 5 },
+        { fullName: "UNKNOWN-PART", packageName: "SOT-23", quantity: 1 },
+      ],
+    })
+    expect(inventoryStore.saveDemand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "控制板打样",
+        source: "board.net",
+        buildQuantity: 2,
+        lines: [
+          expect.objectContaining({ materialId: "material-tps", baseQuantity: 5 }),
+          expect.objectContaining({
+            materialId: null,
+            fullName: "UNKNOWN-PART",
+            baseQuantity: 1,
+          }),
+        ],
+      })
+    )
+    expect(result).toMatchObject({
+      demand: { id: "demand-1", status: "draft", lineCount: 2, unresolvedCount: 1 },
+      link: "/inventory/demands/demand-1",
     })
   })
 })
