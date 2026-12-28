@@ -82,7 +82,7 @@ describe("assistant attachments", () => {
     expect(attachment.kind).toBe("text")
     expect(attachment.truncated).toBe(false)
     expect(attachment.text).toContain("EasyEDA 网表（2 个器件")
-    expect(attachment.text).toContain("- 10kΩ R0402 电阻 | 数量 2 | 位号 R1,R2")
+    expect(attachment.text).toContain("- 10kΩ/R0402 | 数量 2 | 位号 R1,R2")
     expect(attachment.text).toContain("参数未提供 精度/耐压/功率")
   })
 
@@ -129,11 +129,11 @@ describe("assistant attachments", () => {
       },
     })
     const attachment = await readAttachment(new File([enet], "board.enet", { type: "" }))
-    expect(attachment.text).toContain("- 100nF 0402 ±10% 50V X7R 电容 | 数量 2 | 位号 C1,C11")
+    expect(attachment.text).toContain("- 100nF/0402/±10%/50V/X7R | 数量 2 | 位号 C1,C11")
     expect(attachment.text).toContain(
       "参考料号 CL05B104KB54PNC, C307331, GRM155R71H104KE14D, C77020"
     )
-    expect(attachment.text).toContain("- 100nF 0402 ±10% 10V X7R 电容 | 数量 1 | 位号 C20")
+    expect(attachment.text).toContain("- 100nF/0402/±10%/10V/X7R | 数量 1 | 位号 C20")
     expect(attachment.text).not.toContain("- CL05B104KB54PNC")
   })
 
@@ -172,10 +172,10 @@ describe("assistant attachments", () => {
     })
     const attachment = await readAttachment(new File([enet], "board.enet", { type: "" }))
     expect(attachment.text).toContain(
-      "- 16Ω 2512 ±1% 500V 2W ±100ppm/℃ 厚膜电阻 | 数量 1 | 位号 R2 | 参考料号 PS122WF160JT4E"
+      "- 16Ω/2512/±1%/500V/2W/±100ppm/℃ | 数量 1 | 位号 R2 | 参考料号 PS122WF160JT4E"
     )
     expect(attachment.text).toContain(
-      "- 2.2uH SMD,11.6x10.1mm ±20% 14A 饱和电流 16A DCR 6mΩ 电感 | 数量 1 | 位号 U17 | 参考料号 CYA1040-2.2UH"
+      "- 2.2uH/SMD,11.6x10.1mm/±20%/14A/饱和16A/DCR6mΩ | 数量 1 | 位号 U17 | 参考料号 CYA1040-2.2UH"
     )
   })
 

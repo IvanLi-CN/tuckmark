@@ -19,7 +19,7 @@
   - `bun run --filter @tuckmark/inventory test` → 9 tests passed
   - `bun run --filter @tuckmark/web build:storybook` → build completed successfully
 - Rollout facts:
-  - 附件白名单新增 `.net`、`.enet`、`.cir`、`.sp`、`.spice`；`.enet` 解析 EasyEDA `components[].props`，对电阻/电容/电感按值、封装、精度、耐压/功率、温漂/介质等关键参数归一化合并，缺失参数显式标记为“参数未提供”；非无源器件按型号/封装/描述合并；网表附件使用独立字符上限，避免被通用 40k 文本上限提前截断。
+  - 附件白名单新增 `.net`、`.enet`、`.cir`、`.sp`、`.spice`；`.enet` 解析 EasyEDA `components[].props`，对电阻/电容/电感按值、封装、精度、耐压/功率、温漂/介质等关键参数归一化合并，名称使用斜杠分隔的关键参数（如 `100nF/0402/±10%/50V/X7R`），缺失参数显式标记为“参数未提供”；非无源器件按型号/封装/描述合并；网表附件使用独立字符上限，避免被通用 40k 文本上限提前截断。
   - 助手系统提示引导模型把网表/BOM/器件清单转换为 `inventory_create_demand_draft` 入参；审批卡标题为“生成需求草稿”，仅保存草稿。
   - 需求草稿持久化与预留语义复用 `inventory-demand-reservations` 最小闭环实现。
 

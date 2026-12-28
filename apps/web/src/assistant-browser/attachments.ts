@@ -317,12 +317,6 @@ function buildPassiveGroup(args: {
   const resistorCount = firstField(props, ["Number of Resistors"]) ?? described("电阻器数")
   const dcr = firstField(props, ["DC Resistance(DCR)"]) ?? described("直流电阻(DCR)")
   const type = firstField(props, ["Type"])
-  const displayKind =
-    kind === "电阻" && type && /电阻/u.test(type)
-      ? type
-      : kind === "电阻排" && resistorCount
-        ? `电阻排（${resistorCount} 路）`
-        : kind
   const displayValue =
     kind === "电阻" || kind === "电阻排" || kind === "热敏电阻"
       ? normalizeResistanceValue(value)
@@ -336,12 +330,11 @@ function buildPassiveGroup(args: {
   if (voltage) specs.push(voltage)
   if (power) specs.push(power)
   if (current) specs.push(current)
-  if (saturation && saturation !== current) specs.push(`饱和电流 ${saturation}`)
+  if (saturation && saturation !== current) specs.push(`饱和${saturation}`)
   if (temperatureCoefficient) specs.push(temperatureCoefficient)
-  if (bConstant) specs.push(`B值 ${bConstant}`)
-  if (bTolerance) specs.push(`B值精度 ${bTolerance}`)
-  if (dcr) specs.push(`DCR ${dcr}`)
-  specs.push(displayKind)
+  if (bConstant) specs.push(`B${bConstant}`)
+  if (bTolerance) specs.push(`B精度${bTolerance}`)
+  if (dcr) specs.push(`DCR${dcr}`)
   const missing: string[] = []
   if (value.toUpperCase() !== "DNP") {
     if (kind === "电容") {
@@ -385,7 +378,7 @@ function buildPassiveGroup(args: {
   return {
     key,
     group: {
-      label: specs.join(" "),
+      label: specs.join("/"),
       footprint,
       description: "",
       designators: designator ? [designator] : [],
