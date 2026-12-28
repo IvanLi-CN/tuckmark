@@ -57,6 +57,34 @@ describe("assistant attachments", () => {
     expect(composeMessageText("", [attachment])).toContain("R1 10k 0603")
   })
 
+  it("compacts EasyEDA .enet netlists into grouped component lines", async () => {
+    const enet = JSON.stringify({
+      components: {
+        a: {
+          props: {
+            Designator: "R1",
+            Value: "10K",
+            FootprintName: "R0402",
+            Description: "厚膜电阻",
+          },
+        },
+        b: {
+          props: {
+            Designator: "R2",
+            Value: "10K",
+            FootprintName: "R0402",
+            Description: "厚膜电阻",
+          },
+        },
+      },
+    })
+    const attachment = await readAttachment(new File([enet], "board.enet", { type: "" }))
+    expect(attachment.kind).toBe("text")
+    expect(attachment.truncated).toBe(false)
+    expect(attachment.text).toContain("EasyEDA 网表（2 个器件")
+    expect(attachment.text).toContain("- 10K | 封装 R0402 | 数量 2 | 位号 R1,R2")
+  })
+
   it("extracts an xlsx sheet into tab separated text", async () => {
     const attachment = await readAttachment(
       await fixture(

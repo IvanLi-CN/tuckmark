@@ -43,10 +43,11 @@ const SPREADSHEET_MAX_UNCOMPRESSED_BYTES = 8 * 1024 * 1024
 const PDF_MAX_PAGES = 40
 
 export const ATTACHMENT_ACCEPT =
-  ".md,.markdown,.mdx,.txt,.csv,.tsv,.json,.jsonl,.yaml,.yml,.xml,.log,.net,.cir,.sp,.spice,.xlsx,.xlsm,.pdf,.png,.jpg,.jpeg,.webp,.gif"
+  ".md,.markdown,.mdx,.txt,.csv,.tsv,.json,.jsonl,.yaml,.yml,.xml,.log,.net,.enet,.cir,.sp,.spice,.xlsx,.xlsm,.pdf,.png,.jpg,.jpeg,.webp,.gif"
 
 const NETLIST_EXTENSIONS: Readonly<Record<string, true>> = {
   net: true,
+  enet: true,
   cir: true,
   sp: true,
   spice: true,
@@ -167,6 +168,80 @@ function formatCell(value: unknown): string {
 
 async function readPlainText(file: File, limit: number) {
   return capText(await file.text(), limit)
+}
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null
+}
+
+function stringField(record: Record<string, unknown>, key: string): string | undefined {
+  const value = record[key]
+  return typeof value === "string" && value.trim() ? value.trim() : undefined
+}
+
+function formatEasyEdaNetlist(raw: string): string | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  const root = asObject(parsed)
+  const components = asObject(root?.components)
+  if (!components) return null
+  const groups = new Map<
+    string,
+    { name: string; footprint: string; description: string; designators: string[] }
+  >()
+  let componentCount = 0
+  for (const rawComponent of Object.values(components)) {
+    const props = asObject(asObject(rawComponent)?.props)
+    if (!props) continue
+    const designator = stringField(props, "Designator")
+    const name =
+      stringField(props, "Manufacturer Part") ??
+      stringField(props, "Supplier Part") ??
+      stringField(props, "LCSC Part Name") ??
+      stringField(props, "Value") ??
+      stringField(props, "DeviceName") ??
+      designator
+    if (!name) continue
+    const footprint =
+      stringField(props, "Supplier Footprint") ?? stringField(props, "FootprintName") ?? ""
+    const description = stringField(props, "Description") ?? ""
+    const key = `${name}\u0000${footprint}\u0000${description}`
+    const existing = groups.get(key)
+    if (existing) {
+      if (designator) existing.designators.push(designator)
+    } else {
+      groups.set(key, {
+        name,
+        footprint,
+        description,
+        designators: designator ? [designator] : [],
+      })
+    }
+    componentCount += 1
+  }
+  if (groups.size === 0) return null
+  const lines = [...groups.values()].map((group) => {
+    const parts = [`- ${group.name}`]
+    if (group.footprint) parts.push(`封装 ${group.footprint}`)
+    parts.push(`数量 ${Math.max(1, group.designators.length)}`)
+    if (group.designators.length > 0) parts.push(`位号 ${group.designators.join(",")}`)
+    if (group.description) parts.push(group.description.slice(0, 160))
+    return parts.join(" | ")
+  })
+  return `EasyEDA 网表（${componentCount} 个器件，按型号/封装合并）：\n${lines.join("\n")}`
+}
+
+async function readNetlistText(file: File, limit: number) {
+  const raw = await file.text()
+  if (extensionOf(file.name) === "enet") {
+    const formatted = formatEasyEdaNetlist(raw)
+    if (formatted) return capText(formatted, limit)
+  }
+  return capText(raw, limit)
 }
 
 /**
@@ -359,7 +434,9 @@ export async function readAttachment(file: File): Promise<AssistantAttachment> {
         ? { ...(await readPdf(file, limit)), dataUrl: null }
         : kind === "spreadsheet"
           ? { ...(await readSpreadsheet(file, limit)), dataUrl: null }
-          : { ...(await readPlainText(file, limit)), dataUrl: null }
+          : isNetlistName(name)
+            ? { ...(await readNetlistText(file, limit)), dataUrl: null }
+            : { ...(await readPlainText(file, limit)), dataUrl: null }
   return {
     id: randomId(),
     name,
