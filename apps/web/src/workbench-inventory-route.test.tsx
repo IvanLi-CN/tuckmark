@@ -416,6 +416,11 @@ describe("WorkbenchInventoryRoute", () => {
     await renderNode(createInventoryRouteNode(controller, "/inventory/demands"))
     expect(document.body.textContent).toContain("需求列表")
     expect(document.body.textContent).toContain("控制板打样")
+    const listTable = document.querySelector(".tm-demand-table")
+    expect(listTable).not.toBeNull()
+    expect(listTable?.textContent).toContain("需求行")
+    expect(listTable?.textContent).toContain("缺料")
+    expect(listTable?.textContent).toContain("进行中")
 
     inventoryStoreMocks.applyInventoryMaterialAdjustment.mockResolvedValue({
       material: { ...material, currentQuantity: 9 },
@@ -426,8 +431,12 @@ describe("WorkbenchInventoryRoute", () => {
       },
     })
     await rerenderNode(createInventoryRouteNode(controller, "/inventory/demands/demand-1"))
-    expect(document.body.textContent).toContain("需求 5")
-    expect(document.body.textContent).toContain("有效预留 5")
+    const lineRow = Array.from(document.querySelectorAll(".tm-demand-table--lines tbody tr")).find(
+      (row) => row.textContent?.includes("TPS62933DRLR")
+    )
+    expect(lineRow).not.toBeNull()
+    expect(lineRow?.querySelector('[data-label="需求"]')?.textContent).toBe("5")
+    expect(lineRow?.querySelector('[data-label="有效预留"]')?.textContent).toBe("5")
 
     const consumeButton = Array.from(document.querySelectorAll("button")).find((button) =>
       button.textContent?.includes("关联出库")

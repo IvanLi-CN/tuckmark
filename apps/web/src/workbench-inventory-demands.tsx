@@ -499,35 +499,63 @@ export default function WorkbenchInventoryDemands({
                     </p>
                   </div>
                 ) : (
-                  <div className="tm-demand-list">
-                    {demands.map((demand) => {
-                      const shortageLines = demand.lines.filter(
-                        (line) => getInventoryDemandLineShortage(line) > 0
-                      ).length
-                      return (
-                        <button
-                          key={demand.id}
-                          type="button"
-                          className="tm-demand-list__row"
-                          onClick={() =>
-                            void navigate(`/inventory/demands/${encodeURIComponent(demand.id)}`)
-                          }
-                        >
-                          <span className="tm-demand-list__main">
-                            <strong>{demand.name}</strong>
-                            <small>
-                              {demand.source ? `${demand.source} · ` : ""}
-                              build × {demand.buildQuantity} · {demand.lines.length} 行
-                              {shortageLines > 0 ? ` · ${shortageLines} 行缺料` : ""}
-                            </small>
-                          </span>
-                          <Badge variant={STATUS_VARIANTS[demand.status]}>
-                            {STATUS_LABELS[demand.status]}
-                          </Badge>
-                        </button>
-                      )
-                    })}
-                  </div>
+                  <section className="tm-demand-table-wrap" aria-labelledby="demand-list-caption">
+                    <table className="tm-demand-table">
+                      <caption id="demand-list-caption" className="sr-only">
+                        需求单列表
+                      </caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">需求单</th>
+                          <th scope="col">来源</th>
+                          <th scope="col">build</th>
+                          <th scope="col">需求行</th>
+                          <th scope="col">缺料</th>
+                          <th scope="col">状态</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {demands.map((demand) => {
+                          const shortageLines = demand.lines.filter(
+                            (line) => getInventoryDemandLineShortage(line) > 0
+                          ).length
+                          return (
+                            <tr key={demand.id}>
+                              <th scope="row">
+                                <button
+                                  type="button"
+                                  className="tm-demand-table__name"
+                                  onClick={() =>
+                                    void navigate(
+                                      `/inventory/demands/${encodeURIComponent(demand.id)}`
+                                    )
+                                  }
+                                >
+                                  {demand.name}
+                                </button>
+                              </th>
+                              <td data-label="来源">{demand.source || "—"}</td>
+                              <td data-label="build">× {demand.buildQuantity}</td>
+                              <td data-label="需求行">{demand.lines.length}</td>
+                              <td
+                                data-label="缺料"
+                                className={
+                                  shortageLines > 0 ? "tm-demand-table__shortage" : undefined
+                                }
+                              >
+                                {shortageLines > 0 ? `${shortageLines} 行` : "0"}
+                              </td>
+                              <td data-label="状态">
+                                <Badge variant={STATUS_VARIANTS[demand.status]}>
+                                  {STATUS_LABELS[demand.status]}
+                                </Badge>
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </section>
                 )}
               </div>
             </CardContent>
@@ -757,85 +785,122 @@ export default function WorkbenchInventoryDemands({
             </div>
           </CardHeader>
           <CardContent className="grid gap-4">
-            <div className="tm-demand-lines">
-              {selectedDemand.lines.map((line) => {
-                const material = line.materialId ? materialMap.get(line.materialId) : null
-                const reserved = material ? getInventoryReservedQuantity(demands, material.id) : 0
-                const available = material ? getInventoryAvailableQuantity(material, demands) : 0
-                const shortage = getInventoryDemandLineShortage(line)
-                return (
-                  <div key={line.id} className="tm-demand-line-card">
-                    <div className="tm-demand-line-card__main">
-                      <strong>{line.fullName}</strong>
-                      <small>
-                        {line.materialId
-                          ? material
-                            ? `在库 ${material.currentQuantity} · 预留 ${reserved} · 可用 ${available}`
-                            : "物料不存在"
-                          : "未匹配库存，不能预留或出库"}
-                        {line.packageName ? ` · ${line.packageName}` : ""}
-                      </small>
-                    </div>
-                    <div className="tm-demand-line-card__metrics">
-                      <span>需求 {line.requiredQuantity}</span>
-                      <span>已消耗 {line.fulfilledQuantity}</span>
-                      <span>有效预留 {line.activeReservedQuantity}</span>
-                      <span>已释放 {line.releasedQuantity}</span>
-                      <span className={shortage > 0 ? "tm-demand-line-card__shortage" : ""}>
-                        缺料 {shortage}
-                      </span>
-                    </div>
-                    {selectedDemand.status === "active" && line.materialId ? (
-                      <div className="tm-demand-line-card__actions">
-                        <Label className="sr-only" htmlFor={`demand-line-value-${line.id}`}>
-                          {line.fullName} 数量
-                        </Label>
-                        <Input
-                          id={`demand-line-value-${line.id}`}
-                          aria-label={`${line.fullName} 数量`}
-                          type="number"
-                          min={1}
-                          value={lineValues[line.id] ?? "1"}
-                          onChange={(event) =>
-                            setLineValues((current) => ({
-                              ...current,
-                              [line.id]: event.target.value,
-                            }))
-                          }
-                          className="tm-demand-line-card__input"
-                        />
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={busy}
-                          onClick={() => void adjustReservation(line, 1)}
+            <section
+              className="tm-demand-table-wrap tm-demand-table-wrap--lines"
+              aria-labelledby="demand-lines-caption"
+            >
+              <table className="tm-demand-table tm-demand-table--lines">
+                <caption id="demand-lines-caption" className="sr-only">
+                  需求行
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">物料 / 器件</th>
+                    <th scope="col">在库/预留/可用</th>
+                    <th scope="col">需求</th>
+                    <th scope="col">已消耗</th>
+                    <th scope="col">有效预留</th>
+                    <th scope="col">已释放</th>
+                    <th scope="col">缺料</th>
+                    <th scope="col">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedDemand.lines.map((line) => {
+                    const material = line.materialId ? materialMap.get(line.materialId) : null
+                    const reserved = material
+                      ? getInventoryReservedQuantity(demands, material.id)
+                      : 0
+                    const available = material
+                      ? getInventoryAvailableQuantity(material, demands)
+                      : 0
+                    const shortage = getInventoryDemandLineShortage(line)
+                    return (
+                      <tr key={line.id}>
+                        <th scope="row">
+                          <span className="tm-demand-line-row__main">
+                            <strong>{line.fullName}</strong>
+                            <small>
+                              {!line.materialId
+                                ? "未匹配库存，不能预留或出库"
+                                : material
+                                  ? line.packageName || "未填写封装"
+                                  : "物料不存在"}
+                            </small>
+                          </span>
+                        </th>
+                        <td data-label="在库/预留/可用">
+                          {material
+                            ? `${material.currentQuantity} / ${reserved} / ${available}`
+                            : "—"}
+                        </td>
+                        <td data-label="需求">{line.requiredQuantity}</td>
+                        <td data-label="已消耗">{line.fulfilledQuantity}</td>
+                        <td data-label="有效预留">{line.activeReservedQuantity}</td>
+                        <td data-label="已释放">{line.releasedQuantity}</td>
+                        <td
+                          data-label="缺料"
+                          className={shortage > 0 ? "tm-demand-table__shortage" : undefined}
                         >
-                          增加预留
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={busy}
-                          onClick={() => void adjustReservation(line, -1)}
-                        >
-                          释放预留
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={busy}
-                          onClick={() => void consumeLine(line)}
-                        >
-                          关联出库
-                        </Button>
-                      </div>
-                    ) : null}
-                  </div>
-                )
-              })}
-            </div>
+                          {shortage}
+                        </td>
+                        <td data-label="操作">
+                          {selectedDemand.status === "active" && line.materialId ? (
+                            <div className="tm-demand-line-row__actions">
+                              <Label className="sr-only" htmlFor={`demand-line-value-${line.id}`}>
+                                {line.fullName} 数量
+                              </Label>
+                              <Input
+                                id={`demand-line-value-${line.id}`}
+                                aria-label={`${line.fullName} 数量`}
+                                type="number"
+                                min={1}
+                                value={lineValues[line.id] ?? "1"}
+                                onChange={(event) =>
+                                  setLineValues((current) => ({
+                                    ...current,
+                                    [line.id]: event.target.value,
+                                  }))
+                                }
+                                className="tm-demand-line-row__input"
+                              />
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busy}
+                                onClick={() => void adjustReservation(line, 1)}
+                              >
+                                增加预留
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busy}
+                                onClick={() => void adjustReservation(line, -1)}
+                              >
+                                释放预留
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => void consumeLine(line)}
+                              >
+                                关联出库
+                              </Button>
+                            </div>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </section>
             {selectedDemand.status === "active" ? (
               <div className="flex flex-wrap gap-2">
                 <Button
