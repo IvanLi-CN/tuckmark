@@ -10,6 +10,7 @@ import { AssistantContextChip } from "./assistant-context-chip.js"
 import {
   createAssistantMessage,
   createAssistantStatus,
+  createConversationMeta,
   createPendingApproval,
   createSnapshot,
   createTurn,
@@ -17,6 +18,7 @@ import {
   FixtureAssistantClient,
 } from "./assistant-fixtures.js"
 import { AssistantPage, AssistantPanel, WorkbenchAssistant } from "./assistant-panel.js"
+import { requestAssistantConversationOpen } from "./assistant-runtime.js"
 import type { AppContext } from "./types.js"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -54,6 +56,13 @@ async function flush(times = 8): Promise<void> {
 }
 
 async function renderNode(node: React.ReactNode): Promise<void> {
+  if (mountedRoot) {
+    await act(async () => {
+      mountedRoot?.unmount()
+      await flush()
+    })
+    mountedRoot = null
+  }
   document.body.innerHTML = '<div id="root"></div>'
   const rootElement = document.getElementById("root")
   if (!rootElement) {
@@ -1021,6 +1030,142 @@ describe("AssistantPanel", () => {
     expect(document.body.textContent).not.toContain("rules.md")
     expect(document.body.textContent).not.toContain("旧会话消息")
     expect(document.body.textContent).not.toContain("请求超时")
+  })
+
+  it("pastes files through the shared attachment intake", async () => {
+    const client = new FixtureAssistantClient()
+    await renderNode(
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+      />
+    )
+    await waitFor(() => {
+      expect(document.querySelector('textarea[aria-label="助手消息"]')).not.toBeNull()
+    })
+    const textarea = document.querySelector(
+      'textarea[aria-label="助手消息"]'
+    ) as HTMLTextAreaElement
+    const pasted = new File(["# 粘贴规则"], "pasted.md", { type: "text/markdown" })
+    const paste = new Event("paste", { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, "clipboardData", {
+      value: {
+        items: [{ kind: "file", getAsFile: () => pasted }],
+        files: [],
+      },
+    })
+    await act(async () => {
+      textarea.dispatchEvent(paste)
+      await flush(12)
+    })
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("pasted.md")
+    })
+    expect(document.querySelector('button[aria-label="移除 pasted.md"]')).toBeInstanceOf(
+      HTMLButtonElement
+    )
+  })
+
+  it("reports file-level failures and hands template packages to the shell", async () => {
+    const client = new FixtureAssistantClient()
+    const onFileHandoff = vi.fn()
+    await renderNode(
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+        onFileHandoff={onFileHandoff}
+      />
+    )
+    await waitFor(() => {
+      expect(document.querySelector('[aria-label="消息附件投放区"]')).not.toBeNull()
+    })
+    const dropTarget = document.querySelector('[aria-label="消息附件投放区"]') as HTMLElement
+    const oldSheet = new File(["old"], "old.xls")
+    const packageFile = new File(
+      [
+        JSON.stringify({
+          schema: "tuckmark.user-template-package.v1",
+          id: "paste-package",
+          name: "粘贴模板包",
+          canvas: { width: 192, height: 96 },
+          fields: [{ key: "asset", label: "资产", defaultValue: "A-1" }],
+          elements: [
+            {
+              kind: "text",
+              key: "asset",
+              x: 12,
+              y: 38,
+              width: 168,
+              fontSize: 20,
+              fontWeight: "bold",
+              align: "center",
+              maxLines: 1,
+              rotation: 0,
+            },
+          ],
+        }),
+      ],
+      "asset.json",
+      { type: "application/json" }
+    )
+    const drop = new Event("drop", { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, "dataTransfer", {
+      value: {
+        types: ["Files"],
+        files: [oldSheet, packageFile],
+      },
+    })
+    await act(async () => {
+      dropTarget.dispatchEvent(drop)
+      await flush(16)
+    })
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("old.xls")
+      expect(onFileHandoff).toHaveBeenCalledTimes(1)
+    })
+    expect(onFileHandoff.mock.calls[0]?.[0]).toMatchObject({ kind: "template-package" })
+  })
+
+  it("selects a conversation created by the command palette", async () => {
+    const client = new FixtureAssistantClient()
+    client.conversations = [
+      ...client.conversations,
+      createConversationMeta({ id: "conversation-launched", title: "新对话" }),
+    ]
+    client.snapshots.set(
+      "conversation-launched",
+      createSnapshot({
+        conversationId: "conversation-launched",
+        messages: [createAssistantMessage("来自命令面板的新对话")],
+      })
+    )
+    await renderNode(
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+      />
+    )
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("可以。请告诉我尺寸和字段。")
+    })
+    await act(async () => {
+      requestAssistantConversationOpen(
+        createConversationMeta({ id: "conversation-launched", title: "新对话" })
+      )
+      await flush(12)
+    })
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("来自命令面板的新对话")
+    })
   })
 })
 

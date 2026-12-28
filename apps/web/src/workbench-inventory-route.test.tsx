@@ -49,6 +49,7 @@ vi.mock("./user-template-store.js", () => ({
 
 vi.mock("./workbench-navigation.js", () => ({
   useWorkbenchNavigate: () => vi.fn(),
+  useWorkbenchSearchParams: () => new URLSearchParams(),
 }))
 
 import WorkbenchInventoryRoute from "./workbench-inventory-route.js"

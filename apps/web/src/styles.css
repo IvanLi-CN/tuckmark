@@ -994,7 +994,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .tm-assistant-panel,
-  .tm-assistant-panel * {
+  .tm-assistant-panel *,
+  .tm-palette,
+  .tm-palette * {
     animation: none;
     transition: none;
   }
@@ -5431,4 +5433,64 @@
 
 .tm-netlist-review__instance ul {
   grid-column: 1 / -1;
+}
+/* Command palette overlay */
+.tm-palette {
+  --tw-translate-x: -50%;
+  --tw-translate-y: 0;
+  top: 10vh;
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  max-height: min(760px, calc(100dvh - 2rem));
+}
+
+.tm-palette__body {
+  grid-template-columns: minmax(0, 1fr) 320px;
+  overflow: hidden;
+}
+
+.tm-palette__header {
+  flex: none;
+}
+
+.tm-palette__results,
+.tm-palette__detail {
+  scrollbar-gutter: stable;
+}
+
+.tm-panel-focus-target:focus {
+  outline: 2px solid color-mix(in oklab, var(--ring) 70%, transparent);
+  outline-offset: 4px;
+}
+
+.tm-system__grid > div {
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .tm-palette {
+    --tw-translate-x: -50%;
+    --tw-translate-y: 0;
+    top: 0.75rem;
+    bottom: 0.75rem;
+    max-height: none;
+    width: calc(100vw - 1.5rem);
+  }
+
+  .tm-palette__body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    overflow-y: auto;
+  }
+
+  .tm-palette__results {
+    max-height: 46dvh;
+  }
+
+  .tm-palette__detail {
+    max-height: 42dvh;
+    border-top: 1px solid var(--border);
+    border-left: 0;
+  }
 }

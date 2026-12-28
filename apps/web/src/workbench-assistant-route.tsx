@@ -15,6 +15,7 @@ export function WorkbenchAssistantRouteComponent() {
       batchTemplates={runtime.batchTemplates}
       onApplyBatchRows={runtime.onApplyBatchRows}
       onOpenSystem={runtime.onOpenSystem}
+      onFileHandoff={runtime.onFileHandoff}
       onOpenPanel={runtime.onOpenPanel}
     />
   )

@@ -14,10 +14,11 @@ import {
   resolveUserTemplatePackageRenderOptions,
   TuckmarkService,
 } from "@tuckmark/core"
+import { getCapability } from "@tuckmark/core/capabilities"
 import { agentImportProposalSchema } from "@tuckmark/inventory"
 import { resolveRequiredInstance } from "@tuckmark/ipc"
 import { z } from "zod"
-
+import { resolveCliCapabilityIds } from "./capability-map.js"
 import { DevdIpcClient } from "./devd-ipc-client.js"
 import { runDiagnosticsCommand } from "./diagnostics.js"
 import {
@@ -71,6 +72,12 @@ const inventoryLabelBindingSchema = z.array(
 )
 
 async function main(): Promise<void> {
+  const capabilityIds = resolveCliCapabilityIds(argv)
+  for (const capabilityId of capabilityIds) {
+    if (!getCapability(capabilityId)) {
+      throw new Error(`CLI command references an unregistered capability: ${capabilityId}`)
+    }
+  }
   switch (command) {
     case "--version":
     case "version":

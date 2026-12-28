@@ -4,49 +4,60 @@
 
 ## Current Status
 
-- Implementation: 未开始；需求与设计文档已落盘
+- Implementation: v1 已实现（工作区未提交）；覆盖命令面板、统一能力注册表、共享附件与文件路由、幂等 AI 启动、模板包导入确认预览与深链定位。
 - Lifecycle: active
-- Catalog note: 命令面板 v1 与三端能力注册表；架构见 ADR 0006
+- Catalog note: 命令面板 v1 与三端能力注册表；架构见 ADR 0006。
 
 ## Implementation Coverage
 
-- Requirement coverage: 尚未实现。计划覆盖 `REQ-PALETTE-001`–`REQ-PALETTE-011` 与 `VER-PALETTE-001`–`VER-PALETTE-008`；实现后按下方覆盖表映射到具体模块、命令与测试文件。
-- Planned surfaces: `apps/web`（命令面板、只读状态摘要、AI 交接与 `PaletteHandoffState`、共享附件粘贴与文件路由、文件级错误展示、内联打印确认与禁用原因、共享探测节流、模板表面导入确认预览、`AssistantContextChip` 上下文/附件摘要、幂等启动 seam，以及 `/templates?templateId=&panel=batch`、`/inventory?archived=1`、`/inventory/:id?panel=adjustment|bindings|print`、`/system?panel=settings|data-storage|diagnostics|assistant|archived-templates` 的 query/panel 定位支持）、`packages/core`（纯数据 capability manifest、浏览器安全子路径导出与合同测试）、`packages/cli`（仅能力 id 映射与回归验证，不改变既有命令契约）；MCP 与 HTTP agent 表面不在本主题范围，仅保留既有回归验证。
-- Verification commands: 实现落地后运行以下定向命令；当前文档阶段已运行 `spec_contract_check`、相对链接检查与设计稿 1440/390 视口检查。定向命令至少覆盖 `bun run --filter @tuckmark/core test`、`bun run --filter @tuckmark/web test`、`bun run --filter @tuckmark/web typecheck`、`bun run --filter @tuckmark/web test:e2e`、`bun run --filter @tuckmark/web test:e2e:assistant-browser`、`bun run --filter @tuckmark/cli test`，以及 `spec_contract_check` 对 `docs/specs/command-palette/SPEC.md` 的检查。
-- Rollout facts: 设计提案已通过 owner 评审；尚未开始实现，不改变现有产品行为。
+- Requirement coverage: 已按 `REQ-PALETTE-001`–`REQ-PALETTE-011` 落地实现与测试；`VER-PALETTE-001`–`VER-PALETTE-008` 由 `apps/web` 单测、组件测试、Playwright 定向场景、`packages/core` 合同测试与 `packages/cli` 适配器测试覆盖。
+- Implemented surfaces:
+  - `packages/core`: `src/capabilities.ts` 提供 29 个纯数据 capability（含 `effect`、三表面 `mode`、三运行面 `runtimeAvailability`），通过 `./capabilities` 浏览器安全子路径导出；`tests/capabilities.test.ts` 校验 manifest 与 `contracts/capability-matrix.md` 同步。
+  - `packages/cli`: `src/capability-map.ts` 将既有 CLI 命令映射到能力 id，`src/index.ts` 启动时校验已登记；未改变既有 CLI 命令契约。
+  - `apps/web` 命令面板: `src/command-palette.tsx`、`src/command-palette/{catalog,search,status}.ts` 实现覆盖层、header 触发入口、`Cmd/Ctrl+K`、焦点陷阱与焦点返回、命令/AI 模式、空查询/普通文本/无结果、只读状态摘要、打印确认与禁用原因、模板包 handoff、设备只读动作与共享探测节流；`src/palette-handoff.ts` 提供仅内存的消费一次交接状态。
+  - `apps/web` 助手与附件: `src/assistant-browser/{attachments,file-router,attachment-intake,contracts,store,client,tool-capabilities}.ts`、`src/assistant-client.ts`、`src/assistant-runtime.tsx`、`src/assistant-panel.tsx`、`src/assistant-context-chip.tsx` 实现统一附件入口/限制/文件级错误、有效 JSON 模板包与 ZIP/旧格式路由、`requestId` 幂等启动 seam、新对话打开与上下文/附件摘要；助手工具描述不再声称 `runtime_status` 包含 provider 状态。
+  - `apps/web` 表面定位: 模板路由消费 `templateId` 与 `panel=batch`，导入入口改为 `TemplateImportPreview` 确认预览后保存；库存路由支持 `archived=1` 与 `panel=adjustment|bindings|print` 聚焦；系统路由支持 `panel=settings|data-storage|diagnostics|assistant|archived-templates` 聚焦。
+  - `apps/web` 验证: 新增 `command-palette.test.tsx`、`command-palette/*.test.ts`、`assistant-browser/{file-router,launch}.test.ts`、`assistant-launch.test.ts`、`template-import-preview.tsx`、`tests/command-palette.spec.ts` 及助手面板粘贴/文件失败/启动选择测试。
+- Verification commands:
+  - `cd apps/web && bunx vitest run`：75 个测试文件、614 个测试通过。
+  - `bunx tsc --noEmit -p apps/web/tsconfig.json`：通过。
+  - `bun run --filter @tuckmark/web build:pages`：通过（`detonger-wasm` 子模块缺失产生既有构建警告，不影响构建成功）。
+  - `cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test tests/command-palette.spec.ts`：7 个场景通过（键盘/焦点/草稿、模板搜索与 batch 深链、模板包取消/确认、AI 启动与附件、390 窄屏、打印确认、库存/系统深链）。
+  - `cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test -c playwright.config.assistant-browser.ts -g "stores the key|approves templates.save"`：2 个既有助手浏览器场景通过。
+  - `bun run --filter @tuckmark/core test`：16 个测试文件、139 个测试通过（1 skipped）；`bun run --filter @tuckmark/cli test`：3 个测试文件、35 个测试通过。
+  - `spec_contract_check --path docs/specs/command-palette/SPEC.md`：通过。
+  - 变更文件 Biome check：无 error；仅剩仓库既有 warning（未改动的样式选择器与旧 `TemplatesPage`/`SystemPage` 等）。
+- Rollout facts: 尚未 push 或创建 PR；当前分支 `th/命令面板` 含非 ASCII 字符，推送前需改为 ASCII 分支名。本地预览服务与端口租约已释放；UI 证据在 `demo` 运行面以 1440×900 与 390×844 视口由 ego-browser 捕获，图片由会话快照承载，未写入仓库资产。
 
-## Planned Coverage Map
+## Coverage Map
 
-| Requirement | Planned modules / matrix rows | Verification | Command |
+| Requirement | Implemented modules / matrix rows | Verification | Command |
 | --- | --- | --- | --- |
-| `REQ-PALETTE-001`, `REQ-PALETTE-003`, `REQ-PALETTE-011` | `apps/web` 命令面板 shell 覆盖层、header 入口、焦点/键盘/草稿、只读状态摘要；矩阵 `ui.navigation`、`ui.search` | `VER-PALETTE-001`, `VER-PALETTE-008` | `bun run --filter @tuckmark/web test`、`bun run --filter @tuckmark/web test:e2e` |
-| `REQ-PALETTE-002` | `apps/web` 搜索数据源、空态/加载/错误、结果详情；矩阵 `ui.search`、`template.search`、`inventory.search` | `VER-PALETTE-002` | `bun run --filter @tuckmark/web test`、`bun run --filter @tuckmark/web test:e2e` |
-| `REQ-PALETTE-004` | `apps/web` 动作目录/handoff adapter；矩阵顶级动作目录与 handoff 目录 | `VER-PALETTE-003` | `bun run --filter @tuckmark/web test`、`bun run --filter @tuckmark/core test` |
-| `REQ-PALETTE-005` | `apps/web` AI 启动交接、幂等 seam、provider 只读状态；矩阵 `assistant.conversation`、`assistant.attachment` | `VER-PALETTE-004` | `bun run --filter @tuckmark/web test`、`bun run --filter @tuckmark/web test:e2e:assistant-browser` |
-| `REQ-PALETTE-006`, `REQ-PALETTE-007` | `apps/web` 共享附件/文件路由/隐私、`AssistantContextChip`；矩阵 `assistant.attachment`、`template.import_package`、`system.data_directory` | `VER-PALETTE-005` | `bun run --filter @tuckmark/web test`、`bun run --filter @tuckmark/web test:e2e` |
-| `REQ-PALETTE-008`, `REQ-PALETTE-009` | `packages/core` manifest 与浏览器安全子路径、CLI/助手/面板适配器映射；矩阵全部 capability id 与运行时可用性表 | `VER-PALETTE-006` | `bun run --filter @tuckmark/core test`、`bun run --filter @tuckmark/web test`、`bun run --filter @tuckmark/cli test` |
-| `REQ-PALETTE-010` | `apps/web` 打印确认/禁用原因、handoff 目标定位、冲突恢复；矩阵 `print.single_preview` 与 handoff 目录 | `VER-PALETTE-007` | `bun run --filter @tuckmark/web test`、`bun run --filter @tuckmark/web test:e2e` |
-| `REQ-PALETTE-011` | `apps/web` 页面会话草稿、关闭/刷新/交接生命周期；矩阵 `ui.navigation`、handoff 目录 | `VER-PALETTE-008` | `bun run --filter @tuckmark/web test:e2e` |
+| `REQ-PALETTE-001`, `REQ-PALETTE-003`, `REQ-PALETTE-011` | `apps/web/src/command-palette.tsx`、`command-palette/status.ts`、`workbench-app.tsx`、`styles.css`；矩阵 `ui.navigation`、`ui.search` | `VER-PALETTE-001`, `VER-PALETTE-008` | `bun run --filter @tuckmark/web test`、`tests/command-palette.spec.ts` |
+| `REQ-PALETTE-002` | `apps/web/src/command-palette.tsx`、`command-palette/search.ts`、`command-palette/catalog.ts`；矩阵 `ui.search`、`template.search`、`inventory.search` | `VER-PALETTE-002` | `bun run --filter @tuckmark/web test`、`tests/command-palette.spec.ts` |
+| `REQ-PALETTE-004` | `apps/web/src/command-palette/catalog.ts`、`command-palette.tsx`、`lib/device-probe-throttle.ts`；矩阵顶级动作目录与 handoff 目录 | `VER-PALETTE-003` | `bun run --filter @tuckmark/web test`、`bun run --filter @tuckmark/core test` |
+| `REQ-PALETTE-005` | `apps/web/src/assistant-browser/{contracts,store,client}.ts`、`assistant-client.ts`、`assistant-runtime.tsx`、`assistant-panel.tsx`、`command-palette.tsx`；矩阵 `assistant.conversation`、`assistant.attachment` | `VER-PALETTE-004` | `bun run --filter @tuckmark/web test`、`tests/command-palette.spec.ts`、助手浏览器定向 E2E |
+| `REQ-PALETTE-006`, `REQ-PALETTE-007` | `apps/web/src/assistant-browser/{attachments,file-router,attachment-intake}.ts`、`palette-handoff.ts`、`template-import-preview.tsx`、`assistant-context-chip.tsx`；矩阵 `assistant.attachment`、`template.import_package`、`system.data_directory` | `VER-PALETTE-005` | `bun run --filter @tuckmark/web test`、`tests/command-palette.spec.ts` |
+| `REQ-PALETTE-008`, `REQ-PALETTE-009` | `packages/core/src/capabilities.ts`、`packages/cli/src/capability-map.ts`、`apps/web/src/assistant-browser/tool-capabilities.ts`、`command-palette/catalog.ts`；矩阵全部 capability id 与运行时可用性表 | `VER-PALETTE-006` | `bun run --filter @tuckmark/core test`、`bun run --filter @tuckmark/web test`、`bun run --filter @tuckmark/cli test` |
+| `REQ-PALETTE-010` | `apps/web/src/command-palette.tsx`、`command-palette/status.ts`、`workbench-controller.tsx`、`workbench-{templates,inventory,system}-route.tsx`；矩阵 `print.single_preview` 与 handoff 目录 | `VER-PALETTE-007` | `bun run --filter @tuckmark/web test`、`tests/command-palette.spec.ts` |
+| `REQ-PALETTE-011` | `apps/web/src/command-palette.tsx`、`palette-handoff.ts`、`assistant-runtime.tsx`、`assistant-panel.tsx`；矩阵 `ui.navigation`、handoff 目录 | `VER-PALETTE-008` | `tests/command-palette.spec.ts`、`bun run --filter @tuckmark/web test` |
 
 ## Coverage / rollout summary
 
-- 当前尚未记录额外 rollout 事实。
+- 本地验证已覆盖：核心能力 manifest 与矩阵同步、CLI 能力映射、Web 单测/组件测试、类型检查、静态构建、命令面板 7 个 Playwright 场景、既有助手浏览器 2 个场景、变更文件 Biome 检查与 1440/390 视口视觉检查。
+- 本地预览使用 `demo` 运行面与 `browser-static` 构建产物；未连接真实硬件、真实数据目录或真实 provider 密钥。
 
 ## Remaining Gaps
 
-- 待实现：命令面板组件与工作台 header 入口；页面会话草稿与焦点恢复；搜索数据源（页面、命令、模板、物料、最近模板）；只读状态摘要（运行面、打印路径、数据目录就绪）与失败原因；运行时能力门控与规范入口。
-- 待实现：AI 启动交接协议（右侧 Sheet 未打开时打开、`/assistant` 留在当前路由、`contextSummary` 快照映射与 `includeDraft=false`、provider 状态只读来自现有 assistant client 且不读取 apiKey）及跨“创建 conversation + 提交 turn”的 `requestId` 幂等 seam；当前 `createConversation` 无 `requestId`，`submitMessage` 只覆盖 in-flight turn。
-- 待实现：`PaletteHandoffState` 内存交接通道（消费一次，刷新/取消/失败/未知结果丢弃）；共享附件粘贴入口、共享文件路由器（JSON 模板包识别/校验/`PaletteHandoffState` 路由、ZIP `/system?panel=data-storage` handoff、旧格式错误）；模板包导入的顶级命令与文件路由共用同一校验/预览；文件级错误行与允许列表统一（当前助手面板使用聚合错误字符串，分类器额外接受 `.html`/`.htm` 与任意 `text/*`，错误文案含“上传”措辞）。
-- 待实现：`AssistantContextChip` 与“本次发送了什么”展示启动快照与附件摘要；当前 `BrowserConversationContext` 只持久化 `route`/`templateId`/`includeDraft`，`AssistantRouteContext.elementCount` 在 `workbench-app` 恒为 `null`，需补映射/填充或明确可空展示；上下文 chip 路由变化提示。
-- 待实现：模板表面导入确认预览（模板表面导入入口从直接保存改为预览后确认）；内联打印确认及有预览但无设备/路径不可用时的禁用原因与规范入口。
-- 待实现：`/templates?templateId=<id>&panel=batch`（复用现有 `templateId` 参数；当前模板路由尚未消费选择参数，需补选择与 `panel=batch` 支持）、`/inventory?archived=1`、`/inventory/:id?panel=adjustment|bindings|print`、`/system?panel=settings|data-storage|diagnostics|assistant|archived-templates` 的 query/panel 定位与焦点支持。
-- 待实现：提取助手工具与命令面板共享的 10 秒探测节流；能力注册表 manifest（含 `template.export`、`template.version_history`、`inventory.agent_import` 等 CLI 能力）与三端适配器覆盖测试。
-- 既有缺口（非本主题引入）：助手会话重命名尚未接入 UI/client；`runtime_status` 工具描述声称 provider state，但实际载荷未包含 provider 状态（仅运行面、browser-direct、数据目录就绪）；`AssistantContextChip` 当前不展示附件摘要；能力矩阵已按现状标注，这些既有缺口不在本主题补齐，但实现时需避免继续扩大声明。
-- 待同步：实现落地后更新 `SPEC.md` 的 Visual Evidence 与本节覆盖映射。
+- 未运行完整的 `bun run --filter @tuckmark/web test:e2e` 与完整的 `bun run --filter @tuckmark/web test:e2e:assistant-browser` 套件；仅运行了 `tests/command-palette.spec.ts` 与助手浏览器两个定向场景。
+- `server-http` 运行面的命令面板端到端路径尚未单独做浏览器 E2E；当前由共享组件、能力注册表与 `browser-static`/`demo` 测试覆盖，运行时差异通过显式能力可用性表达。
+- 实现截图由会话快照承载，尚未写入 `docs/specs/command-palette/assets/` 或更新 `SPEC.md` 的 Visual Evidence；如需进入 PR 正文，按 `ui-visual-evidence` 的资产持久化与 PR 图片门禁执行。
+- 既有缺口（非本主题引入）：助手会话重命名尚未接入 UI/client；不在本主题范围内补齐。
+- 尚未提交、push 或创建 PR；推送前需将分支 `th/命令面板` 改为 ASCII 名称并按仓库提交规范提交。
 
 ## Related Changes
 
-- None
+- 当前工作区实现改动覆盖 `packages/core`、`packages/cli`、`apps/web` 与 `bun.lock`；尚未提交。
 
 ## References
 

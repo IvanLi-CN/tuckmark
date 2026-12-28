@@ -34,10 +34,14 @@ import { AssistantApprovalCard } from "./assistant-approval-card.js"
 import type { AssistantBatchApplyPayload, AssistantBatchTemplate } from "./assistant-batch.js"
 import { AssistantBatchPanel } from "./assistant-batch-panel.js"
 import {
+  type AttachmentIntakeFailure,
+  intakeFiles,
+  pastedFilesFromClipboard,
+} from "./assistant-browser/attachment-intake.js"
+import {
   type AssistantAttachment,
   AssistantAttachmentError,
   ATTACHMENT_ACCEPT,
-  ATTACHMENT_LIMITS,
   attachmentCharCount,
   attachmentKindLabel,
   attachmentTextLimit,
@@ -45,9 +49,12 @@ import {
   composeMessageText,
   formatAttachmentSize,
   isNetlistAttachmentName,
-  readAttachment,
   splitMessageText,
 } from "./assistant-browser/attachments.js"
+import type {
+  SystemDataStorageFileRoute,
+  TemplatePackageFileRoute,
+} from "./assistant-browser/file-router.js"
 import {
   type AssistantClient,
   type AssistantClientErrorCode,
@@ -57,7 +64,11 @@ import {
   pollAssistantSnapshot,
 } from "./assistant-client.js"
 import { AssistantContextChip, type AssistantRouteContext } from "./assistant-context-chip.js"
-import { useAssistantPanelOpenRequests } from "./assistant-runtime.js"
+import {
+  acknowledgeAssistantConversationOpen,
+  useAssistantConversationOpenRequest,
+  useAssistantPanelOpenRequests,
+} from "./assistant-runtime.js"
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
 import { Badge } from "./components/ui/badge.js"
 import { Button } from "./components/ui/button.js"
@@ -412,6 +423,7 @@ type AssistantPanelBodyProps = {
   routeContext: AssistantRouteContext
   client: AssistantClient | null
   onOpenSystem?: () => void
+  onFileHandoff?: (handoff: TemplatePackageFileRoute | SystemDataStorageFileRoute) => void
   batchTemplates?: readonly AssistantBatchTemplate[]
   onApplyBatchRows?: (payload: AssistantBatchApplyPayload) => void
   apiBasePath: string
@@ -445,6 +457,7 @@ function AssistantPanelBody({
   routeContext,
   client,
   onOpenSystem,
+  onFileHandoff,
   batchTemplates = [],
   onApplyBatchRows,
   apiBasePath,
@@ -479,7 +492,13 @@ function AssistantPanelBody({
     attachmentsRef.current = next
     setAttachments([...next])
   }, [])
-  const [attachmentError, setAttachmentError] = React.useState<string | null>(null)
+  const [attachmentFailures, setAttachmentFailures] = React.useState<AttachmentIntakeFailure[]>([])
+  const attachmentError =
+    attachmentFailures.length > 0
+      ? attachmentFailures
+          .map((failure) => `${failure.fileName}：${failure.message}`)
+          .join("；")
+      : null
   const [submitting, setSubmitting] = React.useState(false)
   const [awaitingTurn, setAwaitingTurn] = React.useState(false)
   const [stopping, setStopping] = React.useState(false)
@@ -496,11 +515,37 @@ function AssistantPanelBody({
   const [deleteTarget, setDeleteTarget] = React.useState<AssistantConversationMeta | null>(null)
   const [mode, setMode] = React.useState<"chat" | "batch">("chat")
   const routeContextRef = React.useRef(routeContext)
+  const requestedConversationRef = React.useRef<AssistantConversationMeta | null>(null)
+  const conversationOpenRequest = useAssistantConversationOpenRequest()
   const scrollRef = React.useRef<HTMLDivElement | null>(null)
   const fileInputRef = React.useRef<HTMLInputElement | null>(null)
   const dragDepthRef = React.useRef(0)
   const [draggingFiles, setDraggingFiles] = React.useState(false)
   routeContextRef.current = routeContext
+
+  React.useEffect(() => {
+    if (!client || !conversationOpenRequest) {
+      return
+    }
+    const { conversation, nonce } = conversationOpenRequest
+    requestedConversationRef.current = conversation
+    setConversations((current) => [
+      conversation,
+      ...current.filter((entry) => entry.id !== conversation.id),
+    ])
+    intakeEpoch.current += 1
+    setActiveId(conversation.id)
+    storeConversationId(conversation.id)
+    setSnapshot(null)
+    setSnapshotError(null)
+    setActionError(null)
+    setLastSubmission(null)
+    setComposer("")
+    replaceAttachments([])
+    setAttachmentFailures([])
+    setAttachmentBusy(false)
+    acknowledgeAssistantConversationOpen(nonce)
+  }, [client, conversationOpenRequest, replaceAttachments])
 
   const activeConversation =
     conversations.find((conversation) => conversation.id === activeId) ?? null
@@ -583,6 +628,13 @@ function AssistantPanelBody({
       }
 
       let nextConversations = listResult.value
+      const requestedConversation = requestedConversationRef.current
+      if (
+        requestedConversation &&
+        !nextConversations.some((entry) => entry.id === requestedConversation.id)
+      ) {
+        nextConversations = [requestedConversation, ...nextConversations]
+      }
       if (nextConversations.length === 0) {
         setCreatingConversation(true)
         try {
@@ -617,6 +669,9 @@ function AssistantPanelBody({
       const preferred = client.getPreferredConversationId?.() ?? null
       const stored = preferred ?? readStoredConversationId()
       const nextActive =
+        (requestedConversation
+          ? nextConversations.find((entry) => entry.id === requestedConversation.id)
+          : undefined) ??
         nextConversations.find((conversation) => conversation.id === stored) ??
         nextConversations[0] ??
         null
@@ -694,55 +749,58 @@ function AssistantPanelBody({
           return
         }
         setAttachmentBusy(true)
-        setAttachmentError(null)
-        const accepted: AssistantAttachment[] = []
-        const failures: string[] = []
-        let count = attachmentsRef.current.length
-        for (const file of files) {
-          if (count >= ATTACHMENT_LIMITS.maxFiles) {
-            failures.push(`一次最多 ${ATTACHMENT_LIMITS.maxFiles} 个附件`)
-            break
-          }
-          try {
-            const parsed = await readAttachment(file)
-            const pending = [...attachmentsRef.current, ...accepted, parsed]
-            const limit = attachmentTextLimit(pending)
-            const nextChars = attachmentCharCount(pending)
-            if (nextChars > limit) {
-              const message = `${parsed.name} 使本轮附件文本达到 ${nextChars} 字符，超过本轮 ${limit} 字符上限。`
-              failures.push(
-                limit === ATTACHMENT_LIMITS.maxNetlistCharsTotal
-                  ? `netlist-limit：${message}`
-                  : message
-              )
-              continue
-            }
-            count += 1
-            accepted.push(parsed)
-          } catch (error) {
-            failures.push(
-              error instanceof AssistantAttachmentError ? error.message : `${file.name} 解析失败。`
-            )
+        setAttachmentFailures([])
+        const result = await intakeFiles(files, attachmentsRef.current)
+        if (epoch !== intakeEpoch.current) {
+          return
+        }
+        if (result.accepted.length > 0) {
+          replaceAttachments([...attachmentsRef.current, ...result.accepted])
+        }
+        const failures = [...result.failures]
+        for (const handoff of [...result.templatePackages, ...result.systemHandoffs]) {
+          if (onFileHandoff) {
+            onFileHandoff(handoff)
+          } else {
+            failures.push({
+              fileName: handoff.fileName,
+              message:
+                handoff.kind === "template-package"
+                  ? "当前环境无法打开模板导入预览。"
+                  : "当前环境无法打开系统数据存储页面。",
+            })
           }
         }
-        if (accepted.length > 0) {
-          // The user may have switched conversations while the files were
-          // parsing; those attachments belong to the old one.
-          if (epoch === intakeEpoch.current) {
-            replaceAttachments([...attachmentsRef.current, ...accepted])
-          }
+        if (failures.length > 0) {
+          setAttachmentFailures(failures)
         }
-        if (failures.length > 0 && epoch === intakeEpoch.current) {
-          setAttachmentError(failures.join("；"))
-        }
-        if (epoch === intakeEpoch.current) {
-          setAttachmentBusy(false)
-        }
+        setAttachmentBusy(false)
       })
       intakeQueue.current = task.catch(() => {})
       return task
     },
-    [replaceAttachments]
+    [onFileHandoff, replaceAttachments]
+  )
+
+  const handlePaste = React.useCallback(
+    (event: React.ClipboardEvent<HTMLElement>) => {
+      const files = pastedFilesFromClipboard(event.clipboardData)
+      if (files.length === 0) {
+        return
+      }
+      event.preventDefault()
+      if (!canType || !activeId) {
+        setAttachmentFailures([
+          {
+            fileName: files[0]?.name || "剪贴板文件",
+            message: "先完成 AI 服务配置并打开一个会话，再添加附件。",
+          },
+        ])
+        return
+      }
+      void addFiles(files)
+    },
+    [activeId, addFiles, canType]
   )
 
   const handleDragEnter = React.useCallback((event: React.DragEvent<HTMLElement>) => {
@@ -763,11 +821,17 @@ function AssistantPanelBody({
       const limit = attachmentTextLimit(next)
       const chars = attachmentCharCount(next)
       if (chars > limit) {
-        setAttachmentError(
-          `当前附件文本合计 ${chars} 字符，超过单条消息 ${limit} 字符上限；请移除部分附件后再发送。`
-        )
+        setAttachmentFailures((current) => [
+          ...current.filter((failure) => !failure.message.includes("字符上限")),
+          {
+            fileName: "附件",
+            message: `当前附件文本合计 ${chars} 字符，超过单条消息 ${limit} 字符上限；请移除部分附件后再发送。`,
+          },
+        ])
       } else {
-        setAttachmentError((current) => (current?.includes("字符上限") ? null : current))
+        setAttachmentFailures((current) =>
+          current.filter((failure) => !failure.message.includes("字符上限"))
+        )
       }
     },
     [replaceAttachments]
@@ -800,7 +864,12 @@ function AssistantPanelBody({
       dragDepthRef.current = 0
       setDraggingFiles(false)
       if (!canType || !activeId) {
-        setAttachmentError("先完成 AI 服务配置并打开一个会话，再添加附件。")
+        setAttachmentFailures([
+          {
+            fileName: event.dataTransfer.files[0]?.name || "拖入的文件",
+            message: "先完成 AI 服务配置并打开一个会话，再添加附件。",
+          },
+        ])
         return
       }
       void addFiles(event.dataTransfer.files)
@@ -868,13 +937,17 @@ function AssistantPanelBody({
       try {
         composeMessageText(contentToSend, pending)
       } catch (error) {
-        setAttachmentError(
-          error instanceof AssistantAttachmentError
-            ? error.message
-            : error instanceof Error
-              ? error.message
-              : "附件文本超过单条消息上限。"
-        )
+        setAttachmentFailures([
+          {
+            fileName: "附件",
+            message:
+              error instanceof AssistantAttachmentError
+                ? error.message
+                : error instanceof Error
+                  ? error.message
+                  : "附件文本超过单条消息上限。",
+          },
+        ])
         return
       }
       setSubmitting(true)
@@ -893,7 +966,7 @@ function AssistantPanelBody({
         setComposer("")
         replaceAttachments([])
       }
-      setAttachmentError(null)
+      setAttachmentFailures([])
       try {
         await client.submitMessage(activeId, {
           requestId: nextRequestId,
@@ -1030,7 +1103,7 @@ function AssistantPanelBody({
       setLastSubmission(null)
       setComposer("")
       replaceAttachments([])
-      setAttachmentError(null)
+      setAttachmentFailures([])
       setAttachmentBusy(false)
     } catch (error) {
       setActionError(noticeFromError(error))
@@ -1051,7 +1124,7 @@ function AssistantPanelBody({
       setLastSubmission(null)
       setComposer("")
       replaceAttachments([])
-      setAttachmentError(null)
+      setAttachmentFailures([])
       setAttachmentBusy(false)
     },
     [replaceAttachments]
@@ -1079,7 +1152,7 @@ function AssistantPanelBody({
         setLastSubmission(null)
         setComposer("")
         replaceAttachments([])
-        setAttachmentError(null)
+        setAttachmentFailures([])
         setAttachmentBusy(false)
       }
     } catch (error) {
@@ -1399,6 +1472,7 @@ function AssistantPanelBody({
               <AssistantContextChip
                 context={routeContext}
                 message={composer}
+                attachments={attachments}
                 conversationRoute={activeConversation?.context.route ?? null}
                 onNewConversation={() => void createConversation()}
               />
@@ -1418,6 +1492,7 @@ function AssistantPanelBody({
               ) : null}
               <section
                 aria-label="消息附件投放区"
+                onPaste={handlePaste}
                 className="mt-3 overflow-hidden rounded-xl border border-border/70 bg-background shadow-sm transition-shadow focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/30"
               >
                 {attachments.length > 0 ? (
@@ -1450,10 +1525,32 @@ function AssistantPanelBody({
                     ))}
                   </ul>
                 ) : null}
-                {attachmentError ? (
-                  <p className="px-3 pt-2 text-[11px] leading-4 text-destructive">
-                    {attachmentError}
-                  </p>
+                {attachmentFailures.length > 0 ? (
+                  <ul className="grid gap-1 px-3 pt-2 text-[11px] leading-4 text-destructive">
+                    {attachmentFailures.map((failure, index) => (
+                      <li
+                        key={`${failure.fileName}-${failure.message}`}
+                        className="flex items-start justify-between gap-2"
+                      >
+                        <span className="min-w-0 break-words">
+                          <strong className="font-medium">{failure.fileName}</strong>：{" "}
+                          {failure.message}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`移除 ${failure.fileName} 的错误`}
+                          className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+                          onClick={() =>
+                            setAttachmentFailures((current) =>
+                              current.filter((_, entryIndex) => entryIndex !== index)
+                            )
+                          }
+                        >
+                          <X className="size-3" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
                 ) : null}
                 {attachments.some(
                   (attachment) =>
@@ -1725,6 +1822,7 @@ export type AssistantPanelProps = {
   /** Hand parsed rows to the template workspace batch table. */
   onApplyBatchRows?: (payload: AssistantBatchApplyPayload) => void
   onOpenSystem?: () => void
+  onFileHandoff?: (handoff: TemplatePackageFileRoute | SystemDataStorageFileRoute) => void
   /** Open the same conversation as a full page. */
   onOpenPage?: () => void
 }
@@ -1738,6 +1836,7 @@ export function AssistantPanel({
   batchTemplates,
   onApplyBatchRows,
   onOpenSystem,
+  onFileHandoff,
   onOpenPage,
 }: AssistantPanelProps) {
   const defaultClient = React.useMemo(
@@ -1967,6 +2066,7 @@ export function AssistantPanel({
         routeContext={routeContext}
         client={assistantClient}
         onOpenSystem={onOpenSystem}
+        onFileHandoff={onFileHandoff}
         batchTemplates={batchTemplates}
         onApplyBatchRows={onApplyBatchRows}
         apiBasePath={context.apiBasePath}
@@ -1985,6 +2085,7 @@ export type AssistantPageProps = {
   batchTemplates?: readonly AssistantBatchTemplate[]
   onApplyBatchRows?: (payload: AssistantBatchApplyPayload) => void
   onOpenSystem?: () => void
+  onFileHandoff?: (handoff: TemplatePackageFileRoute | SystemDataStorageFileRoute) => void
   onOpenPanel?: () => void
 }
 
@@ -2001,6 +2102,7 @@ export function AssistantPage({
   batchTemplates,
   onApplyBatchRows,
   onOpenSystem,
+  onFileHandoff,
   onOpenPanel,
 }: AssistantPageProps) {
   return (
@@ -2010,6 +2112,7 @@ export function AssistantPage({
           routeContext={routeContext}
           client={client}
           onOpenSystem={onOpenSystem}
+          onFileHandoff={onFileHandoff}
           batchTemplates={batchTemplates}
           onApplyBatchRows={onApplyBatchRows}
           apiBasePath={apiBasePath}
@@ -2027,6 +2130,7 @@ export type WorkbenchAssistantProps = {
   batchTemplates?: readonly AssistantBatchTemplate[]
   onApplyBatchRows?: (payload: AssistantBatchApplyPayload) => void
   onOpenSystem?: () => void
+  onFileHandoff?: (handoff: TemplatePackageFileRoute | SystemDataStorageFileRoute) => void
   onOpenPage?: () => void
   /** The full-page route hides the floating surface and its toggle. */
   hidden?: boolean
@@ -2039,6 +2143,7 @@ export function WorkbenchAssistant({
   batchTemplates,
   onApplyBatchRows,
   onOpenSystem,
+  onFileHandoff,
   onOpenPage,
   hidden = false,
 }: WorkbenchAssistantProps) {
@@ -2099,6 +2204,7 @@ export function WorkbenchAssistant({
         client={client}
         batchTemplates={batchTemplates}
         onApplyBatchRows={onApplyBatchRows}
+        onFileHandoff={onFileHandoff}
         onOpenSystem={() => {
           setOpen(false)
           onOpenSystem?.()

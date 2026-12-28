@@ -25,6 +25,13 @@ export type BrowserConversationContext = {
   readonly includeDraft: boolean
 }
 
+/** Durable mapping from one idempotent launch request to its conversation. */
+export type BrowserLaunchRequest = {
+  readonly requestId: string
+  readonly conversationId: string
+  readonly createdAt: number
+}
+
 export type BrowserConversation = {
   readonly schema: "tuckmark.assistant-conversation.v1"
   readonly id: string
@@ -136,6 +143,17 @@ export interface BrowserAssistantStore {
     context: BrowserConversationContext
     title?: string | null
   }): Promise<BrowserConversation>
+  /**
+   * Atomically resolve a launch request to one conversation, creating it only
+   * when the request has no live mapping yet.
+   */
+  claimLaunchConversation?(input: {
+    requestId: string
+    conversationId: string
+    context: BrowserConversationContext
+    title?: string | null
+  }): Promise<{ conversation: BrowserConversation; created: boolean }>
+  getLaunchRequest?(requestId: string): Promise<BrowserLaunchRequest | null>
   updateConversation(
     id: string,
     patch: Partial<Pick<BrowserConversation, "title" | "updatedAt" | "context">>
@@ -160,6 +178,11 @@ export interface BrowserAssistantStore {
     abortedMessageIds?: readonly string[]
   ): Promise<void>
   saveJob(job: BrowserJob): Promise<void>
+  /**
+   * Save a job only when no job with the same conversation and request id
+   * exists. Used by idempotent launches to claim the turn across tabs.
+   */
+  claimJob?(job: BrowserJob): Promise<{ job: BrowserJob; claimed: boolean }>
   getJob(id: string): Promise<BrowserJob | null>
   listJobs(conversationId: string): Promise<BrowserJob[]>
 

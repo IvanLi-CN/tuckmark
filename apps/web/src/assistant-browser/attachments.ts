@@ -39,6 +39,8 @@ export const ATTACHMENT_LIMITS = {
   maxTextCharsTotal: 120_000,
   maxNetlistCharsPerFile: 200_000,
   maxNetlistCharsTotal: 400_000,
+  maxPdfPages: 40,
+  maxSpreadsheetUncompressedBytes: 8 * 1024 * 1024,
 } as const
 
 /**
@@ -47,13 +49,13 @@ export const ATTACHMENT_LIMITS = {
  * checked from the zip directory before any parser sees the file, so a
  * compressible sheet cannot freeze the tab.
  */
-const SPREADSHEET_MAX_UNCOMPRESSED_BYTES = 8 * 1024 * 1024
+const SPREADSHEET_MAX_UNCOMPRESSED_BYTES = ATTACHMENT_LIMITS.maxSpreadsheetUncompressedBytes
 /** A workbook needs a bounded number of parts; the directory is walked per entry. */
 const SPREADSHEET_MAX_ENTRIES = 4096
 /** Preflight inflates in small chunks so a forged size cannot run away at once. */
 const SPREADSHEET_INFLATE_CHUNK_BYTES = 1024
 /** Extracted page text is held in memory at once, so pages are bounded. */
-const PDF_MAX_PAGES = 40
+const PDF_MAX_PAGES = ATTACHMENT_LIMITS.maxPdfPages
 /** A single page can still be arbitrarily large inside pdf.js; bound wall time. */
 const PDF_PAGE_TIMEOUT_MS = 15_000
 /** Bound the wall time of the whole document, not only one page. */
@@ -99,8 +101,6 @@ const TEXT_EXTENSIONS = new Set([
   "yml",
   "xml",
   "log",
-  "html",
-  "htm",
 ])
 
 const SPREADSHEET_EXTENSIONS = new Set(["xlsx", "xlsm"])
@@ -114,6 +114,23 @@ const IMAGE_EXTENSIONS = new Map([
   ["webp", "image/webp"],
   ["gif", "image/gif"],
 ])
+
+/** Exact media types accepted when a pasted or synthetic file has no extension. */
+const MEDIA_TYPE_KINDS: Record<string, AssistantAttachmentKind> = {
+  "text/markdown": "text",
+  "text/plain": "text",
+  "text/csv": "text",
+  "text/tab-separated-values": "text",
+  "application/json": "text",
+  "application/xml": "text",
+  "text/xml": "text",
+  "application/pdf": "pdf",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "spreadsheet",
+  "image/png": "image",
+  "image/jpeg": "image",
+  "image/webp": "image",
+  "image/gif": "image",
+}
 
 export class AssistantAttachmentError extends Error {
   readonly code: string | undefined
@@ -136,7 +153,7 @@ function extensionOf(name: string): string {
 
 function classify(name: string, mediaType: string): AssistantAttachmentKind {
   const extension = extensionOf(name)
-  if (extension === "pdf" || mediaType === "application/pdf") {
+  if (extension === "pdf") {
     return "pdf"
   }
   if (SPREADSHEET_EXTENSIONS.has(extension)) {
@@ -156,16 +173,11 @@ function classify(name: string, mediaType: string): AssistantAttachmentKind {
   if (TEXT_EXTENSIONS.has(extension)) {
     return "text"
   }
-  if (mediaType.startsWith("image/")) {
-    if (mediaType === "image/svg+xml") {
-      return "text"
+  if (!extension) {
+    const kind = MEDIA_TYPE_KINDS[mediaType]
+    if (kind) {
+      return kind
     }
-    if ([...IMAGE_EXTENSIONS.values()].includes(mediaType)) {
-      return "image"
-    }
-  }
-  if (mediaType.startsWith("text/") || mediaType === "application/json") {
-    return "text"
   }
   throw new AssistantAttachmentError(
     extension

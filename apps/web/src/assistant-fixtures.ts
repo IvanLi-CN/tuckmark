@@ -18,8 +18,11 @@ import {
   type AssistantConfigInput,
   type AssistantConfigView,
   type AssistantConnectionTest,
+  type AssistantLaunchInput,
+  type AssistantLaunchResult,
   type AssistantStatus,
   type AssistantSubmitInput,
+  type AssistantSubmitOptions,
 } from "./assistant-client.js"
 
 export const fixtureContext: AssistantConversationContext = {
@@ -209,6 +212,7 @@ export class FixtureAssistantClient implements AssistantClient {
   readonly calls: FixtureCall[] = []
   onSubmit: ((conversationId: string, input: AssistantSubmitInput) => void) | null = null
   submitError: Error | null = null
+  readonly #launches = new Map<string, string>()
   #submitGate: Promise<void> | null = null
   #releaseSubmit: (() => void) | null = null
 
@@ -313,6 +317,22 @@ export class FixtureAssistantClient implements AssistantClient {
     return meta
   }
 
+  async launchConversation(input: AssistantLaunchInput): Promise<AssistantLaunchResult> {
+    this.#record("launchConversation", input)
+    const existingId = this.#launches.get(input.requestId)
+    const existing = existingId
+      ? this.conversations.find((conversation) => conversation.id === existingId)
+      : undefined
+    const conversation = existing ?? (await this.createConversation({ context: input.context }))
+    this.#launches.set(input.requestId, conversation.id)
+    const submission = await this.submitMessage(conversation.id, {
+      requestId: input.requestId,
+      content: input.content,
+      attachments: input.attachments,
+    })
+    return { conversation, submission }
+  }
+
   async deleteConversation(conversationId: string): Promise<void> {
     this.#record("deleteConversation", conversationId)
     this.conversations = this.conversations.filter((entry) => entry.id !== conversationId)
@@ -338,7 +358,8 @@ export class FixtureAssistantClient implements AssistantClient {
 
   async submitMessage(
     conversationId: string,
-    input: AssistantSubmitInput
+    input: AssistantSubmitInput,
+    _options?: AssistantSubmitOptions
   ): Promise<AssistantSubmission> {
     this.#record("submitMessage", conversationId, input)
     if (this.#submitGate) {

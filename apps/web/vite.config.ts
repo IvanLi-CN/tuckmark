@@ -594,6 +594,10 @@ export default defineConfig(({ command, mode }) => {
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "./src"),
+        "@tuckmark/core/capabilities": path.resolve(
+          __dirname,
+          "../../packages/core/src/capabilities.ts"
+        ),
         "@tuckmark/inventory": path.resolve(__dirname, "../../plugins/inventory/src/index.ts"),
       },
     },

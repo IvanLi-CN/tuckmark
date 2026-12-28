@@ -13,6 +13,7 @@ export function withWorkspaceCoreAlias(config: UserConfig = {}): UserConfig {
       ...(config.resolve ?? {}),
       alias: {
         ...(config.resolve?.alias ?? {}),
+        "@tuckmark/core/capabilities": path.join(repoRoot, "packages/core/src/capabilities.ts"),
         "@tuckmark/core": path.join(repoRoot, "packages/core/src/index.ts"),
       },
     },
