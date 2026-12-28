@@ -571,7 +571,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
 
     inventory_create_demand_draft: tool({
       description:
-        "Create a draft demand from netlist or BOM components. Requires user approval before execution. Match each component fullName exactly against current inventory; unmatched components stay unresolved. This only creates a draft and never activates or reserves stock.",
+        "Create a draft demand from netlist or BOM components. For resistors, capacitors, and inductors, express fullName with value, package, tolerance, voltage/power, and dielectric so equivalent parts group together; keep missing specs explicit. Requires user approval before execution. Match each component fullName exactly against current inventory; unmatched components stay unresolved. This only creates a draft and never activates or reserves stock.",
       inputSchema: jsonSchema({
         type: "object",
         properties: {

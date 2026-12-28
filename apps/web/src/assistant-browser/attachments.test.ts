@@ -82,7 +82,101 @@ describe("assistant attachments", () => {
     expect(attachment.kind).toBe("text")
     expect(attachment.truncated).toBe(false)
     expect(attachment.text).toContain("EasyEDA 网表（2 个器件")
-    expect(attachment.text).toContain("- 10K | 封装 R0402 | 数量 2 | 位号 R1,R2")
+    expect(attachment.text).toContain("- 10kΩ R0402 电阻 | 数量 2 | 位号 R1,R2")
+    expect(attachment.text).toContain("参数未提供 精度/耐压/功率")
+  })
+
+  it("groups passives by value, package, tolerance and voltage instead of part number", async () => {
+    const enet = JSON.stringify({
+      components: {
+        a: {
+          props: {
+            Designator: "C1",
+            Value: "100nF",
+            Tolerance: "±10%",
+            "Voltage Rated": "50V",
+            "Temperature Coefficient": "X7R",
+            "Supplier Footprint": "0402",
+            "Manufacturer Part": "CL05B104KB54PNC",
+            "Supplier Part": "C307331",
+            Description: "容值:100nF;精度:±10%;额定电压:50V;材质(温度系数):X7R;",
+          },
+        },
+        b: {
+          props: {
+            Designator: "C11",
+            Value: "100nF",
+            Tolerance: "±10%",
+            "Voltage Rating": "50V",
+            "Temperature Coefficient": "X7R",
+            "Supplier Footprint": "0402",
+            "Manufacturer Part": "GRM155R71H104KE14D",
+            "Supplier Part": "C77020",
+            Description: "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;",
+          },
+        },
+        c: {
+          props: {
+            Designator: "C20",
+            Value: "100nF",
+            Tolerance: "±10%",
+            "Voltage Rating": "10V",
+            "Temperature Coefficient": "X7R",
+            "Supplier Footprint": "0402",
+            "Manufacturer Part": "GRM155R61A475KEAAD",
+          },
+        },
+      },
+    })
+    const attachment = await readAttachment(new File([enet], "board.enet", { type: "" }))
+    expect(attachment.text).toContain("- 100nF 0402 ±10% 50V X7R 电容 | 数量 2 | 位号 C1,C11")
+    expect(attachment.text).toContain(
+      "参考料号 CL05B104KB54PNC, C307331, GRM155R71H104KE14D, C77020"
+    )
+    expect(attachment.text).toContain("- 100nF 0402 ±10% 10V X7R 电容 | 数量 1 | 位号 C20")
+    expect(attachment.text).not.toContain("- CL05B104KB54PNC")
+  })
+
+  it("promotes resistor and inductor key specs into the component name", async () => {
+    const enet = JSON.stringify({
+      components: {
+        r: {
+          props: {
+            Designator: "R2",
+            Value: "16Ω",
+            Tolerance: "±1%",
+            "Power(Watts)": "2W",
+            "Voltage-Supply(Max)": "500V",
+            "Temperature Coefficient": "±100ppm/℃",
+            Type: "厚膜电阻",
+            "Supplier Footprint": "2512",
+            "Manufacturer Part": "PS122WF160JT4E",
+            Description: "电阻类型:厚膜电阻;阻值:16Ω;精度:±1%;功率:2W;工作电压:500V;",
+          },
+        },
+        l: {
+          props: {
+            Designator: "U17",
+            Value: "2.2uH",
+            Tolerance: "±20%",
+            "Current Rating": "14A",
+            "Current - Saturation (Isat)": "16A",
+            "DC Resistance(DCR)": "6mΩ",
+            "Supplier Footprint": "SMD,11.6x10.1mm",
+            "Manufacturer Part": "CYA1040-2.2UH",
+            Description:
+              "电感值:2.2uH;精度:±20%;额定电流:14A;饱和电流(Isat):16A;直流电阻(DCR):6mΩ;",
+          },
+        },
+      },
+    })
+    const attachment = await readAttachment(new File([enet], "board.enet", { type: "" }))
+    expect(attachment.text).toContain(
+      "- 16Ω 2512 ±1% 500V 2W ±100ppm/℃ 厚膜电阻 | 数量 1 | 位号 R2 | 参考料号 PS122WF160JT4E"
+    )
+    expect(attachment.text).toContain(
+      "- 2.2uH SMD,11.6x10.1mm ±20% 14A 饱和电流 16A DCR 6mΩ 电感 | 数量 1 | 位号 U17 | 参考料号 CYA1040-2.2UH"
+    )
   })
 
   it("extracts an xlsx sheet into tab separated text", async () => {

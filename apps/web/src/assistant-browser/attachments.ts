@@ -179,6 +179,224 @@ function stringField(record: Record<string, unknown>, key: string): string | und
   return typeof value === "string" && value.trim() ? value.trim() : undefined
 }
 
+type PassiveKind = "电阻" | "电阻排" | "热敏电阻" | "电容" | "电感"
+
+type NetlistGroup = {
+  label: string
+  footprint: string
+  description: string
+  designators: string[]
+  partNumbers: string[]
+  missing: string[]
+  passive: boolean
+  count: number
+}
+
+function firstField(record: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const value = stringField(record, key)
+    if (value) return value
+  }
+  return undefined
+}
+
+function parseDescriptionFields(description: string): Record<string, string> {
+  const fields: Record<string, string> = {}
+  for (const segment of description.split(/[;；]/u)) {
+    const separator = segment.search(/[:：]/u)
+    if (separator <= 0) continue
+    const key = segment.slice(0, separator).trim()
+    const value = segment.slice(separator + 1).trim()
+    if (key && value && value !== "-") fields[key] = value
+  }
+  return fields
+}
+
+function normalizeSpec(value: string | undefined): string {
+  if (!value) return ""
+  return value.trim().toLowerCase().replace(/µ|μ/gu, "u").replace(/\s+/gu, " ")
+}
+
+function normalizeResistanceValue(value: string | undefined): string {
+  if (!value) return ""
+  const trimmed = value.trim()
+  if (/^[0-9.]+[kKmM]?$/u.test(trimmed)) {
+    const suffix = trimmed.slice(-1).toLowerCase()
+    if (suffix === "k") return `${trimmed.slice(0, -1)}kω`
+    if (suffix === "m") return `${trimmed.slice(0, -1)}mω`
+    return `${trimmed}ω`
+  }
+  return normalizeSpec(trimmed)
+}
+
+function displayResistanceValue(value: string): string {
+  const trimmed = value.trim()
+  if (/^[0-9.]+$/u.test(trimmed)) return `${trimmed}Ω`
+  if (/^[0-9.]+[kK]$/u.test(trimmed)) return `${trimmed.slice(0, -1)}kΩ`
+  return trimmed
+}
+
+function getPassiveKind(
+  props: Record<string, unknown>,
+  designator: string | undefined,
+  description: string
+): PassiveKind | null {
+  const type = stringField(props, "Type") ?? ""
+  const lowerType = type.toLowerCase()
+  const prefix = designator?.match(/^[A-Za-z]+/u)?.[0]?.toUpperCase() ?? ""
+  if (
+    lowerType.includes("电感") ||
+    description.includes("电感") ||
+    description.includes("电感值") ||
+    prefix === "L"
+  ) {
+    return "电感"
+  }
+  if (
+    lowerType.includes("电容") ||
+    description.includes("电容") ||
+    description.includes("容值") ||
+    prefix === "C"
+  ) {
+    return "电容"
+  }
+  if (
+    lowerType.includes("电阻") ||
+    description.includes("电阻") ||
+    description.includes("阻值") ||
+    prefix === "R" ||
+    prefix === "RN"
+  ) {
+    if (description.includes("B值") || lowerType.includes("热敏")) return "热敏电阻"
+    if (prefix === "RN" || props["Number of Resistors"] !== undefined) return "电阻排"
+    return "电阻"
+  }
+  return null
+}
+
+function buildPassiveGroup(args: {
+  props: Record<string, unknown>
+  designator: string | undefined
+  footprint: string
+  description: string
+  kind: PassiveKind
+}): { key: string; group: NetlistGroup } | null {
+  const { props, designator, footprint, description, kind } = args
+  const parsed = parseDescriptionFields(description)
+  const described = (key: string): string | undefined => parsed[key]
+  const value =
+    firstField(props, ["Value", "Resistance @ 25℃", "Capacitance"]) ??
+    described("阻值") ??
+    described("容值") ??
+    described("电感值")
+  if (!value) return null
+  const tolerance = firstField(props, ["Tolerance"]) ?? described("精度")
+  const voltage =
+    firstField(props, [
+      "Voltage Rating",
+      "Voltage Rated",
+      "Voltage-Supply(Max)",
+      "Voltage-Supply",
+      "Voltage",
+    ]) ??
+    described("额定电压") ??
+    described("工作电压") ??
+    described("最大工作电压")
+  const power =
+    firstField(props, ["Power(Watts)"]) ?? described("功率") ?? described("单个元件功率")
+  const temperatureCoefficient =
+    firstField(props, ["Temperature Coefficient"]) ??
+    described("温度系数") ??
+    described("材质(温度系数)")
+  const current = firstField(props, ["Current Rating"]) ?? described("额定电流")
+  const saturation =
+    firstField(props, ["Current - Saturation(Isat)", "Current - Saturation (Isat)"]) ??
+    described("饱和电流(Isat)")
+  const bConstant = firstField(props, ["B Constant (25℃/50℃)"]) ?? described("B值(25℃/50℃)")
+  const bTolerance = firstField(props, ["B Constant Tolerance"]) ?? described("B值精度")
+  const resistorCount = firstField(props, ["Number of Resistors"]) ?? described("电阻器数")
+  const dcr = firstField(props, ["DC Resistance(DCR)"]) ?? described("直流电阻(DCR)")
+  const type = firstField(props, ["Type"])
+  const displayKind =
+    kind === "电阻" && type && /电阻/u.test(type)
+      ? type
+      : kind === "电阻排" && resistorCount
+        ? `电阻排（${resistorCount} 路）`
+        : kind
+  const displayValue =
+    kind === "电阻" || kind === "电阻排" || kind === "热敏电阻"
+      ? normalizeResistanceValue(value)
+      : normalizeSpec(value)
+  const specs: string[] = [value]
+  if (kind === "电阻" || kind === "电阻排" || kind === "热敏电阻") {
+    specs[0] = displayResistanceValue(value)
+  }
+  if (footprint) specs.push(footprint)
+  if (tolerance) specs.push(tolerance)
+  if (voltage) specs.push(voltage)
+  if (power) specs.push(power)
+  if (current) specs.push(current)
+  if (saturation && saturation !== current) specs.push(`饱和电流 ${saturation}`)
+  if (temperatureCoefficient) specs.push(temperatureCoefficient)
+  if (bConstant) specs.push(`B值 ${bConstant}`)
+  if (bTolerance) specs.push(`B值精度 ${bTolerance}`)
+  if (dcr) specs.push(`DCR ${dcr}`)
+  specs.push(displayKind)
+  const missing: string[] = []
+  if (value.toUpperCase() !== "DNP") {
+    if (kind === "电容") {
+      if (!tolerance) missing.push("精度")
+      if (!voltage) missing.push("耐压")
+      if (!temperatureCoefficient) missing.push("介质")
+    } else if (kind === "电感") {
+      if (!tolerance) missing.push("精度")
+      if (!current) missing.push("额定电流")
+    } else if (kind === "热敏电阻") {
+      if (!tolerance) missing.push("阻值精度")
+      if (!bConstant) missing.push("B值")
+      if (!power) missing.push("功率")
+    } else {
+      if (!tolerance) missing.push("精度")
+      if (!voltage) missing.push("耐压")
+      if (!power) missing.push("功率")
+    }
+  }
+  const partNumbers = [
+    stringField(props, "Manufacturer Part"),
+    stringField(props, "Supplier Part"),
+  ].filter((part): part is string => Boolean(part))
+  const key = [
+    "passive",
+    kind,
+    normalizeSpec(type),
+    displayValue,
+    normalizeSpec(footprint),
+    normalizeSpec(tolerance),
+    normalizeSpec(voltage),
+    normalizeSpec(power),
+    normalizeSpec(temperatureCoefficient),
+    normalizeSpec(current),
+    normalizeSpec(saturation),
+    normalizeSpec(bConstant),
+    normalizeSpec(bTolerance),
+    normalizeSpec(resistorCount),
+    normalizeSpec(dcr),
+  ].join("|")
+  return {
+    key,
+    group: {
+      label: specs.join(" "),
+      footprint,
+      description: "",
+      designators: designator ? [designator] : [],
+      partNumbers,
+      missing,
+      passive: true,
+      count: 1,
+    },
+  }
+}
+
 function formatEasyEdaNetlist(raw: string): string | null {
   let parsed: unknown
   try {
@@ -189,50 +407,70 @@ function formatEasyEdaNetlist(raw: string): string | null {
   const root = asObject(parsed)
   const components = asObject(root?.components)
   if (!components) return null
-  const groups = new Map<
-    string,
-    { name: string; footprint: string; description: string; designators: string[] }
-  >()
+  const groups = new Map<string, NetlistGroup>()
   let componentCount = 0
   for (const rawComponent of Object.values(components)) {
     const props = asObject(asObject(rawComponent)?.props)
     if (!props) continue
     const designator = stringField(props, "Designator")
-    const name =
-      stringField(props, "Manufacturer Part") ??
-      stringField(props, "Supplier Part") ??
-      stringField(props, "LCSC Part Name") ??
-      stringField(props, "Value") ??
-      stringField(props, "DeviceName") ??
-      designator
-    if (!name) continue
     const footprint =
       stringField(props, "Supplier Footprint") ?? stringField(props, "FootprintName") ?? ""
     const description = stringField(props, "Description") ?? ""
-    const key = `${name}\u0000${footprint}\u0000${description}`
-    const existing = groups.get(key)
-    if (existing) {
-      if (designator) existing.designators.push(designator)
+    const kind = getPassiveKind(props, designator, description)
+    const passive = kind
+      ? buildPassiveGroup({ props, designator, footprint, description, kind })
+      : null
+    let key: string
+    let group: NetlistGroup
+    if (passive) {
+      key = passive.key
+      group = passive.group
     } else {
-      groups.set(key, {
-        name,
+      const name =
+        firstField(props, [
+          "Manufacturer Part",
+          "Supplier Part",
+          "LCSC Part Name",
+          "Value",
+          "DeviceName",
+        ]) ?? designator
+      if (!name) continue
+      key = `part|${name}|${footprint}|${description}`
+      group = {
+        label: name,
         footprint,
         description,
         designators: designator ? [designator] : [],
-      })
+        partNumbers: [],
+        missing: [],
+        passive: false,
+        count: 1,
+      }
+    }
+    const existing = groups.get(key)
+    if (existing) {
+      existing.count += 1
+      if (designator) existing.designators.push(designator)
+      for (const partNumber of group.partNumbers) {
+        if (!existing.partNumbers.includes(partNumber)) existing.partNumbers.push(partNumber)
+      }
+    } else {
+      groups.set(key, group)
     }
     componentCount += 1
   }
   if (groups.size === 0) return null
   const lines = [...groups.values()].map((group) => {
-    const parts = [`- ${group.name}`]
-    if (group.footprint) parts.push(`封装 ${group.footprint}`)
-    parts.push(`数量 ${Math.max(1, group.designators.length)}`)
+    const parts = [`- ${group.label}`]
+    if (!group.passive && group.footprint) parts.push(`封装 ${group.footprint}`)
+    parts.push(`数量 ${group.count}`)
     if (group.designators.length > 0) parts.push(`位号 ${group.designators.join(",")}`)
-    if (group.description) parts.push(group.description.slice(0, 160))
+    if (group.partNumbers.length > 0) parts.push(`参考料号 ${group.partNumbers.join(", ")}`)
+    if (group.missing.length > 0) parts.push(`参数未提供 ${group.missing.join("/")}`)
+    if (!group.passive && group.description) parts.push(group.description.slice(0, 160))
     return parts.join(" | ")
   })
-  return `EasyEDA 网表（${componentCount} 个器件，按型号/封装合并）：\n${lines.join("\n")}`
+  return `EasyEDA 网表（${componentCount} 个器件，按关键参数/型号合并）：\n${lines.join("\n")}`
 }
 
 async function readNetlistText(file: File, limit: number) {
