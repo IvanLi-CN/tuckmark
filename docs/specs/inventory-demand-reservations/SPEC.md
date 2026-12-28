@@ -31,7 +31,7 @@
 - 需求行 MUST 属于一个需求单并包含稳定 `id`、可空 `materialId`、`unresolved` 快照字段、正整数 `baseQuantity`、`quantityOverridden` 布尔标记、正整数 `requiredQuantity`、非负整数 `fulfilledQuantity`、`activeReservedQuantity` 与 `releasedQuantity`；所有数量均为整数。
 - 需求行不变量 MUST 始终成立：`0 <= fulfilledQuantity <= requiredQuantity`、`0 <= activeReservedQuantity <= requiredQuantity - fulfilledQuantity`、`releasedQuantity >= 0`；任何写入不得产生负数量或违反这些不变量。
 - `draft` 可任意增删改需求行并删除；`active` 只能取消或按 `REQ-DEMAND-002` 编辑；`completed`/`cancelled` 为终态，MUST 不可编辑、不可删除、不可隐藏，并保留为历史。
-- 激活需求单前 MUST 至少有一条需求行；`unresolved` 行允许存在并可随需求单激活，但 MUST NOT 持有预留；绑定物料的行 MUST 只能绑定当前 active 物料。
+- 激活需求单前 MUST 至少有一条需求行；`unresolved` 行允许存在并可随需求单激活，但 MUST NOT 持有预留；绑定物料的行 MUST 只能绑定当前 active 物料，且同一需求单内同一 `materialId` MUST 至多绑定一条需求行。
 - 预留 MUST 归属于某个需求行；MUST NOT 提供不挂需求的临时库存锁定；本主题不引入自动过期或后台释放任务。
 
 ### REQ-DEMAND-002 — build 倍数、数量推导与编辑规则
@@ -63,7 +63,7 @@
 
 - 无需求行关联的 `out` 调整 MUST 只能使用 `available quantity`；当数量大于可用量时 MUST 拒绝并给出可读错误，不得消耗已被预留的库存。
 - 关联需求行的 `out` 调整 MUST 只能引用 active 需求单中已绑定该物料的需求行；数量 MUST 不超过该行 `activeReservedQuantity` 且不得使 `fulfilledQuantity` 超过 `requiredQuantity`；执行时 MUST 同时扣减 `currentQuantity` 与 `activeReservedQuantity` 并增加 `fulfilledQuantity`。
-- 关联出库数量需要超过当前预留时，用户 MUST 先增加该行预留或调高 `requiredQuantity`；MUST NOT 自动从可用量补足或允许超额消耗。
+- 关联出库数量需要超过当前预留时，用户 MUST 先显式增加该行预留；若需求上限不足，MUST 先调高 `requiredQuantity` 再增加预留；MUST NOT 自动从可用量补足或允许超额消耗。
 - `correction` 调整的目标数量 MUST 不低于该物料全部有效预留之和；低于时 MUST 拒绝并提示先释放预留；合法 `correction` 只改变 `currentQuantity`，不得自动释放或改写预留。
 - 所有现有库存调整路径（Web、助手工具、CLI 与 Agent 导入）MUST 执行同一预留不变量；MUST NOT 存在绕过需求预留检查的写入入口。
 
@@ -100,7 +100,7 @@
 
 ### REQ-DEMAND-010 — 失败、并发与幂等
 
-- 失败 MUST 使用可读分类错误：可用量不足、预留受保护、纠正低于预留、非法状态转换、未匹配行不可预留、已归档物料、修订冲突、审批过期与存储配额；失败 MUST 保持业务数据零写入。
+- 失败 MUST 使用可读分类错误：可用量不足、预留受保护、纠正低于预留、非法状态转换、未匹配行不可预留、重复物料绑定、已归档物料、修订冲突、审批过期与存储配额；失败 MUST 保持业务数据零写入。
 - 并发激活、预留调整、出库与纠正 MUST 串行化并重新校验不变量；冲突 MUST 返回 409 并保留用户输入与重试入口，MUST NOT 用最后一次写入静默覆盖。
 - 助手需求草稿工具的审批 MUST 单次使用、10 分钟过期，取消或过期 MUST 零写入；重复确认与重试 MUST NOT 重复创建需求、需求行或消耗；写操作 MUST NOT 自动重放。
 - 需求单不存在自动过期、自动释放或后台定时任务；除全部满足自动完成、用户显式完成与取消外，预留 MUST NOT 因时间或无关操作改变。
@@ -115,9 +115,9 @@
 
 ### VER-DEMAND-001 — 需求单、需求行与生命周期
 
-- Method: 在浏览器本地与 DEVD 夹具中创建、编辑、删除 draft，激活，完成与取消；尝试修改/删除终态需求与删除历史；检查预留是否自动过期。
+- Method: 在浏览器本地与 DEVD 夹具中创建、编辑、删除 draft，激活，完成与取消；尝试重复绑定同一物料、修改/删除终态需求与删除历史；检查预留是否自动过期。
 - covers: `REQ-DEMAND-001`
-- Pass condition: 需求单与需求行字段、状态和不变量正确；draft 可删除、active 只能取消；completed/cancelled 只读且保留历史；无自动过期；非法状态转换被拒绝。
+- Pass condition: 需求单与需求行字段、状态和不变量正确；同一需求单同一物料重复绑定被拒绝；draft 可删除、active 只能取消；completed/cancelled 只读且保留历史；无自动过期；非法状态转换被拒绝。
 
 ### VER-DEMAND-002 — build 倍数、数量推导与编辑规则
 

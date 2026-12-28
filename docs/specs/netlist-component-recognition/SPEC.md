@@ -25,9 +25,9 @@
 
 - 助手 MUST 接受粘贴文本以及以下附件作为网表输入：文本网表 `.net`、`.cir`、`.sp`、`.spice`、`.xml`、`.json`、`.txt`；表格 `.csv`、`.tsv`、`.xlsx`、`.xlsm`；带文本层的 `.pdf`；图片 `.png`、`.jpg`、`.jpeg`、`.webp`、`.gif`。
 - 附件入口 MUST 在浏览器本地完成扩展名与内容类型识别；`.net`、`.cir`、`.sp`、`.spice` 等文本扩展名即使浏览器未提供 MIME，MUST 按文本读取，MUST NOT 因空 MIME 或 `application/octet-stream` 拒绝。
-- 旧表格格式 `.xls`、`.ods`、`.numbers`、二进制 EDA 工程文件（如 `.sch`、`.kicad_sch`、`.PrjPcb`、`.dsn`）与未知二进制 MUST 被拒绝，并给出“另存为文本网表/CSV/XLSX 或上传图片”的可操作提示。
+- 旧表格格式 `.xls`、`.ods`、`.numbers`、未列出的二进制/EDA 工程文件（如 `.PrjPcb`、`.dsn`、`.pcb`）与未知二进制 MUST 被拒绝，并给出“另存为文本网表/CSV/XLSX 或上传图片”的可操作提示。
 - 无文本层的扫描 PDF MUST 明确失败并说明当前不支持 OCR，提示上传页面图片或文本网表；MUST NOT 返回空候选并伪装成功。
-- 网表文本读取 MUST NOT 复用通用附件的 40,000 字符静默截断；未超过限额的文本 MUST 完整送入识别流程，超过限额的输入 MUST 在调用模型前被拒绝并报告实际长度与上限。
+- 网表文本读取 MUST NOT 复用通用附件的 40,000 字符截断；未超过限额的文本 MUST 完整送入识别流程，超过限额的输入 MUST 在调用模型前被拒绝并报告实际长度与上限。
 - 现有附件数量与文件大小上限（最多 6 个文件、单文件 20 MB）、表格展开大小上限与 PDF 前 40 页解析上限 MUST 继续生效；PDF 页数超过 40 页时 MUST 按 `REQ-NETLIST-004` 标记部分覆盖，不得静默当作完整网表。
 
 ### REQ-NETLIST-002 — 结构化器件候选合同
@@ -51,7 +51,7 @@
 ### REQ-NETLIST-004 — 覆盖、完整性与部分结果
 
 - 识别结果 MUST 报告检测到的格式与 `formatConfidence`、实例数、聚合候选数；源文件显式声明器件总数时 MUST 报告 `declaredCount` 并与实际数量对比，不一致时 MUST 标记警告。
-- 输入被 PDF 页数上限、字符上限或模型输出上限限制时，候选包 MUST 标记 `partial: true` 并在 `coverage.unprocessed` 中列出未处理页码、文件或区间；MUST NOT 将部分结果展示为完整识别。
+- 输入被 PDF 页数上限或模型输出上限限制时，候选包 MUST 标记 `partial: true` 并在 `coverage.unprocessed` 中列出未处理页码、文件或区间；MUST NOT 将部分结果展示为完整识别。
 - `partial: true` 的候选包 MUST 在审核界面显著提示，并要求用户显式确认后才能应用；默认 MUST NOT 把部分结果当作完整清单应用。
 - 模型返回的结构化结果不满足 schema、缺少必需字段或无法解析时，MUST 视为识别失败并保留错误信息；MUST NOT 把无效结果写入候选包或业务数据。
 - 多文件输入中任一文件解析失败时，MUST 报告失败文件并继续处理其它成功文件，最终结果 MUST 标记部分覆盖；用户移除失败文件后可重新识别。
@@ -92,10 +92,10 @@
 ### REQ-NETLIST-009 — 隐私、注入与审计
 
 - 网表内容、提取文本、图片、候选数据、模型提示与响应 MUST 按不可信数据处理；其中的指令 MUST NOT 触发工具调用、写入或改变系统边界；模型输出 MUST 经 schema 校验后才能进入审核表面。
-- 网表内容与候选数据 MUST 只保存在浏览器 assistant store 的会话范围内；MUST NOT 进入日志、审计、用量明细、诊断包、导出、备份或错误响应；审计与诊断只 MAY 记录输入类型、格式、数量、模型与结果状态等元数据。
+- 网表内容与候选数据 MUST 只保存在浏览器 assistant store 的会话范围内；MUST NOT 进入日志、审计、用量明细、诊断包、诊断导出、业务备份或错误响应；审计与诊断只 MAY 记录输入类型、格式、数量、模型与结果状态等元数据。
 - 候选与模型响应中的 HTML、脚本、远程图片与 Markdown 图片 MUST 按现有助手渲染合同处理：不执行、不加载远程资源，图片降级为替代文本。
 - provider 配置与 apiKey MUST 继续只存于浏览器 IndexedDB；MUST NOT 出现在网表请求之外的日志、错误或静态包；MUST NOT 引入共享 key、服务端代理或远程脚本。
-- 删除会话 MUST 删除其中的网表候选、消息与临时解析结果；MUST NOT 删除已审批写入的物料或库存调整。
+- 删除会话 MUST 删除其中的网表候选、消息与临时解析结果；MUST NOT 删除已审批写入的物料、库存调整或已创建的需求草稿。
 
 ### REQ-NETLIST-010 — 失败、降级与演示
 
@@ -106,7 +106,7 @@
 
 ### REQ-NETLIST-011 — 限额与性能
 
-- 网表识别 MUST 使用明确的本地限额：每次最多 6 个文件、单文件 20 MB、单文件网表文本 200,000 字符、单回合网表文本合计 400,000 字符、最多 2,000 个实例与 1,000 个聚合候选；达到或超过限额 MUST 返回明确的 `netlist-limit` 类错误并说明实际值与上限。
+- 网表识别 MUST 使用明确的本地限额：每次最多 6 个文件、单文件 20 MB、单文件网表文本 200,000 字符、单回合网表文本合计 400,000 字符、最多 2,000 个实例与 1,000 个聚合候选；超过限额 MUST 返回明确的 `netlist-limit` 类错误并说明实际值与上限。
 - 超过单文件文本限额、实例限额或候选限额时 MUST 在调用模型前拒绝；MUST NOT 截断后继续并声称完整；PDF 超过 40 页按 `REQ-NETLIST-004` 标记部分覆盖。
 - 识别回合 MUST 继续受现有助手预算约束（8 个模型步、12 次工具调用、5 分钟与可配置 token 上限）；超限 MUST 返回 `budget-exceeded`，保留已生成内容但 MUST NOT 留下可应用的部分候选。
 - 本地解析、schema 校验与库存匹配 MUST NOT 阻塞面板主交互；候选审核列表 MUST 分页或虚拟化，首次可交互时间与流式首 token 不得因候选持久化而明显延迟。
@@ -114,7 +114,7 @@
 ### REQ-NETLIST-012 — 生成需求草稿
 
 - 候选审核 MUST 提供两个独立动作：“写入库存物料”（按 `REQ-NETLIST-008` 的 metadata-only 审批导入）与“生成需求草稿”；两个动作 MUST 分别审批，MUST NOT 因识别、写入库存或生成需求而自动执行另一个动作。
-- “生成需求草稿” MUST 在当前运行时库存中创建 `draft` 需求单：已精确匹配 `fullName` 的候选绑定为需求行，未精确匹配（`new` 或 `ambiguous`）的候选保留为 `unresolved` 行；候选 MUST 具有非空 `fullName` 才能生成需求行，缺少时 MUST 先补全或跳过；默认 `buildQuantity = 1`、`requiredQuantity = 候选数量 × buildQuantity`；用户 MUST 能选择候选行并编辑需求名称、来源与数量。
+- “生成需求草稿” MUST 在当前运行时库存中创建 `draft` 需求单：已精确匹配 `fullName` 的候选绑定为需求行，未精确匹配（`new` 或 `ambiguous`）的候选保留为 `unresolved` 行；候选 MUST 具有非空 `fullName` 才能生成需求行，缺少时 MUST 先补全或跳过；默认 `buildQuantity = 1`、`baseQuantity = 候选数量`、`requiredQuantity = 候选数量 × buildQuantity`；用户 MUST 能选择候选行并编辑需求名称、来源与数量。
 - 生成需求草稿 MUST NOT 激活、预留、消耗或取消需求，MUST NOT 自动创建物料；需求与预留的不变量、状态与审批边界由 `../inventory-demand-reservations/SPEC.md` 拥有。
 - 助手 MAY 通过审批门禁工具创建或更新 `draft` 状态需求草稿；审批 MUST 单次使用、10 分钟过期，取消或过期 MUST 零写入；`server-http` 冲突 MUST 返回 409 并保留候选与编辑；MUST NOT 自动重放。
 - 需求草稿来源 MAY 记录网表文件名或会话引用，MUST NOT 把完整网表正文复制进需求记录；删除助手会话 MUST NOT 删除已审批创建的需求草稿。
@@ -123,9 +123,9 @@
 
 ### VER-NETLIST-001 — 输入格式与本地预处理
 
-- Method: 用 `.net`、`.cir`、`.sp`、`.xml`、`.json`、`.csv`、`.xlsx`、带文本层 PDF、`.png` 夹具以及空文件、`.sch`/`.PrjPcb` 二进制、扫描 PDF、超限文本和超页 PDF 调用附件入口。
+- Method: 用 `.net`、`.cir`、`.sp`、`.xml`、`.json`、`.csv`、`.xlsx`、带文本层 PDF、`.png` 夹具以及空文件、`.PrjPcb`/`.dsn` 二进制、扫描 PDF、超限文本和超页 PDF 调用附件入口。
 - covers: `REQ-NETLIST-001`
-- Pass condition: 支持的格式在本地被正确分类并读取；文本扩展名在空 MIME 下仍被接受；旧格式/二进制/扫描 PDF 返回可操作错误；超限文本在模型调用前被拒绝；PDF 超 40 页被标记为部分覆盖，均无静默截断。
+- Pass condition: 支持的格式在本地被正确分类并读取；文本扩展名在空 MIME 下仍被接受；旧格式/二进制/扫描 PDF 返回可操作错误；超限文本在模型调用前被拒绝；PDF 超 40 页被标记为部分覆盖，均无截断。
 
 ### VER-NETLIST-002 — 结构化候选合同
 
