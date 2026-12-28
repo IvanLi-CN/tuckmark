@@ -5108,7 +5108,7 @@
 }
 
 .tm-demand-table--lines {
-  min-inline-size: 68rem;
+  min-inline-size: 54rem;
 }
 
 .tm-demand-table th,
@@ -5181,6 +5181,38 @@
 .tm-demand-line-row__input {
   width: 4.5rem;
   height: 2rem;
+}
+
+@container (width >= 760px) {
+  .tm-demand-table--lines th:first-child,
+  .tm-demand-table--lines td:first-child {
+    width: 100%;
+  }
+
+  .tm-demand-table--lines th:not(:first-child),
+  .tm-demand-table--lines td:not(:first-child) {
+    width: 1%;
+    white-space: nowrap;
+  }
+
+  .tm-demand-table--lines th:last-child,
+  .tm-demand-table--lines td:last-child {
+    text-align: right;
+  }
+
+  .tm-demand-line-row__actions {
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    gap: 0.25rem;
+  }
+
+  .tm-demand-line-row__actions button {
+    padding-inline: 0.5rem;
+  }
+
+  .tm-demand-line-row__input {
+    width: 3.5rem;
+  }
 }
 
 .tm-demand-lines {
