@@ -144,7 +144,6 @@ describe("SystemAssistantCard", () => {
         model: "fixture-model",
         apiKey: "sk-test-secret",
         maxTurnTokens: null,
-        supportsVision: false,
       },
     ])
     expect((document.querySelector("#assistant-api-key") as HTMLInputElement).value).toBe("")

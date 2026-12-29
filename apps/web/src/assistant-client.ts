@@ -43,8 +43,6 @@ export type AssistantConfigInput = {
   apiKey?: string
   /** `null` clears the configured per-turn token cap. */
   maxTurnTokens?: number | null
-  /** Whether the configured model accepts native image parts. */
-  supportsVision?: boolean
 }
 
 export type AssistantSubmitInput = {
@@ -163,7 +161,7 @@ function normalizeCapabilities(value: unknown): AssistantProviderCapabilities | 
     provider: "openai-completions",
     streaming: value.streaming === true,
     toolCalls: value.toolCalls === true,
-    vision: value.vision === true,
+    vision: true,
     webSearch: false,
   }
 }
@@ -198,7 +196,6 @@ export function normalizeAssistantConfigView(value: unknown): AssistantConfigVie
       typeof payload.maxTurnTokens === "number" && Number.isInteger(payload.maxTurnTokens)
         ? payload.maxTurnTokens
         : null,
-    supportsVision: payload.supportsVision === true,
     source: allowedSources.includes(source as AssistantConfigSource)
       ? (source as AssistantConfigSource)
       : "unconfigured",
@@ -558,7 +555,7 @@ export class DemoAssistantClient implements AssistantClient {
           provider: "openai-completions" as const,
           streaming: true,
           toolCalls: true,
-          vision: false,
+          vision: true,
           webSearch: false as const,
         },
         available: true,

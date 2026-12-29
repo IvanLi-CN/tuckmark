@@ -101,7 +101,7 @@ describe("browser assistant client", () => {
     expect(status.model).toBe("demo-model")
   })
 
-  it("rejects image attachments until the model declares vision support", async () => {
+  it("assumes the configured model supports vision without a separate flag", async () => {
     const store = createBrowserAssistantStore({
       databaseName: `tuckmark-assistant-vision-test-${crypto.randomUUID()}`,
     })
@@ -122,33 +122,12 @@ describe("browser assistant client", () => {
     })
     await client.saveConfig({
       baseUrl: "https://example.test/v1",
-      model: "text-only-model",
+      model: "vision-model",
       apiKey: "secret",
       maxTurnTokens: null,
-      supportsVision: false,
     })
-    const conversation = await client.createConversation({
-      context: { route: "/templates", templateId: null, includeDraft: false },
-    })
-    await expect(
-      client.submitMessage(conversation.id, {
-        requestId: "image-rejected",
-        content: "识别图片",
-        attachments: [
-          {
-            id: "image-1",
-            name: "board.png",
-            mediaType: "image/png",
-            size: 68,
-            kind: "image",
-            text: null,
-            dataUrl: "data:image/png;base64,AAAA",
-            truncated: false,
-          },
-        ],
-      })
-    ).rejects.toThrow(/未声明支持图片输入/)
-    expect(await store.listJobs(conversation.id)).toEqual([])
+    expect((await client.getStatus()).capabilities?.vision).toBe(true)
+    expect(await client.getConfig()).not.toHaveProperty("supportsVision")
   })
 
   it("creates a conversation and returns an empty snapshot before generation", async () => {

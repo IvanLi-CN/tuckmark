@@ -106,8 +106,6 @@ export type AssistantConfigView = {
   readonly apiKeyConfigured: boolean
   readonly providerHost: string | null
   readonly maxTurnTokens: number | null
-  /** Whether the configured model accepts native image parts. */
-  readonly supportsVision?: boolean
   readonly source: AssistantConfigSource
 }
 

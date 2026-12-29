@@ -55,7 +55,7 @@ const CAPABILITIES = {
   provider: "openai-completions",
   streaming: true,
   toolCalls: true,
-  vision: false,
+  vision: true,
   webSearch: false,
 } as const
 

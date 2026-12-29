@@ -164,7 +164,7 @@ export function createAssistantStatus(overrides: Partial<AssistantStatus> = {}):
       provider: "openai-completions",
       streaming: true,
       toolCalls: true,
-      vision: false,
+      vision: true,
       webSearch: false,
     },
     available: true,

@@ -112,7 +112,6 @@ type ConfigFormState = {
   model: string
   apiKey: string
   maxTurnTokens: string
-  supportsVision: boolean
 }
 
 function formatNumber(value: number): string {
@@ -234,7 +233,6 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
     model: "",
     apiKey: "",
     maxTurnTokens: "",
-    supportsVision: false,
   })
   const [formError, setFormError] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
@@ -325,7 +323,6 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
         apiKey: current.apiKey,
         maxTurnTokens:
           current.maxTurnTokens || (next.maxTurnTokens === null ? "" : String(next.maxTurnTokens)),
-        supportsVision: current.supportsVision || next.supportsVision === true,
       }))
     } catch {
       // Status still carries the fields needed to show readiness.
@@ -423,7 +420,6 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
         model: form.model.trim(),
         ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
         maxTurnTokens: form.maxTurnTokens.trim() ? Number(form.maxTurnTokens.trim()) : null,
-        supportsVision: form.supportsVision,
       })
       setConfig(next)
       setStatus((current) => ({
@@ -439,7 +435,6 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
         model: next.model ?? current.model,
         apiKey: "",
         maxTurnTokens: next.maxTurnTokens === null ? "" : String(next.maxTurnTokens),
-        supportsVision: next.supportsVision === true,
       }))
       setSaveNotice("已保存，无需重启即可使用。")
       void loadStatus()
@@ -518,7 +513,7 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
       await assistantClient.clearConfig()
       setConfig(null)
       setStatus(null)
-      setForm({ baseUrl: "", model: "", apiKey: "", maxTurnTokens: "", supportsVision: false })
+      setForm({ baseUrl: "", model: "", apiKey: "", maxTurnTokens: "" })
       await loadStatus()
       setSaveNotice("provider 配置已清除。")
     } catch (error) {
@@ -785,24 +780,6 @@ export function SystemAssistantCard({ context, client }: SystemAssistantCardProp
                 }}
               />
             </div>
-            <label className="flex items-start gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={form.supportsVision}
-                onChange={(event) => {
-                  const checked = event.currentTarget.checked
-                  setForm((current) => ({ ...current, supportsVision: checked }))
-                  setFormError(null)
-                  setSaveNotice(null)
-                }}
-              />
-              <span>
-                当前模型支持图片输入
-                <span className="block text-xs text-muted-foreground">
-                  仅在上游模型声明视觉能力时启用；未启用时图片附件会被拒绝。
-                </span>
-              </span>
-            </label>
             {formError ? (
               <p role="alert" className="text-sm text-destructive">
                 {formError}

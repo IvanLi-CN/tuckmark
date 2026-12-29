@@ -60,7 +60,7 @@
 
 - 文件分类、文本提取、表格解析、PDF 文本提取、schema 校验、聚合与库存匹配 MUST 在浏览器本地完成；模型仅用于语义识别与字段归一化；MUST NOT 新增服务端解析接口、上传服务或共享密钥代理。
 - 在把网表内容发送给 provider 前，界面 MUST 显示明确的外发提示，列出将发送的文件名、字符数或图片数量、目标 provider 与模型，并说明内容将离开本机；用户提交该回合即视为确认，MUST NOT 在未提交前外发内容。
-- 图片输入 MUST 作为原生图片 part 发送，且仅在当前 provider/model 支持视觉输入时使用；模型或 provider 拒绝图片、未声明视觉能力或返回不兼容响应时，MUST 返回分类错误并允许改用文本网表或其它模型，MUST NOT 静默丢弃图片后继续声称已识别。
+- 图片输入 MUST 作为原生图片 part 发送；当前配置的单一模型视为支持图片输入与识图；provider 拒绝图片或返回不兼容响应时，MUST 返回分类错误并允许改用文本网表或其它模型，MUST NOT 静默丢弃图片后继续声称已识别。
 - 文本网表 MUST 按 provider 上下文与助手 token 预算处理；超出预算时 MUST 返回 `budget-exceeded` 或明确限额错误，保留已生成内容但 MUST NOT 生成可应用的无效候选。
 - 助手 MUST 继续遵守现有 provider 约束：BYOK、浏览器 CORS、认证/限流/超时/格式错误分类；MUST NOT 声称已联网搜索或读取未提供的外部数据。
 
@@ -99,10 +99,10 @@
 
 ### REQ-NETLIST-010 — 失败、降级与演示
 
-- 识别失败 MUST 返回分类错误与可读下一步：格式不支持、空网表/无器件声明、文本或页数超限、部分覆盖、视觉能力不支持、schema 校验失败、provider 认证/CORS/网络/限流/超时、预算超限、中断与存储配额。
+- 识别失败 MUST 返回分类错误与可读下一步：格式不支持、空网表/无器件声明、文本或页数超限、部分覆盖、provider 拒绝图片、schema 校验失败、provider 认证/CORS/网络/限流/超时、预算超限、中断与存储配额。
 - 识别失败、schema 校验失败或审批取消 MUST 保持业务数据零写入，并使旧候选对应的审批失效；重试 MUST 复用原用户输入且不重复插入用户消息或重复计费用量，写工具 MUST NOT 自动重放。
 - `browser-static` 与 `server-http` MUST 共用同一识别与校验流程，仅通过 runtime store 区分库存读写目标；provider 不可用或未配置时历史候选 MUST 仍可查看，提交与重新识别 MUST 禁用并给出修复入口。
-- `demo` MUST 使用脚本化 Mock 响应与固定网表夹具覆盖成功识别、部分识别与格式/视觉不可用错误场景；MUST NOT 读取真实配置、密钥或数据目录，MUST NOT 发起网络请求。
+- `demo` MUST 使用脚本化 Mock 响应与固定网表夹具覆盖成功识别、部分识别与 provider 拒绝图片错误场景；MUST NOT 读取真实配置、密钥或数据目录，MUST NOT 发起网络请求。
 
 ### REQ-NETLIST-011 — 限额与性能
 
@@ -147,9 +147,9 @@
 
 ### VER-NETLIST-005 — 外发提示与模型能力
 
-- Method: 在提交前后检查 provider 请求体与网络调用；用不支持视觉的假 provider 返回图片不兼容错误；用文本网表与图片分别识别。
+- Method: 在提交前后检查 provider 请求体与网络调用；用拒绝图片的假 provider 返回不兼容错误；用文本网表与图片分别识别。
 - covers: `REQ-NETLIST-005`
-- Pass condition: 提交前显示文件、字符/图片数、provider 与模型的外发提示；未提交不发起请求；图片仅在视觉模型路径发送；不支持视觉时返回分类错误且不静默丢图；超预算返回 `budget-exceeded` 且无可应用候选；无服务端解析或共享密钥请求。
+- Pass condition: 提交前显示文件、字符/图片数、provider 与模型的外发提示；未提交不发起请求；图片作为原生 part 发送；provider 拒绝图片时返回分类错误且不静默丢图；超预算返回 `budget-exceeded` 且无可应用候选；无服务端解析或共享密钥请求。
 
 ### VER-NETLIST-006 — 候选审核与编辑
 
@@ -177,7 +177,7 @@
 
 ### VER-NETLIST-010 — 失败、降级与演示
 
-- Method: 模拟格式不支持、空结果、视觉不支持、schema 失败、provider 认证/CORS/超时/限流、预算超限与存储配额；运行 `demo` 场景并检查网络与配置读取。
+- Method: 模拟格式不支持、空结果、provider 拒绝图片、schema 失败、provider 认证/CORS/超时/限流、预算超限与存储配额；运行 `demo` 场景并检查网络与配置读取。
 - covers: `REQ-NETLIST-010`
 - Pass condition: 每类失败返回分类错误与可读下一步；失败/取消零业务写入且旧审批失效；重试不重复用户消息与用量、不重放写工具；`browser-static`/`server-http` 共享流程；`demo` 使用固定夹具、无网络且不读取真实配置。
 

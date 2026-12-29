@@ -7,7 +7,6 @@ export type BrowserProviderConfig = {
   readonly model: string
   readonly apiKey: string
   readonly maxTurnTokens: number | null
-  readonly supportsVision?: boolean
 }
 
 export type BrowserProviderStatus = {

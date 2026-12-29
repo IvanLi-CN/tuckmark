@@ -1184,7 +1184,7 @@ export class BrowserAssistantClient implements AssistantClient {
         provider: "openai-completions" as const,
         streaming: true,
         toolCalls: true,
-        vision: false,
+        vision: true,
         webSearch: false as const,
       },
       available: true,
@@ -1200,7 +1200,6 @@ export class BrowserAssistantClient implements AssistantClient {
       apiKeyConfigured: Boolean(config?.apiKey),
       providerHost: providerHost(config?.baseUrl ?? null),
       maxTurnTokens: config?.maxTurnTokens ?? null,
-      supportsVision: config?.supportsVision ?? false,
       source: config ? "file" : "unconfigured",
     }
   }
@@ -1212,7 +1211,6 @@ export class BrowserAssistantClient implements AssistantClient {
       model: input.model.trim(),
       apiKey: input.apiKey?.trim() || existing?.apiKey || "",
       maxTurnTokens: input.maxTurnTokens ?? null,
-      supportsVision: input.supportsVision ?? existing?.supportsVision ?? false,
     }
     try {
       await this.store.saveProviderConfig(config)
@@ -1369,16 +1367,6 @@ export class BrowserAssistantClient implements AssistantClient {
       }
     }
     const attachments = input.attachments ?? []
-    if (attachments.some((attachment) => attachment.kind === "image")) {
-      const config = await this.store.getProviderConfig()
-      if (!config?.supportsVision) {
-        throw new AssistantClientError(
-          "invalid-request",
-          "当前模型未声明支持图片输入。请在系统设置中启用视觉能力，或改用文本网表/CSV/XLSX。",
-          false
-        )
-      }
-    }
     // Composing throws on an oversized attachment set: that is the user's own
     // error and must not be reported as a service failure, nor leave a job row
     // claiming a turn that never started.
