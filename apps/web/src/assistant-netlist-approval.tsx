@@ -1,0 +1,517 @@
+import type {
+  AssistantApprovalAction,
+  AssistantApprovalItemDecision,
+  AssistantApprovalItemVerdict,
+  AssistantNetlistBatch,
+  AssistantNetlistCandidate,
+  AssistantNetlistMatchStatus,
+} from "@tuckmark/assistant"
+import { Check, ChevronLeft, ChevronRight, ListChecks, TriangleAlert, X } from "lucide-react"
+import React from "react"
+
+import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
+import { Badge } from "./components/ui/badge.js"
+import { Button } from "./components/ui/button.js"
+import { Input } from "./components/ui/input.js"
+
+type EditableCandidate = {
+  readonly id: string
+  readonly baseName: string
+  readonly variantName: string
+  readonly match: AssistantNetlistCandidate["match"]
+  readonly needsAttention: readonly string[]
+  readonly evidence: readonly string[]
+  fullName: string
+  packageName: string
+  description: string
+  deviceDetails: string
+  quantity: string
+  designators: string
+  inboundQuantity: string
+  decision: AssistantApprovalItemDecision
+  reason: string
+}
+
+const PAGE_SIZE = 20
+
+const MATCH_LABELS: Record<AssistantNetlistMatchStatus, string> = {
+  existing: "库存已有",
+  new: "库存没有",
+  ambiguous: "匹配歧义",
+}
+
+const MATCH_VARIANTS: Record<
+  AssistantNetlistMatchStatus,
+  "default" | "secondary" | "outline" | "destructive"
+> = {
+  existing: "secondary",
+  new: "outline",
+  ambiguous: "destructive",
+}
+
+const DECISION_LABELS: Record<AssistantApprovalItemDecision, string> = {
+  add: "应用",
+  skip: "跳过",
+  problem: "有问题",
+}
+
+function toEditable(item: AssistantNetlistCandidate): EditableCandidate {
+  return {
+    id: item.id,
+    baseName: item.baseName,
+    variantName: item.variantName,
+    match: item.match,
+    needsAttention: item.needsAttention,
+    evidence: item.evidence,
+    fullName: item.fullName,
+    packageName: item.packageName,
+    description: item.description,
+    deviceDetails: item.deviceDetails,
+    quantity: String(item.quantity),
+    designators: item.designators.join(", "),
+    inboundQuantity: "",
+    decision: "add",
+    reason: "",
+  }
+}
+
+function splitDesignators(raw: string): string[] {
+  return raw
+    .split(/[,\s，、]+/u)
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0)
+}
+
+function validateRows(
+  rows: readonly EditableCandidate[],
+  partialConfirmed: boolean,
+  partial: boolean
+) {
+  const errors: string[] = []
+  if (partial && !partialConfirmed) {
+    errors.push("这是部分覆盖结果，请先勾选确认后再应用。")
+  }
+  const selected = rows.filter((row) => row.decision === "add")
+  if (selected.length === 0) {
+    errors.push("至少选择一条候选行。")
+  }
+  for (const row of selected) {
+    if (!row.fullName.trim()) errors.push(`候选 ${row.id} 缺少 fullName。`)
+    const quantity = Number(row.quantity)
+    if (!row.quantity.trim() || !Number.isSafeInteger(quantity) || quantity < 1) {
+      errors.push(`候选 ${row.id} 的数量必须是正整数。`)
+    }
+    const designators = splitDesignators(row.designators)
+    if (designators.length === 0) errors.push(`候选 ${row.id} 至少需要一个位号。`)
+    if (new Set(designators).size !== designators.length) {
+      errors.push(`候选 ${row.id} 的位号不能重复。`)
+    }
+    if (row.inboundQuantity.trim()) {
+      const inbound = Number(row.inboundQuantity)
+      if (!Number.isSafeInteger(inbound) || inbound < 1) {
+        errors.push(`候选 ${row.id} 的入库数量必须是正整数或留空。`)
+      }
+    }
+  }
+  return errors
+}
+
+type StoredNetlistReview = {
+  readonly rows: EditableCandidate[]
+  readonly partialConfirmed: boolean
+}
+
+function reviewStorageKey(approvalId: string): string {
+  return `tuckmark.assistant.netlist-review.${approvalId}`
+}
+
+function readStoredReview(
+  approvalId: string | undefined,
+  batch: AssistantNetlistBatch
+): StoredNetlistReview | null {
+  if (!approvalId || typeof localStorage === "undefined") return null
+  try {
+    const raw = localStorage.getItem(reviewStorageKey(approvalId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<StoredNetlistReview>
+    if (!Array.isArray(parsed.rows)) return null
+    const expected = new Set(batch.items.map((item) => item.id))
+    if (parsed.rows.length === 0 || parsed.rows.some((row) => !expected.has(row.id))) return null
+    return {
+      rows: parsed.rows,
+      partialConfirmed: parsed.partialConfirmed === true,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function AssistantNetlistApproval({
+  batch,
+  approvalId,
+  disabled = false,
+  onConfirm,
+  onCancel,
+}: {
+  batch: AssistantNetlistBatch
+  approvalId?: string
+  disabled?: boolean
+  onConfirm: (verdicts: readonly AssistantApprovalItemVerdict[]) => void
+  onCancel: () => void
+}) {
+  const stored = React.useMemo(() => readStoredReview(approvalId, batch), [approvalId, batch])
+  const [rows, setRows] = React.useState<EditableCandidate[]>(
+    () => stored?.rows ?? batch.items.map((item) => toEditable(item))
+  )
+  const [page, setPage] = React.useState(0)
+  const [partialConfirmed, setPartialConfirmed] = React.useState(
+    stored?.partialConfirmed ?? !batch.coverage.partial
+  )
+  const [error, setError] = React.useState<string | null>(null)
+  React.useEffect(() => {
+    if (!approvalId || typeof localStorage === "undefined") return
+    try {
+      localStorage.setItem(
+        reviewStorageKey(approvalId),
+        JSON.stringify({ rows, partialConfirmed } satisfies StoredNetlistReview)
+      )
+    } catch {
+      // Storage quota is not a reason to block review; the approval still works in memory.
+    }
+  }, [approvalId, partialConfirmed, rows])
+  const pageCount = Math.max(1, Math.ceil(rows.length / PAGE_SIZE))
+  const safePage = Math.min(page, pageCount - 1)
+  const visible = rows.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE)
+
+  const update = (id: string, patch: Partial<EditableCandidate>) => {
+    setRows((current) => current.map((row) => (row.id === id ? { ...row, ...patch } : row)))
+    setError(null)
+  }
+
+  const mergeWithPrevious = (index: number) => {
+    if (index <= 0) return
+    const previous = rows[index - 1]
+    const row = rows[index]
+    if (!previous || !row) return
+    const designators = [
+      ...splitDesignators(previous.designators),
+      ...splitDesignators(row.designators),
+    ]
+    if (new Set(designators).size !== designators.length) {
+      setError("合并失败：两个候选存在重复位号。")
+      return
+    }
+    const quantity = Number(previous.quantity) + Number(row.quantity)
+    setRows((current) =>
+      current
+        .map((entry, entryIndex) =>
+          entryIndex === index - 1
+            ? {
+                ...entry,
+                designators: designators.join(", "),
+                quantity: String(Number.isSafeInteger(quantity) ? quantity : entry.quantity),
+              }
+            : entry
+        )
+        .filter((_, entryIndex) => entryIndex !== index)
+    )
+    setError(null)
+  }
+
+  const splitRow = (index: number) => {
+    setRows((current) => {
+      const row = current[index]
+      if (!row) return current
+      const designators = splitDesignators(row.designators)
+      if (designators.length <= 1) return current
+      const total = Number(row.quantity)
+      const base =
+        Number.isSafeInteger(total) && total >= designators.length ? total : designators.length
+      const parts = designators.map((designator, partIndex) => ({
+        ...row,
+        designators: designator,
+        quantity: String(partIndex === 0 ? base - (designators.length - 1) : 1),
+      }))
+      return [...current.slice(0, index), ...parts, ...current.slice(index + 1)]
+    })
+    setError(null)
+  }
+
+  const submit = (action: AssistantApprovalAction) => {
+    if (disabled) return
+    const errors = validateRows(rows, partialConfirmed, batch.coverage.partial)
+    if (errors.length > 0) {
+      setError(errors[0] ?? "候选校验失败。")
+      return
+    }
+    if (approvalId && typeof localStorage !== "undefined") {
+      try {
+        localStorage.removeItem(reviewStorageKey(approvalId))
+      } catch {
+        // ignore storage cleanup failure
+      }
+    }
+    const verdicts: AssistantApprovalItemVerdict[] = rows.map((row) => ({
+      itemId: row.id,
+      decision: row.decision,
+      reason: row.decision === "add" ? null : row.reason.trim() || null,
+      action,
+      partialConfirmed,
+      edits:
+        row.decision === "add"
+          ? {
+              fullName: row.fullName.trim(),
+              packageName: row.packageName.trim(),
+              description: row.description.trim(),
+              deviceDetails: row.deviceDetails.trim(),
+              quantity: Number(row.quantity),
+              designators: splitDesignators(row.designators),
+              inboundQuantity: row.inboundQuantity.trim() ? Number(row.inboundQuantity) : null,
+            }
+          : null,
+    }))
+    onConfirm(verdicts)
+  }
+
+  return (
+    <div className="grid gap-3 rounded-lg border border-border/70 bg-background/60 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 text-xs font-medium">
+          <ListChecks className="size-3.5 text-primary" />
+          {batch.name} · {batch.coverage.componentCount} 个候选 / {batch.coverage.instanceCount}{" "}
+          个实例 · build × {batch.buildQuantity}
+        </span>
+        <Badge variant={batch.coverage.partial ? "destructive" : "secondary"}>
+          {batch.coverage.format} · {Math.round(batch.coverage.formatConfidence * 100)}%
+        </Badge>
+      </div>
+
+      {batch.coverage.partial ? (
+        <Alert variant="destructive">
+          <TriangleAlert className="mt-0.5 size-4" />
+          <AlertTitle>部分覆盖结果</AlertTitle>
+          <AlertDescription>
+            未处理：{batch.coverage.unprocessed.join("、") || "未说明"}。应用前必须显式确认。
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {batch.warnings.length > 0 ? (
+        <ul className="grid gap-1 text-xs text-muted-foreground">
+          {batch.warnings.slice(0, 6).map((warning) => (
+            <li key={warning}>· {warning}</li>
+          ))}
+          {batch.warnings.length > 6 ? <li>· 还有 {batch.warnings.length - 6} 条警告</li> : null}
+        </ul>
+      ) : null}
+
+      {error ? (
+        <Alert variant="destructive">
+          <AlertTitle>候选校验失败</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <section className="tm-netlist-review" aria-label="网表候选审核表">
+        <table className="tm-netlist-review__table">
+          <thead>
+            <tr>
+              <th scope="col">候选 / 位号</th>
+              <th scope="col">封装 / 数量</th>
+              <th scope="col">库存匹配</th>
+              <th scope="col">决定</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((row) => {
+              const index = rows.findIndex((entry) => entry.id === row.id)
+              return (
+                <React.Fragment key={row.id}>
+                  <tr>
+                    <td data-label="候选 / 位号">
+                      <Input
+                        aria-label={`候选 ${row.id} fullName`}
+                        value={row.fullName}
+                        disabled={disabled}
+                        onChange={(event) => update(row.id, { fullName: event.target.value })}
+                      />
+                      <Input
+                        aria-label={`候选 ${row.id} 位号`}
+                        value={row.designators}
+                        disabled={disabled}
+                        onChange={(event) => update(row.id, { designators: event.target.value })}
+                      />
+                      <div className="flex flex-wrap gap-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={disabled || index <= 0}
+                          onClick={() => mergeWithPrevious(index)}
+                        >
+                          合并到上一行
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={disabled || splitDesignators(row.designators).length <= 1}
+                          onClick={() => splitRow(index)}
+                        >
+                          拆分
+                        </Button>
+                      </div>
+                    </td>
+                    <td data-label="封装 / 数量">
+                      <Input
+                        aria-label={`候选 ${row.id} 封装`}
+                        value={row.packageName}
+                        disabled={disabled}
+                        onChange={(event) => update(row.id, { packageName: event.target.value })}
+                      />
+                      <Input
+                        aria-label={`候选 ${row.id} 数量`}
+                        type="number"
+                        min={1}
+                        value={row.quantity}
+                        disabled={disabled}
+                        onChange={(event) => update(row.id, { quantity: event.target.value })}
+                      />
+                      <Input
+                        aria-label={`候选 ${row.id} 入库数量`}
+                        type="number"
+                        min={1}
+                        placeholder="入库数量（可选）"
+                        value={row.inboundQuantity}
+                        disabled={disabled}
+                        onChange={(event) =>
+                          update(row.id, { inboundQuantity: event.target.value })
+                        }
+                      />
+                    </td>
+                    <td data-label="库存匹配">
+                      <Badge variant={MATCH_VARIANTS[row.match.status]}>
+                        {MATCH_LABELS[row.match.status]}
+                      </Badge>
+                      {row.match.currentQuantity !== null ? (
+                        <small>在库 {row.match.currentQuantity}</small>
+                      ) : null}
+                      {row.match.note ? <small>{row.match.note}</small> : null}
+                      {row.needsAttention.length > 0 ? (
+                        <small>需关注：{row.needsAttention.join("；")}</small>
+                      ) : null}
+                    </td>
+                    <td data-label="决定">
+                      <div className="flex flex-wrap gap-1">
+                        {(["add", "skip", "problem"] as const).map((decision) => (
+                          <Button
+                            key={decision}
+                            type="button"
+                            size="sm"
+                            variant={row.decision === decision ? "default" : "outline"}
+                            disabled={disabled}
+                            onClick={() => update(row.id, { decision })}
+                          >
+                            {DECISION_LABELS[decision]}
+                          </Button>
+                        ))}
+                      </div>
+                      {row.decision !== "add" ? (
+                        <Input
+                          aria-label={`候选 ${row.id} 原因`}
+                          placeholder="原因（可选）"
+                          value={row.reason}
+                          disabled={disabled}
+                          onChange={(event) => update(row.id, { reason: event.target.value })}
+                        />
+                      ) : null}
+                    </td>
+                  </tr>
+                  {row.description || row.deviceDetails || row.evidence.length > 0 ? (
+                    <tr className="tm-netlist-review__detail">
+                      <td colSpan={4}>
+                        <details>
+                          <summary>说明与证据</summary>
+                          {row.description ? <p>{row.description}</p> : null}
+                          {row.deviceDetails ? <p>{row.deviceDetails}</p> : null}
+                          {row.evidence.length > 0 ? (
+                            <ul>
+                              {row.evidence.map((evidence) => (
+                                <li key={`${row.id}-${evidence}`}>{evidence}</li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </details>
+                      </td>
+                    </tr>
+                  ) : null}
+                </React.Fragment>
+              )
+            })}
+          </tbody>
+        </table>
+      </section>
+
+      {pageCount > 1 ? (
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={disabled || safePage <= 0}
+            onClick={() => setPage((current) => Math.max(0, current - 1))}
+          >
+            <ChevronLeft className="size-4" />
+            上一页
+          </Button>
+          <span>
+            第 {safePage + 1} / {pageCount} 页 · 共 {rows.length} 条
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={disabled || safePage >= pageCount - 1}
+            onClick={() => setPage((current) => Math.min(pageCount - 1, current + 1))}
+          >
+            下一页
+            <ChevronRight className="size-4" />
+          </Button>
+        </div>
+      ) : null}
+
+      {batch.coverage.partial ? (
+        <label className="flex items-start gap-2 text-xs">
+          <input
+            type="checkbox"
+            checked={partialConfirmed}
+            disabled={disabled}
+            onChange={(event) => setPartialConfirmed(event.target.checked)}
+          />
+          <span>我确认这是部分覆盖结果，仍要应用选中的候选行。</span>
+        </label>
+      ) : null}
+
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" size="sm" disabled={disabled} onClick={() => submit("create-demand")}>
+          <Check className="size-4" />
+          <span>生成需求草稿</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          onClick={() => submit("write-materials")}
+        >
+          <Check className="size-4" />
+          <span>写入库存物料</span>
+        </Button>
+        <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={onCancel}>
+          <X className="size-4" />
+          <span>取消</span>
+        </Button>
+      </div>
+    </div>
+  )
+}

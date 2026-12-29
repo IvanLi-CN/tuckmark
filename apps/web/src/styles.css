@@ -5232,7 +5232,7 @@
   grid-template-columns: minmax(11rem, 1.4fr) minmax(10rem, 1.2fr) minmax(7rem, 0.7fr) minmax(
       6rem,
       0.6fr
-    ) auto;
+    ) minmax(7rem, 0.7fr) auto;
   gap: 0.75rem;
   align-items: end;
   padding: 0.85rem;
@@ -5315,4 +5315,100 @@
   .tm-demand-line-edit {
     grid-template-columns: 1fr;
   }
+}
+
+.tm-confirm-dialog {
+  width: min(28rem, calc(100vw - 2rem));
+  max-width: min(28rem, calc(100vw - 2rem));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
+  box-shadow: 0 24px 60px rgb(0 0 0 / 0.24);
+}
+
+.tm-confirm-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.tm-confirm-dialog::backdrop {
+  background: rgb(0 0 0 / 0.45);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.tm-netlist-review {
+  max-block-size: 30rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--background);
+}
+
+.tm-netlist-review__table {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+
+.tm-netlist-review__table th:nth-child(1),
+.tm-netlist-review__table td:nth-child(1) {
+  width: 40%;
+}
+
+.tm-netlist-review__table th:nth-child(2),
+.tm-netlist-review__table td:nth-child(2) {
+  width: 22%;
+}
+
+.tm-netlist-review__table th:nth-child(3),
+.tm-netlist-review__table td:nth-child(3) {
+  width: 16%;
+}
+
+.tm-netlist-review__table th:nth-child(4),
+.tm-netlist-review__table td:nth-child(4) {
+  width: 22%;
+}
+
+.tm-netlist-review__table th,
+.tm-netlist-review__table td {
+  padding: 0.55rem 0.65rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.tm-netlist-review__table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-weight: 600;
+}
+
+.tm-netlist-review__table td > * + * {
+  margin-top: 0.35rem;
+}
+
+.tm-netlist-review__table small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+}
+
+.tm-netlist-review__detail td {
+  padding-top: 0;
+  color: var(--muted-foreground);
+}
+
+.tm-netlist-review__detail summary {
+  cursor: pointer;
+}
+
+.tm-netlist-review__detail ul {
+  margin: 0.35rem 0 0;
+  padding-left: 1.1rem;
 }

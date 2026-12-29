@@ -268,4 +268,161 @@ describe("browser assistant tools", () => {
       link: "/inventory/demands/demand-1",
     })
   })
+
+  it("resolves netlist candidate review into a demand draft with edits", async () => {
+    inventoryStore.list.mockResolvedValueOnce([
+      {
+        id: "material-10k",
+        fullName: "10kΩ/0402",
+        packageName: "0402",
+        description: "",
+        deviceDetails: "",
+      },
+    ])
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+    })
+    const packageValue = {
+      schema: "tuckmark.netlist-components.v1",
+      source: { name: "board.enet", inputType: "text", format: "enet" },
+      instances: [
+        {
+          designator: "R1",
+          partName: "",
+          value: "10k",
+          packageName: "0402",
+          quantity: 1,
+          evidence: { sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" },
+        },
+        {
+          designator: "R2",
+          partName: "",
+          value: "10k",
+          packageName: "0402",
+          quantity: 1,
+          evidence: { sourceName: "board.enet", locator: "line 2", excerpt: "R2 10k" },
+        },
+      ],
+      components: [
+        {
+          id: "c1",
+          fullName: "10kΩ/0402",
+          packageName: "0402",
+          quantity: 2,
+          designators: ["R1", "R2"],
+          evidence: [{ sourceName: "board.enet", locator: "line 1-2", excerpt: "R1 R2" }],
+          needsAttention: [],
+        },
+      ],
+      coverage: {
+        format: "enet",
+        formatConfidence: 1,
+        instanceCount: 2,
+        componentCount: 1,
+        declaredCount: 2,
+        partial: false,
+        unprocessed: [],
+      },
+      warnings: [],
+    }
+    setApprovalVerdicts("call-netlist", [
+      {
+        itemId: "c1",
+        decision: "add",
+        reason: null,
+        action: "create-demand",
+        edits: { fullName: "10kΩ/0402", quantity: 2, designators: ["R1", "R2"] },
+      },
+    ])
+    const execute = tools.inventory_netlist_candidates?.execute as
+      | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
+      | undefined
+    const result = await execute?.(
+      { name: "控制板", source: "board.enet", buildQuantity: 2, package: packageValue },
+      { toolCallId: "call-netlist" }
+    )
+    expect(inventoryStore.saveDemand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "控制板",
+        buildQuantity: 2,
+        lines: [expect.objectContaining({ materialId: "material-10k", baseQuantity: 2 })],
+      })
+    )
+    expect(result).toMatchObject({ action: "create-demand", demand: { id: "demand-1" } })
+  })
+
+  it("writes netlist candidates as materials without inbound stock by default", async () => {
+    inventoryStore.list.mockResolvedValueOnce([])
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+    })
+    const packageValue = {
+      schema: "tuckmark.netlist-components.v1",
+      source: { name: "board.enet", inputType: "text", format: "enet" },
+      instances: [
+        {
+          designator: "R1",
+          partName: "",
+          value: "10k",
+          packageName: "0402",
+          quantity: 1,
+          evidence: { sourceName: "board.enet", locator: null, excerpt: "R1" },
+        },
+      ],
+      components: [
+        {
+          id: "c1",
+          fullName: "10kΩ/0402",
+          packageName: "0402",
+          quantity: 1,
+          designators: ["R1"],
+          evidence: [],
+          needsAttention: [],
+        },
+      ],
+      coverage: {
+        format: "enet",
+        formatConfidence: 1,
+        instanceCount: 1,
+        componentCount: 1,
+        declaredCount: 1,
+        partial: false,
+        unprocessed: [],
+      },
+      warnings: [],
+    }
+    setApprovalVerdicts("call-netlist-materials", [
+      {
+        itemId: "c1",
+        decision: "add",
+        reason: null,
+        action: "write-materials",
+      },
+    ])
+    inventoryStore.adjust.mockClear()
+    const execute = tools.inventory_netlist_candidates?.execute as
+      | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
+      | undefined
+    const result = await execute?.(
+      { name: "控制板", package: packageValue },
+      { toolCallId: "call-netlist-materials" }
+    )
+    expect(inventoryStore.save).toHaveBeenCalledWith(
+      expect.objectContaining({ fullName: "10kΩ/0402", packageName: "0402" })
+    )
+    expect(inventoryStore.adjust).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ action: "write-materials" })
+  })
 })

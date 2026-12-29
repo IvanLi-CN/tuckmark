@@ -225,6 +225,7 @@ describe("browser assistant streaming", () => {
       model: "demo",
       apiKey: "test-key",
       maxTurnTokens: null,
+      supportsVision: true,
     })
     const conversation = await client.createConversation({
       context: { route: "/templates", templateId: null, includeDraft: false },
@@ -517,6 +518,7 @@ describe("browser assistant streaming", () => {
       model: "demo",
       apiKey: "test-key",
       maxTurnTokens: null,
+      supportsVision: true,
     })
     const conversation = await client.createConversation({
       context: { route: "/templates", templateId: null, includeDraft: false },

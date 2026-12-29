@@ -48,7 +48,7 @@ const TABLE_LAYOUT_MIN_ITEMS = 6
 const FIELD_LIST_CLASS = "grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-[11px]"
 
 export type AssistantBatchApprovalProps = {
-  batch: AssistantApprovalBatch
+  batch: Extract<AssistantApprovalBatch, { kind: "inventory-import" }>
   disabled?: boolean
   onConfirm: (verdicts: readonly AssistantApprovalItemVerdict[]) => void
   onCancel: () => void

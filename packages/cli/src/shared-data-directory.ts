@@ -1706,6 +1706,8 @@ export function createInventoryAdjustmentInput(args: {
   targetQuantity?: number
   note?: string
   actor?: string
+  demandId?: string
+  demandLineId?: string
 }): InventoryAdjustmentInput {
   const note = args.note?.trim() ?? ""
   const actor = args.actor ?? "cli"
@@ -1732,6 +1734,9 @@ export function createInventoryAdjustmentInput(args: {
     quantity: args.quantity,
     note,
     actor,
+    ...(args.demandId && args.demandLineId
+      ? { demandId: args.demandId, demandLineId: args.demandLineId }
+      : {}),
   }
 }
 

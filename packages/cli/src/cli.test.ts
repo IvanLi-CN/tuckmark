@@ -882,6 +882,67 @@ describe("cli smoke", () => {
     )
   })
 
+  it("manages inventory demands from the CLI", { timeout: 45_000 }, async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "tuckmark-cli-demands-"))
+    tempDirs.push(dataDir)
+    await withDevd(dataDir, async (instance) => {
+      const created = JSON.parse(
+        (await runCliOn(instance, ["inventory", "create", "--full-name", "CLI-DEMAND-MATERIAL"]))
+          .stdout
+      ) as { material: { id: string; fullName: string } }
+      await runCliOn(instance, [
+        "inventory",
+        "adjust",
+        "--id",
+        created.material.id,
+        "--kind",
+        "in",
+        "--quantity",
+        "5",
+      ])
+      const draft = JSON.parse(
+        (
+          await runCliOn(instance, [
+            "inventory",
+            "demand",
+            "create",
+            "--name",
+            "CLI 需求",
+            "--build",
+            "2",
+            "--lines",
+            JSON.stringify([
+              {
+                materialId: created.material.id,
+                fullName: created.material.fullName,
+                baseQuantity: 1,
+              },
+            ]),
+          ])
+        ).stdout
+      ) as { demand: { id: string; lines: Array<{ id: string }> } }
+      expect(draft.demand.lines).toHaveLength(1)
+
+      const active = JSON.parse(
+        (await runCliOn(instance, ["inventory", "demand", "activate", "--id", draft.demand.id]))
+          .stdout
+      ) as { demand: { status: string; lines: Array<{ activeReservedQuantity: number }> } }
+      expect(active.demand.status).toBe("active")
+      expect(active.demand.lines[0]?.activeReservedQuantity).toBe(2)
+
+      const cancelled = JSON.parse(
+        (await runCliOn(instance, ["inventory", "demand", "cancel", "--id", draft.demand.id]))
+          .stdout
+      ) as { demand: { status: string } }
+      expect(cancelled.demand.status).toBe("cancelled")
+
+      const listed = JSON.parse(
+        (await runCliOn(instance, ["inventory", "demand", "list"])).stdout
+      ) as { demands: Array<{ id: string; status: string }> }
+      expect(listed.demands[0]).toMatchObject({ id: draft.demand.id, status: "cancelled" })
+    })
+  })
+
   it("rejects inventory adjustments without their operation-specific quantity", {
     timeout: 20_000,
   }, async () => {

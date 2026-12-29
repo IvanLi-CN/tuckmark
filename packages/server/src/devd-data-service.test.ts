@@ -1220,5 +1220,81 @@ describe("DevdDataService", () => {
     expect(archive.inventory.demands[0]?.lines[0]?.activeReservedQuantity).toBe(3)
     const inspection = await service.inspectArchive(archive)
     expect(inspection.summary.demands).toBe(1)
+    const broken = structuredClone(archive)
+    const brokenDemand = broken.inventory.demands[0]
+    const brokenLine = brokenDemand?.lines[0]
+    if (!brokenDemand || !brokenLine) throw new Error("missing demand fixture")
+    brokenLine.materialId = "missing-material"
+    await expect(service.inspectArchive(broken)).rejects.toThrow(/不存在的物料|unknown material/)
+  })
+
+  it("updates an active demand only after confirming reservation release", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-demand-edit-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: { id: "edit-material", fullName: "Edit mock material" },
+    })
+    await service.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 1,
+      args: {
+        materialId: "edit-material",
+        input: { kind: "in", quantity: 10, actor: "web" },
+      },
+    })
+    const draft = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 2,
+      args: {
+        name: "DEVD 可编辑需求",
+        buildQuantity: 2,
+        lines: [
+          {
+            materialId: "edit-material",
+            fullName: "Edit mock material",
+            baseQuantity: 3,
+          },
+        ],
+      },
+    })
+    const demandId = draft.data.id
+    const line = draft.data.lines[0]
+    const active = await service.mutateInventory({
+      command: "activate-demand",
+      expectedRevision: 3,
+      args: { demandId, actor: "web" },
+    })
+    expect(active.data.lines[0].activeReservedQuantity).toBe(6)
+
+    const args = {
+      id: demandId,
+      name: "DEVD 可编辑需求",
+      buildQuantity: 1,
+      lines: [
+        {
+          id: line.id,
+          materialId: "edit-material",
+          fullName: "Edit mock material",
+          baseQuantity: 3,
+        },
+      ],
+      actor: "web",
+    }
+    await expect(
+      service.mutateInventory({ command: "save-demand", expectedRevision: 4, args })
+    ).rejects.toThrow(/需要释放 3 个有效预留/)
+    const updated = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 4,
+      args: { ...args, confirmReservationRelease: true },
+    })
+    expect(updated.data.lines[0]).toMatchObject({
+      requiredQuantity: 3,
+      activeReservedQuantity: 3,
+      releasedQuantity: 3,
+    })
   })
 })

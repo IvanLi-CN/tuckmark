@@ -42,6 +42,7 @@ import {
   attachmentKindLabel,
   composeMessageText,
   formatAttachmentSize,
+  isNetlistAttachmentName,
   readAttachment,
   splitMessageText,
 } from "./assistant-browser/attachments.js"
@@ -1336,6 +1337,23 @@ function AssistantPanelBody({
                 {attachmentError ? (
                   <p className="px-3 pt-2 text-[11px] leading-4 text-destructive">
                     {attachmentError}
+                  </p>
+                ) : null}
+                {attachments.some(
+                  (attachment) =>
+                    attachment.kind === "image" || isNetlistAttachmentName(attachment.name)
+                ) ? (
+                  <p className="px-3 pt-2 text-[11px] leading-4 text-muted-foreground">
+                    即将把{" "}
+                    {attachments
+                      .map((attachment) =>
+                        attachment.kind === "image"
+                          ? `${attachment.name}（图片）`
+                          : `${attachment.name}（${attachment.text?.length ?? 0} 字符）`
+                      )
+                      .join("、")}{" "}
+                    发送给 {status?.providerHost ?? "当前 provider"} / {status?.model ?? "当前模型"}
+                    ；内容将离开本机。
                   </p>
                 ) : null}
                 <Textarea

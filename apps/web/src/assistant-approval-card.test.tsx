@@ -128,10 +128,65 @@ function batchApproval(count = 3): AssistantApproval {
   }
 }
 
+function netlistApproval(partial = false): AssistantApproval {
+  return {
+    id: "approval-netlist",
+    conversationId: "conversation-1",
+    turnId: "turn-1",
+    tool: "inventory_netlist_candidates",
+    title: "网表候选审核",
+    summary: "控制板 · 1 个候选 / 2 个实例",
+    inputDigest: "sha256:netlist",
+    status: "pending",
+    createdAt: 1,
+    expiresAt: Date.now() + 600_000,
+    preview: null,
+    batch: {
+      kind: "netlist-candidates",
+      source: "board.enet",
+      name: "控制板",
+      buildQuantity: 1,
+      coverage: {
+        format: "enet",
+        formatConfidence: 1,
+        instanceCount: 2,
+        componentCount: 1,
+        declaredCount: 2,
+        partial,
+        unprocessed: partial ? ["line 3"] : [],
+      },
+      warnings: [],
+      items: [
+        {
+          id: "c1",
+          fullName: "10kΩ/0402",
+          baseName: "",
+          variantName: "",
+          packageName: "0402",
+          description: "",
+          deviceDetails: "",
+          quantity: 2,
+          designators: ["R1", "R2"],
+          needsAttention: [],
+          evidence: ["board.enet · line 1-2"],
+          match: {
+            status: "existing",
+            materialId: "material-1",
+            currentQuantity: 10,
+            packageName: "0402",
+            note: null,
+          },
+        },
+      ],
+    },
+  }
+}
+
 afterEach(() => {
   mountedRoot?.unmount()
   mountedRoot = null
   document.body.innerHTML = ""
+  localStorage.clear()
 })
 
 describe("assistant approval card batch triage", () => {
@@ -382,5 +437,57 @@ describe("assistant approval card batch triage", () => {
       decision: "skip",
       reason: "封装与型号不符",
     })
+  })
+
+  it("renders netlist candidates and submits an independent action", async () => {
+    const onConfirm = vi.fn()
+    await render(
+      <AssistantApprovalCard
+        approval={netlistApproval()}
+        onConfirm={onConfirm}
+        onCancel={vi.fn()}
+      />
+    )
+    const fullNameInput = document.querySelector('input[aria-label="候选 c1 fullName"]')
+    expect(fullNameInput instanceof HTMLInputElement ? fullNameInput.value : null).toBe("10kΩ/0402")
+    expect(document.body.textContent).toContain("库存已有")
+    const demandButton = Array.from(document.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("生成需求草稿")
+    )
+    if (!demandButton) throw new Error("Missing netlist action")
+    await click(demandButton)
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    expect(onConfirm.mock.calls[0]?.[1]?.[0]).toMatchObject({
+      itemId: "c1",
+      decision: "add",
+      action: "create-demand",
+      edits: {
+        fullName: "10kΩ/0402",
+        quantity: 2,
+        designators: ["R1", "R2"],
+      },
+    })
+  })
+
+  it("requires explicit acknowledgement for partial netlist results", async () => {
+    const onConfirm = vi.fn()
+    await render(
+      <AssistantApprovalCard
+        approval={netlistApproval(true)}
+        onConfirm={onConfirm}
+        onCancel={vi.fn()}
+      />
+    )
+    const demandButton = Array.from(document.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("生成需求草稿")
+    )
+    if (!demandButton) throw new Error("Missing netlist action")
+    await click(demandButton)
+    expect(onConfirm).not.toHaveBeenCalled()
+    const checkbox = document.querySelector('input[type="checkbox"]')
+    if (!(checkbox instanceof HTMLInputElement)) throw new Error("Missing partial checkbox")
+    await click(checkbox)
+    await click(demandButton)
+    expect(onConfirm).toHaveBeenCalledTimes(1)
   })
 })

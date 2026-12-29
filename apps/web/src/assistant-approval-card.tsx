@@ -7,6 +7,7 @@ import { AlertCircle, CheckCircle2, Clock3, ImageOff, ShieldCheck, XCircle } fro
 import React from "react"
 
 import { AssistantBatchApproval } from "./assistant-batch-approval.js"
+import { AssistantNetlistApproval } from "./assistant-netlist-approval.js"
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
 import { Badge } from "./components/ui/badge.js"
 import { Button } from "./components/ui/button.js"
@@ -230,12 +231,22 @@ export function AssistantApprovalCard({
         </div>
 
         {batch && isPending ? (
-          <AssistantBatchApproval
-            batch={batch}
-            disabled={busy}
-            onConfirm={(verdicts) => onConfirm(approval, verdicts)}
-            onCancel={() => onCancel(approval)}
-          />
+          batch.kind === "netlist-candidates" ? (
+            <AssistantNetlistApproval
+              batch={batch}
+              approvalId={approval.id}
+              disabled={busy}
+              onConfirm={(verdicts) => onConfirm(approval, verdicts)}
+              onCancel={() => onCancel(approval)}
+            />
+          ) : (
+            <AssistantBatchApproval
+              batch={batch}
+              disabled={busy}
+              onConfirm={(verdicts) => onConfirm(approval, verdicts)}
+              onCancel={() => onCancel(approval)}
+            />
+          )
         ) : null}
 
         {isPending && batch === null ? (

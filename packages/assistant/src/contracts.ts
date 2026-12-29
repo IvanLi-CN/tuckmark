@@ -106,6 +106,8 @@ export type AssistantConfigView = {
   readonly apiKeyConfigured: boolean
   readonly providerHost: string | null
   readonly maxTurnTokens: number | null
+  /** Whether the configured model accepts native image parts. */
+  readonly supportsVision?: boolean
   readonly source: AssistantConfigSource
 }
 
@@ -252,22 +254,85 @@ export type AssistantApprovalItem = {
   readonly fields: Readonly<Record<string, string>>
 }
 
-/** Batch payload of an approval: what the write would create, item by item. */
-export type AssistantApprovalBatch = {
-  readonly kind: "inventory-import"
-  /** Where the rows came from, e.g. the order export filename. */
-  readonly source: string | null
-  readonly items: readonly AssistantApprovalItem[]
+export type AssistantNetlistMatchStatus = "existing" | "new" | "ambiguous"
+
+export type AssistantNetlistMatch = {
+  readonly status: AssistantNetlistMatchStatus
+  readonly materialId: string | null
+  readonly currentQuantity: number | null
+  readonly packageName: string | null
+  readonly note: string | null
 }
+
+export type AssistantNetlistCandidate = {
+  readonly id: string
+  readonly fullName: string
+  readonly baseName: string
+  readonly variantName: string
+  readonly packageName: string
+  readonly description: string
+  readonly deviceDetails: string
+  readonly quantity: number
+  readonly designators: readonly string[]
+  readonly needsAttention: readonly string[]
+  readonly evidence: readonly string[]
+  readonly match: AssistantNetlistMatch
+}
+
+export type AssistantNetlistBatch = {
+  readonly kind: "netlist-candidates"
+  readonly source: string | null
+  readonly name: string
+  readonly buildQuantity: number
+  readonly coverage: {
+    readonly format: string
+    readonly formatConfidence: number
+    readonly instanceCount: number
+    readonly componentCount: number
+    readonly declaredCount: number | null
+    readonly partial: boolean
+    readonly unprocessed: readonly string[]
+  }
+  readonly warnings: readonly string[]
+  readonly items: readonly AssistantNetlistCandidate[]
+}
+
+/** Batch payload of an approval: what the write would create, item by item. */
+export type AssistantApprovalBatch =
+  | {
+      readonly kind: "inventory-import"
+      /** Where the rows came from, e.g. the order export filename. */
+      readonly source: string | null
+      readonly items: readonly AssistantApprovalItem[]
+    }
+  | AssistantNetlistBatch
 
 /** Per-row verdict the user sends with a batch approval. */
 export type AssistantApprovalItemDecision = "add" | "skip" | "problem"
+
+export type AssistantApprovalAction = "write-materials" | "create-demand"
+
+export type AssistantNetlistCandidateEdit = {
+  readonly fullName?: string
+  readonly packageName?: string
+  readonly description?: string
+  readonly deviceDetails?: string
+  readonly quantity?: number
+  readonly designators?: readonly string[]
+  readonly inboundQuantity?: number | null
+}
 
 export type AssistantApprovalItemVerdict = {
   readonly itemId: string
   readonly decision: AssistantApprovalItemDecision
   /** Free text the user attached to the row; null when left empty. */
   readonly reason: string | null
+  /** Netlist candidate review only: which independent write action was confirmed. */
+  readonly action?: AssistantApprovalAction | null
+  /** Netlist candidate review only: user edits applied before validation. */
+  readonly edits?: AssistantNetlistCandidateEdit | null
+  /** Netlist candidate review only: explicit acknowledgement of partial coverage. */
+  readonly partialConfirmed?: boolean | null
 }
 
 /** One single-use confirmation of a write tool inside a conversation. */

@@ -247,6 +247,7 @@ function InventoryMaterialsRoute({
   const [adjustmentKind, setAdjustmentKind] = React.useState<InventoryAdjustmentInput["kind"]>("in")
   const [adjustmentValue, setAdjustmentValue] = React.useState("1")
   const [adjustmentNote, setAdjustmentNote] = React.useState("")
+  const [adjustmentDemandLineId, setAdjustmentDemandLineId] = React.useState("")
   const [bindingDraft, setBindingDraft] = React.useState<BindingDraft>(createEmptyBindingDraft)
   const [editingBindingId, setEditingBindingId] = React.useState<string | null>(null)
   const [printBindingId, setPrintBindingId] = React.useState("")
@@ -271,6 +272,22 @@ function InventoryMaterialsRoute({
   const selectedMaterialAvailable = selectedMaterial
     ? getInventoryAvailableQuantity(selectedMaterial, demands)
     : 0
+  const adjustmentDemandLines = React.useMemo(
+    () =>
+      selectedMaterial
+        ? demands.flatMap((demand) =>
+            demand.status === "active"
+              ? demand.lines
+                  .filter((line) => line.materialId === selectedMaterial.id)
+                  .map((line) => ({ demand, line }))
+              : []
+          )
+        : [],
+    [demands, selectedMaterial]
+  )
+  const selectedAdjustmentDemandLine = adjustmentDemandLines.find(
+    (entry) => entry.line.id === adjustmentDemandLineId
+  )
   const selectedMaterialBindingCount = selectedMaterial?.labelBindings.length ?? 0
   const selectedPrintBinding = React.useMemo(
     () =>
@@ -518,6 +535,12 @@ function InventoryMaterialsRoute({
               quantity: Math.max(1, numericValue),
               note: adjustmentNote,
               actor: "web",
+              ...(adjustmentKind === "out" && selectedAdjustmentDemandLine
+                ? {
+                    demandId: selectedAdjustmentDemandLine.demand.id,
+                    demandLineId: selectedAdjustmentDemandLine.line.id,
+                  }
+                : {}),
             }
       const result = await applyInventoryMaterialAdjustment({
         materialId: selectedMaterial.id,
@@ -528,10 +551,21 @@ function InventoryMaterialsRoute({
       setMaterials((current) =>
         current.map((material) => (material.id === result.material.id ? result.material : material))
       )
+      if (result.demand) {
+        setDemands((current) =>
+          current.map((demand) => (demand.id === result.demand?.id ? result.demand : demand))
+        )
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     }
-  }, [adjustmentKind, adjustmentNote, adjustmentValue, selectedMaterial])
+  }, [
+    adjustmentKind,
+    adjustmentNote,
+    adjustmentValue,
+    selectedAdjustmentDemandLine,
+    selectedMaterial,
+  ])
 
   const printSelectedBinding = React.useCallback(async () => {
     if (!selectedMaterial || !selectedPrintBinding) {
@@ -1303,6 +1337,33 @@ function InventoryMaterialsRoute({
                             />
                           </div>
                         </div>
+                        {adjustmentKind === "out" ? (
+                          <div className="grid gap-2">
+                            <Label htmlFor="inventory-adjustment-demand-line">关联需求行</Label>
+                            <select
+                              id="inventory-adjustment-demand-line"
+                              className="tm-demand-line-edit__select"
+                              value={selectedAdjustmentDemandLine?.line.id ?? ""}
+                              disabled={selectedMaterialArchived}
+                              onChange={(event) => setAdjustmentDemandLineId(event.target.value)}
+                            >
+                              <option value="">
+                                不关联（仅使用可用库存 {selectedMaterialAvailable}）
+                              </option>
+                              {adjustmentDemandLines.map(({ demand, line }) => (
+                                <option key={line.id} value={line.id}>
+                                  {demand.name} · {line.fullName} · 有效预留{" "}
+                                  {line.activeReservedQuantity}
+                                </option>
+                              ))}
+                            </select>
+                            <span className="text-xs text-muted-foreground">
+                              {selectedAdjustmentDemandLine
+                                ? `关联出库只能消耗该行有效预留 ${selectedAdjustmentDemandLine.line.activeReservedQuantity}。`
+                                : "关联需求行时只消耗该行预留；不关联时只能使用可用库存。"}
+                            </span>
+                          </div>
+                        ) : null}
                         <div className="grid gap-2">
                           <Label htmlFor="inventory-adjustment-note">备注</Label>
                           <Textarea

@@ -3,6 +3,7 @@ import {
   getInventoryDemandLineShortage,
   getInventoryReservedQuantity,
   type InventoryDemand,
+  InventoryDemandConfirmationRequiredError,
   type InventoryDemandLine,
   type InventoryMaterial,
 } from "@tuckmark/inventory"
@@ -10,6 +11,7 @@ import {
   ArrowLeft,
   Check,
   ChevronLeft,
+  ChevronRight,
   PackagePlus,
   Play,
   Plus,
@@ -26,6 +28,7 @@ import { Button } from "./components/ui/button.js"
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card.js"
 import { Input } from "./components/ui/input.js"
 import { Label } from "./components/ui/label.js"
+import { useConfirmDialog } from "./confirm-dialog.js"
 import {
   activateInventoryDemandById,
   adjustInventoryDemandReservation,
@@ -45,7 +48,11 @@ type DemandLineDraft = {
   materialId: string
   fullName: string
   packageName: string
+  description: string
+  deviceDetails: string
   baseQuantity: string
+  quantityOverridden: boolean
+  requiredQuantity: string
 }
 
 type DemandDraftState = {
@@ -56,6 +63,8 @@ type DemandDraftState = {
 }
 
 const UNRESOLVED_VALUE = "__unresolved__"
+const DEMAND_LIST_PAGE_SIZE = 20
+const DEMAND_LINE_PAGE_SIZE = 50
 
 const STATUS_LABELS: Record<InventoryDemand["status"], string> = {
   draft: "草稿",
@@ -79,7 +88,18 @@ function createEmptyDemandDraft(): DemandDraftState {
     name: "",
     source: "",
     buildQuantity: "1",
-    lines: [{ materialId: "", fullName: "", packageName: "", baseQuantity: "1" }],
+    lines: [
+      {
+        materialId: "",
+        fullName: "",
+        packageName: "",
+        description: "",
+        deviceDetails: "",
+        baseQuantity: "1",
+        quantityOverridden: false,
+        requiredQuantity: "1",
+      },
+    ],
   }
 }
 
@@ -93,7 +113,11 @@ function demandToDraft(demand: InventoryDemand): DemandDraftState {
       materialId: line.materialId ?? "",
       fullName: line.fullName,
       packageName: line.packageName ?? "",
+      description: line.description,
+      deviceDetails: line.deviceDetails,
       baseQuantity: String(line.baseQuantity),
+      quantityOverridden: line.quantityOverridden,
+      requiredQuantity: String(line.requiredQuantity),
     })),
   }
 }
@@ -104,6 +128,18 @@ function parsePositiveInteger(raw: string, label: string): number {
     throw new Error(`${label}必须是正整数。`)
   }
   return value
+}
+
+function parsePositiveIntegerOrFallback(raw: string, fallback: number): number {
+  const value = Number(raw)
+  return raw.trim() && Number.isSafeInteger(value) && value >= 1 ? value : fallback
+}
+
+function isConfirmationRequired(cause: unknown): boolean {
+  return (
+    cause instanceof InventoryDemandConfirmationRequiredError ||
+    (cause instanceof Error && /需要释放 \d+ 个有效预留/u.test(cause.message))
+  )
 }
 
 function materialLabel(material: InventoryMaterial): string {
@@ -133,6 +169,10 @@ export default function WorkbenchInventoryDemands({
   const [draft, setDraft] = React.useState<DemandDraftState>(createEmptyDemandDraft)
   const [loadedDraftId, setLoadedDraftId] = React.useState<string | null>(null)
   const [lineValues, setLineValues] = React.useState<Record<string, string>>({})
+  const [editingActive, setEditingActive] = React.useState(false)
+  const [listPage, setListPage] = React.useState(0)
+  const [linePage, setLinePage] = React.useState(0)
+  const { confirm, dialog: confirmDialog } = useConfirmDialog()
 
   const selectedDemand = React.useMemo(
     () => (demandId && !isNew ? (demands.find((demand) => demand.id === demandId) ?? null) : null),
@@ -142,8 +182,25 @@ export default function WorkbenchInventoryDemands({
     () => new Map(materials.map((material) => [material.id, material])),
     [materials]
   )
-  const isDraftDetail = isNew || selectedDemand?.status === "draft"
+  const isEditorOpen = isNew || selectedDemand?.status === "draft" || editingActive
   const detailUnavailable = Boolean(demandId && !isNew && !loading && !busy && !selectedDemand)
+  const listPageCount = Math.max(1, Math.ceil(demands.length / DEMAND_LIST_PAGE_SIZE))
+  const safeListPage = Math.min(listPage, listPageCount - 1)
+  const visibleDemands = demands.slice(
+    safeListPage * DEMAND_LIST_PAGE_SIZE,
+    safeListPage * DEMAND_LIST_PAGE_SIZE + DEMAND_LIST_PAGE_SIZE
+  )
+  const linePageCount = Math.max(
+    1,
+    Math.ceil((selectedDemand?.lines.length ?? 0) / DEMAND_LINE_PAGE_SIZE)
+  )
+  const safeLinePage = Math.min(linePage, linePageCount - 1)
+  const visibleDemandLines = selectedDemand
+    ? selectedDemand.lines.slice(
+        safeLinePage * DEMAND_LINE_PAGE_SIZE,
+        safeLinePage * DEMAND_LINE_PAGE_SIZE + DEMAND_LINE_PAGE_SIZE
+      )
+    : []
 
   const refresh = React.useCallback(async () => {
     if (storyState) {
@@ -205,7 +262,10 @@ export default function WorkbenchInventoryDemands({
       }
       return
     }
-    if (selectedDemand?.status === "draft") {
+    if (
+      selectedDemand?.status === "draft" ||
+      (selectedDemand?.status === "active" && editingActive)
+    ) {
       if (loadedDraftId !== selectedDemand.id) {
         setDraft(demandToDraft(selectedDemand))
         setLoadedDraftId(selectedDemand.id)
@@ -213,7 +273,7 @@ export default function WorkbenchInventoryDemands({
       return
     }
     setLoadedDraftId(null)
-  }, [isNew, loadedDraftId, selectedDemand])
+  }, [editingActive, isNew, loadedDraftId, selectedDemand])
 
   const replaceDemand = (next: InventoryDemand) => {
     setDemands((current) =>
@@ -255,26 +315,62 @@ export default function WorkbenchInventoryDemands({
         if (!fullName) {
           throw new Error(`第 ${index + 1} 个需求行缺少名称。`)
         }
+        const baseQuantity = parsePositiveInteger(line.baseQuantity, `第 ${index + 1} 个需求行数量`)
         return {
           id: line.id,
           materialId: line.materialId || null,
           fullName,
           packageName: line.packageName.trim() || undefined,
-          baseQuantity: parsePositiveInteger(line.baseQuantity, `第 ${index + 1} 个需求行数量`),
+          description: line.description,
+          deviceDetails: line.deviceDetails,
+          baseQuantity,
+          quantityOverridden: line.quantityOverridden,
+          ...(line.quantityOverridden
+            ? {
+                requiredQuantity: parsePositiveInteger(
+                  line.requiredQuantity,
+                  `第 ${index + 1} 个需求行需求数量`
+                ),
+              }
+            : {}),
         }
       })
-      const saved = await saveInventoryDemandDraft({
-        id: isNew ? undefined : selectedDemand?.id,
-        name: draft.name,
-        source: draft.source.trim() || null,
-        buildQuantity,
-        lines,
-      })
+      const save = async (confirmReservationRelease = false) =>
+        await saveInventoryDemandDraft({
+          id: isNew ? undefined : selectedDemand?.id,
+          name: draft.name,
+          source: draft.source.trim() || null,
+          buildQuantity,
+          lines,
+          actor: "web",
+          ...(confirmReservationRelease ? { confirmReservationRelease: true } : {}),
+        })
+      let saved: InventoryDemand
+      try {
+        saved = await save()
+      } catch (cause) {
+        if (!isConfirmationRequired(cause)) throw cause
+        const confirmed = await confirm({
+          title: "确认释放预留",
+          description:
+            cause instanceof Error
+              ? `${cause.message} 释放后的数量会记入已释放历史，且不会回滚已发生的出库。`
+              : "此修改需要释放有效预留，确认继续？",
+          confirmLabel: "释放并保存",
+          destructive: true,
+        })
+        if (!confirmed) {
+          setBusy(false)
+          return
+        }
+        saved = await save(true)
+      }
       replaceDemand(saved)
       setLoadedDraftId(null)
       if (isNew) {
         await navigate(`/inventory/demands/${encodeURIComponent(saved.id)}`)
       } else {
+        setEditingActive(false)
         setDraft(demandToDraft(saved))
       }
     } catch (cause) {
@@ -286,11 +382,19 @@ export default function WorkbenchInventoryDemands({
 
   const activateDemand = async () => {
     if (!selectedDemand) return
+    const boundLines = selectedDemand.lines.filter((line) => line.materialId)
+    const confirmed = await confirm({
+      title: "激活需求并预留库存",
+      description: `激活后会按当前可用库存自动预留 ${boundLines.length} 条已绑定需求行；缺料部分会继续显示为缺料，不会排队或自动补足。`,
+      confirmLabel: "激活并预留",
+    })
+    if (!confirmed) return
     setBusy(true)
     setError(null)
     try {
       const next = await activateInventoryDemandById(selectedDemand.id, "web")
       replaceDemand(next)
+      setEditingActive(false)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -299,7 +403,14 @@ export default function WorkbenchInventoryDemands({
   }
 
   const deleteDraft = async () => {
-    if (!selectedDemand || !window.confirm(`删除草稿需求「${selectedDemand.name}」？`)) return
+    if (!selectedDemand) return
+    const confirmed = await confirm({
+      title: "删除草稿需求",
+      description: `删除草稿需求「${selectedDemand.name}」及其 ${selectedDemand.lines.length} 条需求行？此操作不可撤销。`,
+      confirmLabel: "删除草稿",
+      destructive: true,
+    })
+    if (!confirmed) return
     setBusy(true)
     setError(null)
     try {
@@ -315,6 +426,14 @@ export default function WorkbenchInventoryDemands({
 
   const adjustReservation = async (line: InventoryDemandLine, sign: 1 | -1) => {
     if (!selectedDemand) return
+    if (sign === -1) {
+      const confirmed = await confirm({
+        title: "释放需求预留",
+        description: `释放「${line.fullName}」的预留数量？释放数量会记入已释放历史。`,
+        confirmLabel: "释放预留",
+      })
+      if (!confirmed) return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -370,9 +489,22 @@ export default function WorkbenchInventoryDemands({
       selectedDemand.lines.every(
         (line) => line.materialId && line.fulfilledQuantity === line.requiredQuantity
       )
-    if (!fullySatisfied && !window.confirm("仍有未满足的需求行，确认完成并放弃剩余需求？")) {
-      return
-    }
+    const unsatisfied = selectedDemand.lines.filter(
+      (line) => !line.materialId || line.fulfilledQuantity !== line.requiredQuantity
+    ).length
+    const reserved = selectedDemand.lines.reduce(
+      (total, line) => total + line.activeReservedQuantity,
+      0
+    )
+    const confirmed = await confirm({
+      title: fullySatisfied ? "完成需求" : "完成并放弃剩余需求",
+      description: fullySatisfied
+        ? `需求全部满足。完成后会释放剩余预留（当前 ${reserved}），并保留已消耗历史。`
+        : `仍有 ${unsatisfied} 条需求行未满足。确认完成会把未满足数量按放弃处理，释放剩余预留 ${reserved}，且不会回滚已发生的出库。`,
+      confirmLabel: fullySatisfied ? "完成需求" : "完成并放弃",
+      destructive: !fullySatisfied,
+    })
+    if (!confirmed) return
     setBusy(true)
     setError(null)
     try {
@@ -390,9 +522,18 @@ export default function WorkbenchInventoryDemands({
   }
 
   const cancelDemand = async () => {
-    if (!selectedDemand || !window.confirm(`取消需求「${selectedDemand.name}」并释放剩余预留？`)) {
-      return
-    }
+    if (!selectedDemand) return
+    const reserved = selectedDemand.lines.reduce(
+      (total, line) => total + line.activeReservedQuantity,
+      0
+    )
+    const confirmed = await confirm({
+      title: "取消需求",
+      description: `取消需求「${selectedDemand.name}」并释放剩余预留 ${reserved}？已发生的出库不会回滚。`,
+      confirmLabel: "取消需求",
+      destructive: true,
+    })
+    if (!confirmed) return
     setBusy(true)
     setError(null)
     try {
@@ -427,6 +568,7 @@ export default function WorkbenchInventoryDemands({
   if (isList) {
     return (
       <section className="tm-inventory tm-inventory-demands">
+        {confirmDialog}
         <div className="tm-inventory__page-head">
           <div className="tm-inventory__section-head">
             <strong className="tm-inventory__page-title">需求单</strong>
@@ -499,63 +641,92 @@ export default function WorkbenchInventoryDemands({
                     </p>
                   </div>
                 ) : (
-                  <section className="tm-demand-table-wrap" aria-labelledby="demand-list-caption">
-                    <table className="tm-demand-table">
-                      <caption id="demand-list-caption" className="sr-only">
-                        需求单列表
-                      </caption>
-                      <thead>
-                        <tr>
-                          <th scope="col">需求单</th>
-                          <th scope="col">来源</th>
-                          <th scope="col">build</th>
-                          <th scope="col">需求行</th>
-                          <th scope="col">缺料</th>
-                          <th scope="col">状态</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {demands.map((demand) => {
-                          const shortageLines = demand.lines.filter(
-                            (line) => getInventoryDemandLineShortage(line) > 0
-                          ).length
-                          return (
-                            <tr key={demand.id}>
-                              <th scope="row">
-                                <button
-                                  type="button"
-                                  className="tm-demand-table__name"
-                                  onClick={() =>
-                                    void navigate(
-                                      `/inventory/demands/${encodeURIComponent(demand.id)}`
-                                    )
+                  <>
+                    <section className="tm-demand-table-wrap" aria-labelledby="demand-list-caption">
+                      <table className="tm-demand-table">
+                        <caption id="demand-list-caption" className="sr-only">
+                          需求单列表
+                        </caption>
+                        <thead>
+                          <tr>
+                            <th scope="col">需求单</th>
+                            <th scope="col">来源</th>
+                            <th scope="col">build</th>
+                            <th scope="col">需求行</th>
+                            <th scope="col">缺料</th>
+                            <th scope="col">状态</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {visibleDemands.map((demand) => {
+                            const shortageLines = demand.lines.filter(
+                              (line) => getInventoryDemandLineShortage(line) > 0
+                            ).length
+                            return (
+                              <tr key={demand.id}>
+                                <th scope="row">
+                                  <button
+                                    type="button"
+                                    className="tm-demand-table__name"
+                                    onClick={() =>
+                                      void navigate(
+                                        `/inventory/demands/${encodeURIComponent(demand.id)}`
+                                      )
+                                    }
+                                  >
+                                    {demand.name}
+                                  </button>
+                                </th>
+                                <td data-label="来源">{demand.source || "—"}</td>
+                                <td data-label="build">× {demand.buildQuantity}</td>
+                                <td data-label="需求行">{demand.lines.length}</td>
+                                <td
+                                  data-label="缺料"
+                                  className={
+                                    shortageLines > 0 ? "tm-demand-table__shortage" : undefined
                                   }
                                 >
-                                  {demand.name}
-                                </button>
-                              </th>
-                              <td data-label="来源">{demand.source || "—"}</td>
-                              <td data-label="build">× {demand.buildQuantity}</td>
-                              <td data-label="需求行">{demand.lines.length}</td>
-                              <td
-                                data-label="缺料"
-                                className={
-                                  shortageLines > 0 ? "tm-demand-table__shortage" : undefined
-                                }
-                              >
-                                {shortageLines > 0 ? `${shortageLines} 行` : "0"}
-                              </td>
-                              <td data-label="状态">
-                                <Badge variant={STATUS_VARIANTS[demand.status]}>
-                                  {STATUS_LABELS[demand.status]}
-                                </Badge>
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </section>
+                                  {shortageLines > 0 ? `${shortageLines} 行` : "0"}
+                                </td>
+                                <td data-label="状态">
+                                  <Badge variant={STATUS_VARIANTS[demand.status]}>
+                                    {STATUS_LABELS[demand.status]}
+                                  </Badge>
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </section>
+                    {listPageCount > 1 ? (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={safeListPage <= 0}
+                          onClick={() => setListPage((current) => Math.max(0, current - 1))}
+                        >
+                          <ChevronLeft className="size-4" />
+                          上一页
+                        </Button>
+                        <span>
+                          第 {safeListPage + 1} / {listPageCount} 页 · 共 {demands.length} 项
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={safeListPage >= listPageCount - 1}
+                          onClick={() => setListPage((current) => current + 1)}
+                        >
+                          下一页
+                          <ChevronRight className="size-4" />
+                        </Button>
+                      </div>
+                    ) : null}
+                  </>
                 )}
               </div>
             </CardContent>
@@ -567,6 +738,7 @@ export default function WorkbenchInventoryDemands({
 
   return (
     <section className="tm-inventory tm-inventory-demands">
+      {confirmDialog}
       <div className="tm-inventory__page-head">
         <div className="tm-inventory__section-head">
           <strong className="tm-inventory__page-title">
@@ -604,12 +776,16 @@ export default function WorkbenchInventoryDemands({
             </div>
           </CardContent>
         </Card>
-      ) : isDraftDetail ? (
+      ) : isEditorOpen ? (
         <Card className="tm-panel">
           <CardHeader className="pb-2">
-            <CardTitle as="h2">需求草稿</CardTitle>
+            <CardTitle as="h2">
+              {selectedDemand?.status === "active" ? "编辑进行中的需求" : "需求草稿"}
+            </CardTitle>
             <p className="tm-inventory__section-note">
-              草稿不会预留库存；保存后激活才会占用可用库存。
+              {selectedDemand?.status === "active"
+                ? "可新增行、调整未完成行数量或改绑未消耗行；减少数量或改绑需要确认释放有效预留。"
+                : "草稿不会预留库存；保存后激活才会占用可用库存。"}
             </p>
           </CardHeader>
           <CardContent className="grid gap-4">
@@ -661,7 +837,16 @@ export default function WorkbenchInventoryDemands({
                       ...current,
                       lines: [
                         ...current.lines,
-                        { materialId: "", fullName: "", packageName: "", baseQuantity: "1" },
+                        {
+                          materialId: "",
+                          fullName: "",
+                          packageName: "",
+                          description: "",
+                          deviceDetails: "",
+                          baseQuantity: "1",
+                          quantityOverridden: false,
+                          requiredQuantity: "1",
+                        },
                       ],
                     }))
                   }
@@ -670,80 +855,126 @@ export default function WorkbenchInventoryDemands({
                   <span>添加需求行</span>
                 </Button>
               </div>
-              {draft.lines.map((line, index) => (
-                <div key={line.id ?? index} className="tm-demand-line-edit">
-                  <div className="grid gap-2">
-                    <Label htmlFor={`demand-line-material-${index}`}>物料</Label>
-                    <select
-                      id={`demand-line-material-${index}`}
-                      className="tm-demand-line-edit__select"
-                      value={line.materialId || UNRESOLVED_VALUE}
-                      onChange={(event) => selectDraftLineMaterial(index, event.target.value)}
+              {draft.lines.map((line, index) => {
+                const existingLine = line.id
+                  ? selectedDemand?.lines.find((entry) => entry.id === line.id)
+                  : undefined
+                const computedRequired =
+                  parsePositiveIntegerOrFallback(line.baseQuantity, 1) *
+                  parsePositiveIntegerOrFallback(draft.buildQuantity, 1)
+                return (
+                  <div key={line.id ?? index} className="tm-demand-line-edit">
+                    <div className="grid gap-2">
+                      <Label htmlFor={`demand-line-material-${index}`}>物料</Label>
+                      <select
+                        id={`demand-line-material-${index}`}
+                        className="tm-demand-line-edit__select"
+                        value={line.materialId || UNRESOLVED_VALUE}
+                        disabled={Boolean(existingLine && existingLine.fulfilledQuantity > 0)}
+                        onChange={(event) => selectDraftLineMaterial(index, event.target.value)}
+                      >
+                        <option value={UNRESOLVED_VALUE}>未匹配库存（保留为待处理行）</option>
+                        {materials.map((material) => (
+                          <option key={material.id} value={material.id}>
+                            {materialLabel(material)}
+                          </option>
+                        ))}
+                      </select>
+                      {existingLine && existingLine.fulfilledQuantity > 0 ? (
+                        <span className="text-xs text-muted-foreground">
+                          已有消耗，不能改绑物料。
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="grid gap-2">
+                      <Label htmlFor={`demand-line-name-${index}`}>器件名称</Label>
+                      <Input
+                        id={`demand-line-name-${index}`}
+                        value={line.fullName}
+                        onChange={(event) =>
+                          updateDraftLine(index, { fullName: event.target.value })
+                        }
+                        placeholder="例如：TPS62933DRLR"
+                      />
+                    </div>
+                    <div className="grid gap-2">
+                      <Label htmlFor={`demand-line-package-${index}`}>封装</Label>
+                      <Input
+                        id={`demand-line-package-${index}`}
+                        value={line.packageName}
+                        onChange={(event) =>
+                          updateDraftLine(index, { packageName: event.target.value })
+                        }
+                        placeholder="可选"
+                      />
+                    </div>
+                    <div className="grid gap-2">
+                      <Label htmlFor={`demand-line-quantity-${index}`}>每 build 数量</Label>
+                      <Input
+                        id={`demand-line-quantity-${index}`}
+                        type="number"
+                        min={1}
+                        value={line.baseQuantity}
+                        onChange={(event) =>
+                          updateDraftLine(index, { baseQuantity: event.target.value })
+                        }
+                      />
+                    </div>
+                    <div className="grid gap-2">
+                      <label className="flex items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={line.quantityOverridden}
+                          onChange={(event) =>
+                            updateDraftLine(index, {
+                              quantityOverridden: event.target.checked,
+                              requiredQuantity: event.target.checked
+                                ? line.requiredQuantity || String(computedRequired)
+                                : line.requiredQuantity,
+                            })
+                          }
+                        />
+                        <span>覆盖需求数量</span>
+                      </label>
+                      <Input
+                        id={`demand-line-required-${index}`}
+                        aria-label={`第 ${index + 1} 个需求行需求数量`}
+                        type="number"
+                        min={1}
+                        disabled={!line.quantityOverridden}
+                        value={
+                          line.quantityOverridden ? line.requiredQuantity : String(computedRequired)
+                        }
+                        onChange={(event) =>
+                          updateDraftLine(index, { requiredQuantity: event.target.value })
+                        }
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label={`移除第 ${index + 1} 条需求行`}
+                      disabled={draft.lines.length <= 1 || selectedDemand?.status === "active"}
+                      onClick={() =>
+                        setDraft((current) => ({
+                          ...current,
+                          lines: current.lines.filter((_, lineIndex) => lineIndex !== index),
+                        }))
+                      }
                     >
-                      <option value={UNRESOLVED_VALUE}>未匹配库存（保留为待处理行）</option>
-                      {materials.map((material) => (
-                        <option key={material.id} value={material.id}>
-                          {materialLabel(material)}
-                        </option>
-                      ))}
-                    </select>
+                      <Trash2 className="size-4" />
+                    </Button>
                   </div>
-                  <div className="grid gap-2">
-                    <Label htmlFor={`demand-line-name-${index}`}>器件名称</Label>
-                    <Input
-                      id={`demand-line-name-${index}`}
-                      value={line.fullName}
-                      onChange={(event) => updateDraftLine(index, { fullName: event.target.value })}
-                      placeholder="例如：TPS62933DRLR"
-                    />
-                  </div>
-                  <div className="grid gap-2">
-                    <Label htmlFor={`demand-line-package-${index}`}>封装</Label>
-                    <Input
-                      id={`demand-line-package-${index}`}
-                      value={line.packageName}
-                      onChange={(event) =>
-                        updateDraftLine(index, { packageName: event.target.value })
-                      }
-                      placeholder="可选"
-                    />
-                  </div>
-                  <div className="grid gap-2">
-                    <Label htmlFor={`demand-line-quantity-${index}`}>每 build 数量</Label>
-                    <Input
-                      id={`demand-line-quantity-${index}`}
-                      type="number"
-                      min={1}
-                      value={line.baseQuantity}
-                      onChange={(event) =>
-                        updateDraftLine(index, { baseQuantity: event.target.value })
-                      }
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    aria-label={`移除第 ${index + 1} 条需求行`}
-                    disabled={draft.lines.length <= 1}
-                    onClick={() =>
-                      setDraft((current) => ({
-                        ...current,
-                        lines: current.lines.filter((_, lineIndex) => lineIndex !== index),
-                      }))
-                    }
-                  >
-                    <Trash2 className="size-4" />
-                  </Button>
-                </div>
-              ))}
+                )
+              })}
             </div>
             <div className="flex flex-wrap gap-2">
               <Button type="button" disabled={busy} onClick={() => void saveDraft()}>
                 <Save className="size-4" />
-                <span>保存草稿</span>
+                <span>{selectedDemand?.status === "active" ? "保存修改" : "保存草稿"}</span>
               </Button>
-              {selectedDemand ? (
+              {selectedDemand?.status === "draft" ? (
                 <>
                   <Button
                     type="button"
@@ -765,6 +996,20 @@ export default function WorkbenchInventoryDemands({
                   </Button>
                 </>
               ) : null}
+              {selectedDemand?.status === "active" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    setEditingActive(false)
+                    setLoadedDraftId(null)
+                  }}
+                >
+                  <X className="size-4" />
+                  <span>取消编辑</span>
+                </Button>
+              ) : null}
             </div>
           </CardContent>
         </Card>
@@ -779,9 +1024,26 @@ export default function WorkbenchInventoryDemands({
                   build × {selectedDemand.buildQuantity} · {selectedDemand.lines.length} 条需求行
                 </p>
               </div>
-              <Badge variant={STATUS_VARIANTS[selectedDemand.status]}>
-                {STATUS_LABELS[selectedDemand.status]}
-              </Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedDemand.status === "active" ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => {
+                      setLoadedDraftId(null)
+                      setEditingActive(true)
+                    }}
+                  >
+                    <Save className="size-4" />
+                    <span>编辑需求</span>
+                  </Button>
+                ) : null}
+                <Badge variant={STATUS_VARIANTS[selectedDemand.status]}>
+                  {STATUS_LABELS[selectedDemand.status]}
+                </Badge>
+              </div>
             </div>
           </CardHeader>
           <CardContent className="grid gap-4">
@@ -806,7 +1068,7 @@ export default function WorkbenchInventoryDemands({
                   </tr>
                 </thead>
                 <tbody>
-                  {selectedDemand.lines.map((line) => {
+                  {visibleDemandLines.map((line) => {
                     const material = line.materialId ? materialMap.get(line.materialId) : null
                     const reserved = material
                       ? getInventoryReservedQuantity(demands, material.id)
@@ -826,6 +1088,9 @@ export default function WorkbenchInventoryDemands({
                                 : material
                                   ? line.packageName || "未填写封装"
                                   : "物料不存在"}
+                              {line.lastReservationChangedAt
+                                ? ` · 最近预留变化 ${line.lastReservationChangedAt}${line.lastReservationChangedBy ? `（${line.lastReservationChangedBy}）` : ""}`
+                                : ""}
                             </small>
                           </span>
                         </th>
@@ -901,6 +1166,34 @@ export default function WorkbenchInventoryDemands({
                 </tbody>
               </table>
             </section>
+            {linePageCount > 1 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || safeLinePage <= 0}
+                  onClick={() => setLinePage((current) => Math.max(0, current - 1))}
+                >
+                  <ChevronLeft className="size-4" />
+                  上一页
+                </Button>
+                <span>
+                  第 {safeLinePage + 1} / {linePageCount} 页 · 共 {selectedDemand.lines.length}{" "}
+                  条需求行
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || safeLinePage >= linePageCount - 1}
+                  onClick={() => setLinePage((current) => current + 1)}
+                >
+                  下一页
+                  <ChevronRight className="size-4" />
+                </Button>
+              </div>
+            ) : null}
             {selectedDemand.status === "active" ? (
               <div className="flex flex-wrap gap-2">
                 <Button

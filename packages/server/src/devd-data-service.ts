@@ -35,6 +35,7 @@ import {
   sortInventoryAdjustmentsNewestFirst,
   sortInventoryDemandsNewestFirst,
   sortInventoryMaterialsByName,
+  updateInventoryDemand,
   validateInventoryAdjustmentLinks,
   validateInventoryDemands,
 } from "@tuckmark/inventory"
@@ -569,6 +570,8 @@ const inventoryMutationArgsSchemas = {
         requiredQuantity: z.number().int().positive().optional(),
       })
     ),
+    actor: dataIdentifierSchema.optional(),
+    confirmReservationRelease: z.boolean().optional(),
   }),
   "delete-demand": z.object({ demandId: dataIdentifierSchema }),
   "activate-demand": z.object({
@@ -1708,30 +1711,48 @@ export class DevdDataService {
       if (args.id && !existingDemand) {
         throw new DevdDataNotFoundError("Demand was not found.")
       }
-      if (existingDemand && existingDemand.status !== "draft") {
-        throw new Error("Only draft demands can be edited.")
+      if (
+        existingDemand &&
+        existingDemand.status !== "draft" &&
+        existingDemand.status !== "active"
+      ) {
+        throw new Error("Only draft or active demands can be edited.")
       }
       const id = args.id ?? `inventory-demand-${randomUUID()}`
-      const input: InventoryDemandDraftInput = {
-        id,
-        name: args.name,
-        source: args.source ?? existingDemand?.source ?? null,
-        buildQuantity: args.buildQuantity ?? existingDemand?.buildQuantity ?? 1,
-        lines: args.lines.map((line: InventoryDemandSaveLineArgs) => ({
-          id: line.id ?? `inventory-demand-line-${randomUUID()}`,
-          materialId: line.materialId ?? null,
-          fullName: line.fullName,
-          packageName: line.packageName,
-          description: line.description,
-          deviceDetails: line.deviceDetails,
-          baseQuantity: line.baseQuantity,
-          quantityOverridden: line.quantityOverridden,
-          requiredQuantity: line.requiredQuantity,
-        })),
-        createdAt: existingDemand?.createdAt ?? now,
-        updatedAt: now,
-      }
-      const demand = createInventoryDemandDraft(input)
+      const lines = args.lines.map((line: InventoryDemandSaveLineArgs) => ({
+        id: line.id ?? `inventory-demand-line-${randomUUID()}`,
+        materialId: line.materialId ?? null,
+        fullName: line.fullName,
+        packageName: line.packageName,
+        description: line.description,
+        deviceDetails: line.deviceDetails,
+        baseQuantity: line.baseQuantity,
+        quantityOverridden: line.quantityOverridden,
+        requiredQuantity: line.requiredQuantity,
+      }))
+      const demand =
+        existingDemand?.status === "active"
+          ? updateInventoryDemand({
+              demand: existingDemand,
+              name: args.name,
+              source: args.source,
+              buildQuantity: args.buildQuantity,
+              lines,
+              materials,
+              demands,
+              actor: args.actor ?? "web",
+              now,
+              confirmReservationRelease: args.confirmReservationRelease,
+            })
+          : createInventoryDemandDraft({
+              id,
+              name: args.name,
+              source: args.source ?? existingDemand?.source ?? null,
+              buildQuantity: args.buildQuantity ?? existingDemand?.buildQuantity ?? 1,
+              lines,
+              createdAt: existingDemand?.createdAt ?? now,
+              updatedAt: now,
+            } satisfies InventoryDemandDraftInput)
       const nextDemands = existingDemand
         ? demands.map((item) => (item.id === demand.id ? demand : item))
         : [...demands, demand]

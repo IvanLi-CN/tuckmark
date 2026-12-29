@@ -433,6 +433,167 @@ export type InventoryDemandDraftInput = {
   updatedAt?: string
 }
 
+export class InventoryDemandConfirmationRequiredError extends Error {
+  readonly code = "confirmation-required" as const
+  readonly releaseQuantity: number
+
+  constructor(message: string, releaseQuantity: number) {
+    super(message)
+    this.name = "InventoryDemandConfirmationRequiredError"
+    this.releaseQuantity = releaseQuantity
+  }
+}
+
+export type InventoryDemandUpdateLineInput = InventoryDemandDraftLineInput
+
+export function updateInventoryDemand(args: {
+  demand: InventoryDemand
+  name?: string
+  source?: string | null
+  buildQuantity?: number
+  lines: InventoryDemandUpdateLineInput[]
+  materials: readonly InventoryMaterial[]
+  demands: readonly InventoryDemand[]
+  actor: string
+  now?: string
+  confirmReservationRelease?: boolean
+}): InventoryDemand {
+  const now = args.now ?? new Date().toISOString()
+  const demand = inventoryDemandSchema.parse(args.demand)
+  if (demand.status === "completed" || demand.status === "cancelled") {
+    throw new Error("已完成或已取消的需求单不能编辑。")
+  }
+  const buildQuantity = args.buildQuantity ?? demand.buildQuantity
+  if (!Number.isSafeInteger(buildQuantity) || buildQuantity < 1) {
+    throw new Error("需求单 buildQuantity 必须是正整数。")
+  }
+  const name = (args.name ?? demand.name).trim()
+  if (!name) {
+    throw new Error("需求单名称不能为空。")
+  }
+  const source = args.source === undefined ? (demand.source ?? null) : args.source?.trim() || null
+  const existingById = new Map(demand.lines.map((line) => [line.id, line] as const))
+  const seenIds = new Set<string>()
+  let releaseNeeded = 0
+  const lines = args.lines.map((input, index) => {
+    const id = input.id?.trim() ?? ""
+    if (!id) {
+      throw new Error(`第 ${index + 1} 个需求行缺少 ID。`)
+    }
+    if (seenIds.has(id)) {
+      throw new Error(`需求行 ID 重复：${id}。`)
+    }
+    seenIds.add(id)
+    const fullName = input.fullName.trim()
+    if (!fullName) {
+      throw new Error(`第 ${index + 1} 个需求行缺少名称。`)
+    }
+    if (!Number.isSafeInteger(input.baseQuantity) || input.baseQuantity < 1) {
+      throw new Error(`第 ${index + 1} 个需求行的每 build 数量必须是正整数。`)
+    }
+    const existing = existingById.get(id)
+    const quantityOverridden =
+      input.quantityOverridden ??
+      (input.requiredQuantity !== undefined ? true : (existing?.quantityOverridden ?? false))
+    const requiredQuantity = quantityOverridden
+      ? (input.requiredQuantity ?? existing?.requiredQuantity ?? input.baseQuantity * buildQuantity)
+      : input.baseQuantity * buildQuantity
+    if (!Number.isSafeInteger(requiredQuantity) || requiredQuantity < 1) {
+      throw new Error(`第 ${index + 1} 个需求行的需求数量必须是正整数。`)
+    }
+    const materialId = input.materialId?.trim() || null
+    if (!existing) {
+      return inventoryDemandLineSchema.parse({
+        id,
+        demandId: demand.id,
+        materialId,
+        fullName,
+        packageName: input.packageName?.trim() || undefined,
+        description: input.description?.trim() ?? "",
+        deviceDetails: input.deviceDetails?.trim() ?? "",
+        baseQuantity: input.baseQuantity,
+        quantityOverridden,
+        requiredQuantity,
+        fulfilledQuantity: 0,
+        activeReservedQuantity: 0,
+        releasedQuantity: 0,
+        createdAt: now,
+        updatedAt: now,
+      })
+    }
+    if (requiredQuantity < existing.fulfilledQuantity) {
+      throw new Error(
+        `第 ${index + 1} 个需求行的需求数量不能低于已消耗 ${existing.fulfilledQuantity}。`
+      )
+    }
+    if (materialId !== existing.materialId && existing.fulfilledQuantity > 0) {
+      throw new Error(`第 ${index + 1} 个需求行已有消耗，不能改绑物料。`)
+    }
+    let activeReservedQuantity = existing.activeReservedQuantity
+    let releasedQuantity = existing.releasedQuantity
+    let lastReservationChangedAt = existing.lastReservationChangedAt ?? null
+    let lastReservationChangedBy = existing.lastReservationChangedBy ?? null
+    if (materialId !== existing.materialId && activeReservedQuantity > 0) {
+      releaseNeeded += activeReservedQuantity
+      releasedQuantity += activeReservedQuantity
+      activeReservedQuantity = 0
+      lastReservationChangedAt = now
+      lastReservationChangedBy = args.actor
+    }
+    const capacity = requiredQuantity - existing.fulfilledQuantity
+    if (activeReservedQuantity > capacity) {
+      const excess = activeReservedQuantity - capacity
+      releaseNeeded += excess
+      releasedQuantity += excess
+      activeReservedQuantity = capacity
+      lastReservationChangedAt = now
+      lastReservationChangedBy = args.actor
+    }
+    return inventoryDemandLineSchema.parse({
+      ...existing,
+      materialId,
+      fullName,
+      packageName: input.packageName?.trim() || undefined,
+      description: input.description?.trim() ?? "",
+      deviceDetails: input.deviceDetails?.trim() ?? "",
+      baseQuantity: input.baseQuantity,
+      quantityOverridden,
+      requiredQuantity,
+      activeReservedQuantity,
+      releasedQuantity,
+      lastReservationChangedAt,
+      lastReservationChangedBy,
+      updatedAt: now,
+    })
+  })
+  if (demand.status === "active") {
+    for (const existing of demand.lines) {
+      if (!seenIds.has(existing.id)) {
+        throw new Error("进行中的需求单不能移除需求行。")
+      }
+    }
+  }
+  if (releaseNeeded > 0 && !args.confirmReservationRelease) {
+    throw new InventoryDemandConfirmationRequiredError(
+      `此修改需要释放 ${releaseNeeded} 个有效预留，请确认后继续。`,
+      releaseNeeded
+    )
+  }
+  const next = inventoryDemandSchema.parse({
+    ...demand,
+    name,
+    source,
+    buildQuantity,
+    lines,
+    updatedAt: now,
+  })
+  const allDemands = args.demands.some((item) => item.id === demand.id)
+    ? args.demands.map((item) => (item.id === demand.id ? next : item))
+    : [...args.demands, next]
+  validateInventoryDemands(args.materials, allDemands)
+  return next
+}
+
 export function createInventoryDemandDraft(args: InventoryDemandDraftInput): InventoryDemand {
   const createdAt = args.createdAt ?? args.updatedAt ?? new Date().toISOString()
   const updatedAt = args.updatedAt ?? createdAt

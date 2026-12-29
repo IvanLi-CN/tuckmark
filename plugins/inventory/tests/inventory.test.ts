@@ -10,7 +10,9 @@ import {
   ensureInventoryMaterialActive,
   ensureInventoryMaterialDeletionAllowed,
   getInventoryAvailableQuantity,
+  InventoryDemandConfirmationRequiredError,
   inventoryMaterialSchema,
+  updateInventoryDemand,
 } from "../src/inventory.js"
 
 describe("inventory plugin", () => {
@@ -291,5 +293,161 @@ describe("inventory plugin", () => {
         ],
       })
     ).toThrow(/同一物料只能绑定一条需求行/)
+  })
+
+  it("edits active demand quantities, overrides, and requires confirmation to release reservations", () => {
+    const draft = createInventoryDemandDraft({
+      id: "demand-edit",
+      name: "可编辑需求",
+      buildQuantity: 2,
+      lines: [
+        {
+          id: "demand-edit-line-1",
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 3,
+        },
+      ],
+    })
+    const active = activateInventoryDemand({
+      demand: draft,
+      materials: [material],
+      demands: [draft],
+      actor: "web",
+      now: "2026-07-20T03:00:00.000Z",
+    })
+    expect(active.lines[0]?.requiredQuantity).toBe(6)
+    expect(active.lines[0]?.activeReservedQuantity).toBe(6)
+
+    const input = {
+      id: "demand-edit-line-1",
+      materialId: material.id,
+      fullName: material.fullName,
+      baseQuantity: 3,
+    }
+    expect(() =>
+      updateInventoryDemand({
+        demand: active,
+        buildQuantity: 1,
+        lines: [input],
+        materials: [material],
+        demands: [active],
+        actor: "web",
+        now: "2026-07-20T03:01:00.000Z",
+      })
+    ).toThrow(InventoryDemandConfirmationRequiredError)
+
+    const reduced = updateInventoryDemand({
+      demand: active,
+      buildQuantity: 1,
+      lines: [input],
+      materials: [material],
+      demands: [active],
+      actor: "web",
+      now: "2026-07-20T03:01:00.000Z",
+      confirmReservationRelease: true,
+    })
+    expect(reduced.lines[0]).toMatchObject({
+      requiredQuantity: 3,
+      activeReservedQuantity: 3,
+      releasedQuantity: 3,
+      lastReservationChangedBy: "web",
+    })
+
+    const overridden = updateInventoryDemand({
+      demand: reduced,
+      buildQuantity: 3,
+      lines: [{ ...input, quantityOverridden: true, requiredQuantity: 5 }],
+      materials: [material],
+      demands: [reduced],
+      actor: "web",
+      now: "2026-07-20T03:02:00.000Z",
+    })
+    expect(overridden.lines[0]).toMatchObject({
+      quantityOverridden: true,
+      requiredQuantity: 5,
+      activeReservedQuantity: 3,
+    })
+
+    const cleared = updateInventoryDemand({
+      demand: overridden,
+      buildQuantity: 3,
+      lines: [{ ...input, quantityOverridden: false }],
+      materials: [material],
+      demands: [overridden],
+      actor: "web",
+      now: "2026-07-20T03:03:00.000Z",
+    })
+    expect(cleared.lines[0]).toMatchObject({
+      quantityOverridden: false,
+      requiredQuantity: 9,
+      activeReservedQuantity: 3,
+    })
+  })
+
+  it("rebinds an active line only when it has no consumption and releases its reservation", () => {
+    const other = inventoryMaterialSchema.parse({
+      ...material,
+      id: "material-2",
+      fullName: "SECOND-PART",
+      currentQuantity: 4,
+    })
+    const draft = createInventoryDemandDraft({
+      id: "demand-rebind",
+      name: "改绑需求",
+      lines: [
+        {
+          id: "demand-rebind-line",
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 2,
+        },
+      ],
+    })
+    const active = activateInventoryDemand({
+      demand: draft,
+      materials: [material, other],
+      demands: [draft],
+      actor: "web",
+      now: "2026-07-20T04:00:00.000Z",
+    })
+    expect(active.lines[0]?.activeReservedQuantity).toBe(2)
+    expect(() =>
+      updateInventoryDemand({
+        demand: active,
+        lines: [
+          {
+            id: "demand-rebind-line",
+            materialId: other.id,
+            fullName: other.fullName,
+            baseQuantity: 2,
+          },
+        ],
+        materials: [material, other],
+        demands: [active],
+        actor: "web",
+      })
+    ).toThrow(InventoryDemandConfirmationRequiredError)
+    const rebound = updateInventoryDemand({
+      demand: active,
+      lines: [
+        {
+          id: "demand-rebind-line",
+          materialId: other.id,
+          fullName: other.fullName,
+          baseQuantity: 2,
+        },
+      ],
+      materials: [material, other],
+      demands: [active],
+      actor: "web",
+      confirmReservationRelease: true,
+      now: "2026-07-20T04:01:00.000Z",
+    })
+    expect(rebound.lines[0]).toMatchObject({
+      materialId: other.id,
+      activeReservedQuantity: 0,
+      releasedQuantity: 2,
+    })
   })
 })

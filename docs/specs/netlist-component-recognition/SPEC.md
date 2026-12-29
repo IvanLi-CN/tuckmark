@@ -201,6 +201,7 @@
 ## Visual Evidence
 
 - 本主题涉及助手候选审核、库存匹配与审批界面；UI 变更 MUST 按 `ui-visual-evidence` 产出浏览器截图或 Playwright 证据。
+- 网表候选审核（Storybook canvas，1280×1000，展示候选编辑、库存匹配、合并/拆分与双动作按钮）：![网表候选审核](./assets/netlist-candidates.png)
 
 ## References
 

@@ -347,4 +347,69 @@ describe("inventory-data-store", () => {
     const demands = await listInventoryDemands()
     expect(demands[0]?.status).toBe("cancelled")
   })
+
+  it("edits an active demand and requires confirmation before releasing reservations", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    const material = await saveInventoryMaterial({
+      fullName: "ACTIVE-EDIT-PART",
+      labelBindings: [],
+    })
+    await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input: { kind: "in", quantity: 10, note: "补货", actor: "web" },
+    })
+    const draft = await saveInventoryDemandDraft({
+      name: "可编辑需求",
+      buildQuantity: 2,
+      lines: [
+        {
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 2,
+        },
+      ],
+    })
+    const active = await activateInventoryDemandById(draft.id, "web")
+    const line = active.lines[0]
+    if (!line) throw new Error("missing active line")
+
+    await expect(
+      saveInventoryDemandDraft({
+        id: active.id,
+        name: active.name,
+        buildQuantity: 1,
+        lines: [
+          {
+            id: line.id,
+            materialId: material.id,
+            fullName: material.fullName,
+            baseQuantity: 2,
+          },
+        ],
+        actor: "web",
+      })
+    ).rejects.toThrow(/需要释放 2 个有效预留/)
+
+    const reduced = await saveInventoryDemandDraft({
+      id: active.id,
+      name: active.name,
+      buildQuantity: 1,
+      lines: [
+        {
+          id: line.id,
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 2,
+        },
+      ],
+      actor: "web",
+      confirmReservationRelease: true,
+    })
+    expect(reduced.status).toBe("active")
+    expect(reduced.lines[0]).toMatchObject({
+      requiredQuantity: 2,
+      activeReservedQuantity: 2,
+      releasedQuantity: 2,
+    })
+  })
 })

@@ -51,10 +51,12 @@ describe("assistant attachments", () => {
 
   it("keeps netlist text above the generic 40k attachment cap", async () => {
     const text = "R1 10k 0603\n".repeat(5_000)
-    const attachment = await readAttachment(new File([text], "board.net", { type: "" }))
-    expect(attachment.truncated).toBe(false)
-    expect(attachment.text?.length).toBe(text.length)
-    expect(composeMessageText("", [attachment])).toContain("R1 10k 0603")
+    for (const name of ["board.net", "board.xml", "board.json", "board.txt"]) {
+      const attachment = await readAttachment(new File([text], name, { type: "" }))
+      expect(attachment.truncated).toBe(false)
+      expect(attachment.text?.length).toBe(text.length)
+      expect(composeMessageText("", [attachment])).toContain("R1 10k 0603")
+    }
   })
 
   it("compacts EasyEDA .enet netlists into grouped component lines", async () => {
@@ -212,7 +214,7 @@ describe("assistant attachments", () => {
       AssistantAttachmentError
     )
     await expect(readAttachment(new File(["x"], "old.xls", { type: "" }))).rejects.toThrow(
-      /另存为 \.xlsx 或 \.csv/
+      /另存为文本网表\/CSV\/XLSX 或上传图片/
     )
   })
 
@@ -224,7 +226,7 @@ describe("assistant attachments", () => {
 
   it("caps extracted text per file", async () => {
     const attachment = await readAttachment(
-      new File(["a".repeat(ATTACHMENT_LIMITS.maxTextCharsPerFile + 500)], "long.txt")
+      new File(["a".repeat(ATTACHMENT_LIMITS.maxTextCharsPerFile + 500)], "long.md")
     )
     expect(attachment.truncated).toBe(true)
     expect(attachment.text).toContain("已截断")

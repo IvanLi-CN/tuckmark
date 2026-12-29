@@ -51,10 +51,17 @@ const NETLIST_EXTENSIONS: Readonly<Record<string, true>> = {
   cir: true,
   sp: true,
   spice: true,
+  xml: true,
+  json: true,
+  txt: true,
 }
 
 function isNetlistName(name: string): boolean {
   return NETLIST_EXTENSIONS[extensionOf(name)] === true
+}
+
+export function isNetlistAttachmentName(name: string): boolean {
+  return isNetlistName(name)
 }
 
 const TEXT_EXTENSIONS = new Set([
@@ -107,7 +114,9 @@ function classify(name: string, mediaType: string): AssistantAttachmentKind {
     return "spreadsheet"
   }
   if (LEGACY_SPREADSHEET_EXTENSIONS.has(extension)) {
-    throw new AssistantAttachmentError(`暂不支持 .${extension}，请另存为 .xlsx 或 .csv 后再上传。`)
+    throw new AssistantAttachmentError(
+      `暂不支持 .${extension}，请另存为文本网表/CSV/XLSX 或上传图片后再试。`
+    )
   }
   if (IMAGE_EXTENSIONS.has(extension)) {
     return "image"
@@ -130,7 +139,9 @@ function classify(name: string, mediaType: string): AssistantAttachmentKind {
     return "text"
   }
   throw new AssistantAttachmentError(
-    extension ? `暂不支持 .${extension} 文件。` : "暂不支持该文件类型。"
+    extension
+      ? `暂不支持 .${extension} 文件。请另存为文本网表/CSV/XLSX 或上传图片后再试。`
+      : "暂不支持该文件类型。请另存为文本网表/CSV/XLSX 或上传图片后再试。"
   )
 }
 
@@ -622,7 +633,11 @@ async function readPdf(file: File, limit: number) {
     totalPages > PDF_MAX_PAGES
       ? `（共 ${totalPages} 页，仅解析前 ${PDF_MAX_PAGES} 页）`
       : `（共 ${totalPages} 页）`
-  return capText(`${header}\n${body}`, limit)
+  const capped = capText(`${header}\n${body}`, limit)
+  return {
+    ...capped,
+    truncated: capped.truncated || totalPages > PDF_MAX_PAGES,
+  }
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -657,7 +672,9 @@ export async function readAttachment(file: File): Promise<AssistantAttachment> {
   const mediaType = resolveMediaType(name, file.type, kind)
   const limit = isNetlistName(name)
     ? ATTACHMENT_LIMITS.maxNetlistCharsPerFile
-    : ATTACHMENT_LIMITS.maxTextCharsPerFile
+    : kind === "pdf" || kind === "spreadsheet"
+      ? ATTACHMENT_LIMITS.maxNetlistCharsPerFile
+      : ATTACHMENT_LIMITS.maxTextCharsPerFile
   const parsed =
     kind === "image"
       ? { text: null, dataUrl: await readDataUrl(file, mediaType), truncated: false }
@@ -728,7 +745,12 @@ export function composeMessageText(
   attachments: readonly AssistantAttachment[]
 ): string {
   const totalChars = attachmentCharCount(attachments)
-  const limit = attachments.some((attachment) => isNetlistName(attachment.name))
+  const limit = attachments.some(
+    (attachment) =>
+      attachment.kind === "pdf" ||
+      attachment.kind === "spreadsheet" ||
+      isNetlistName(attachment.name)
+  )
     ? ATTACHMENT_LIMITS.maxNetlistCharsTotal
     : ATTACHMENT_LIMITS.maxTextCharsTotal
   if (totalChars > limit) {

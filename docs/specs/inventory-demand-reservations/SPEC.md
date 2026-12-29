@@ -190,6 +190,7 @@
 - 需求单列表（Storybook canvas，1280×900）：![需求单列表](./assets/demand-list.png)
 - 需求草稿详情（Storybook canvas，1280×900）：![需求草稿详情](./assets/demand-draft-detail.png)
 - 需求执行详情（Storybook canvas，1280×900，play 验证数量输入与关联出库按钮）：![需求执行详情](./assets/demand-active-detail.png)
+- 活跃需求编辑（Storybook canvas，1280×1000，play 验证编辑入口、覆盖数量与保存修改）：![活跃需求编辑](./assets/demand-active-edit.png)
 
 ## References
 

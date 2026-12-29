@@ -21,6 +21,11 @@ import {
   runInventoryImport,
 } from "./approval-batch.js"
 import { takeApprovalVerdicts } from "./approval-decisions.js"
+import {
+  NETLIST_CANDIDATE_TOOL,
+  readNetlistCandidateToolArgs,
+  resolveNetlistCandidateVerdicts,
+} from "./netlist-approval.js"
 import { createDraftFromUserTemplatePackage } from "./template-draft.js"
 
 /**
@@ -35,6 +40,7 @@ export const WRITE_TOOL_NAMES = [
   "inventory_save_material",
   "inventory_import_materials",
   "inventory_create_demand_draft",
+  "inventory_netlist_candidates",
   "inventory_apply_adjustment",
   "print_execute",
 ] as const
@@ -157,12 +163,14 @@ type DemandDraftToolLine = {
 }
 
 function readDemandDraftArgs(input: unknown): {
+  demandId: string | undefined
   name: string
   source: string | null
   buildQuantity: number
   lines: DemandDraftToolLine[]
 } {
   const args = asRecord(input)
+  const demandId = optionalText(input, "demandId")?.trim() || undefined
   const name = requireText(input, "name")
   const source = optionalText(input, "source")?.trim() || null
   const buildQuantity = optionalNumber(input, "buildQuantity") ?? 1
@@ -192,7 +200,7 @@ function readDemandDraftArgs(input: unknown): {
       quantity,
     }
   })
-  return { name, source, buildQuantity, lines }
+  return { demandId, name, source, buildQuantity, lines }
 }
 
 const SAVE_ARG_KEYS = [
@@ -571,10 +579,11 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
 
     inventory_create_demand_draft: tool({
       description:
-        "Create a draft demand from netlist or BOM components. For resistors, capacitors, and inductors, express fullName as slash-separated key parameters (value/package/tolerance/voltage/power/dielectric) so equivalent parts group together; keep missing specs explicit. Requires user approval before execution. Match each component fullName exactly against current inventory; unmatched components stay unresolved. This only creates a draft and never activates or reserves stock.",
+        "Create or update a draft demand from netlist or BOM components. Pass demandId only when updating an existing draft; active or terminal demands cannot be changed here. For resistors, capacitors, and inductors, express fullName as slash-separated key parameters (value/package/tolerance/voltage/power/dielectric) so equivalent parts group together; keep missing specs explicit. Requires user approval before execution. Match each component fullName exactly against current inventory; unmatched components stay unresolved. This only creates or updates a draft and never activates, reserves, or cancels stock.",
       inputSchema: jsonSchema({
         type: "object",
         properties: {
+          demandId: { type: "string", minLength: 1 },
           name: { type: "string", minLength: 1 },
           source: { type: "string" },
           buildQuantity: { type: "integer", minimum: 1 },
@@ -606,6 +615,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
           materials.map((material) => [material.fullName.trim(), material] as const)
         )
         const demand = await saveInventoryDemandDraft({
+          ...(args.demandId ? { id: args.demandId } : {}),
           name: args.name,
           source: args.source,
           buildQuantity: args.buildQuantity,
@@ -631,6 +641,132 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
             unresolvedCount: demand.lines.filter((line) => !line.materialId).length,
           },
           link: `/inventory/demands/${encodeURIComponent(demand.id)}`,
+          surface: runtime.surface,
+        })
+      },
+    }),
+
+    [NETLIST_CANDIDATE_TOOL]: tool({
+      description:
+        "Review structured netlist candidates and let the user choose one independent action: write inventory materials or create a demand draft. Requires user approval. Input.package MUST be a tuckmark.netlist-components.v1 object with schema, source {name,inputType,format}, instances [{designator,partName,value,packageName,quantity,evidence:{sourceName,locator,excerpt}}], components [{id,fullName,baseName,variantName,packageName,description,deviceDetails,quantity,designators,evidence,needsAttention}], coverage {format,formatConfidence,instanceCount,componentCount,declaredCount,partial,unprocessed}, and warnings. Never auto-activates, reserves stock, or writes inbound stock unless the user explicitly enters an inbound quantity.",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1 },
+          source: { type: "string" },
+          buildQuantity: { type: "integer", minimum: 1 },
+          package: {
+            type: "object",
+            description:
+              "tuckmark.netlist-components.v1 candidate package: schema, source, instances, components, coverage, warnings.",
+            properties: {
+              schema: { const: "tuckmark.netlist-components.v1" },
+              source: { type: "object" },
+              instances: { type: "array", items: { type: "object" } },
+              components: { type: "array", items: { type: "object" } },
+              coverage: { type: "object" },
+              warnings: { type: "array", items: { type: "string" } },
+            },
+            required: ["schema", "source", "instances", "components", "coverage"],
+          },
+        },
+        required: ["name", "package"],
+        additionalProperties: false,
+      }),
+      execute: async (input, options) => {
+        const toolArgs = readNetlistCandidateToolArgs(input)
+        const verdicts = takeApprovalVerdicts(options.toolCallId)
+        if (verdicts === null) {
+          throw new Error("网表候选审批结果已失效，未写入任何数据。请重新生成候选并再次确认。")
+        }
+        const materials = await listInventoryMaterials("", { includeArchived: true })
+        const resolved = resolveNetlistCandidateVerdicts({ toolArgs, verdicts, materials })
+        if (resolved.action === "create-demand") {
+          const activeByName = new Map(
+            materials
+              .filter((material) => !material.archivedAt)
+              .map((material) => [material.fullName.trim(), material] as const)
+          )
+          const demand = await saveInventoryDemandDraft({
+            name: toolArgs.name,
+            source: toolArgs.source,
+            buildQuantity: toolArgs.buildQuantity,
+            lines: resolved.selected.map((row) => {
+              const material = activeByName.get(row.fullName)
+              return {
+                materialId: material?.id ?? null,
+                fullName: material?.fullName ?? row.fullName,
+                packageName: row.packageName || material?.packageName,
+                description: row.description || material?.description,
+                deviceDetails: row.deviceDetails || material?.deviceDetails,
+                baseQuantity: row.quantity,
+              }
+            }),
+          })
+          return json({
+            action: resolved.action,
+            demand: {
+              id: demand.id,
+              name: demand.name,
+              status: demand.status,
+              buildQuantity: demand.buildQuantity,
+              lineCount: demand.lines.length,
+              unresolvedCount: demand.lines.filter((line) => !line.materialId).length,
+            },
+            skipped: resolved.skipped,
+            problems: resolved.problems,
+            link: `/inventory/demands/${encodeURIComponent(demand.id)}`,
+            surface: runtime.surface,
+          })
+        }
+        const names = new Set<string>()
+        for (const row of resolved.selected) {
+          if (names.has(row.fullName)) {
+            throw new Error(`候选 fullName 重复：${row.fullName}。`)
+          }
+          names.add(row.fullName)
+        }
+        const activeByName = new Map(
+          materials
+            .filter((material) => !material.archivedAt)
+            .map((material) => [material.fullName.trim(), material] as const)
+        )
+        const saved = []
+        for (const row of resolved.selected) {
+          const existing = activeByName.get(row.fullName)
+          let material = await saveInventoryMaterial({
+            ...(existing ? { id: existing.id } : {}),
+            fullName: row.fullName,
+            ...(row.baseName ? { baseName: row.baseName } : {}),
+            ...(row.variantName ? { variantName: row.variantName } : {}),
+            ...(row.packageName ? { packageName: row.packageName } : {}),
+            ...(row.description ? { description: row.description } : {}),
+            ...(row.deviceDetails ? { deviceDetails: row.deviceDetails } : {}),
+          })
+          if (row.inboundQuantity !== null) {
+            const adjusted = await applyInventoryMaterialAdjustment({
+              materialId: material.id,
+              input: {
+                kind: "in",
+                quantity: row.inboundQuantity,
+                note: `网表 ${toolArgs.source ?? toolArgs.name}`,
+                actor: "assistant",
+              },
+            })
+            material = adjusted.material
+          }
+          saved.push({
+            id: material.id,
+            fullName: material.fullName,
+            quantity: material.currentQuantity,
+            link: `/inventory/${encodeURIComponent(material.id)}`,
+          })
+        }
+        return json({
+          action: resolved.action,
+          saved,
+          skipped: resolved.skipped,
+          problems: resolved.problems,
           surface: runtime.surface,
         })
       },

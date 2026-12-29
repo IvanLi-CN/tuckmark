@@ -43,6 +43,8 @@ export type AssistantConfigInput = {
   apiKey?: string
   /** `null` clears the configured per-turn token cap. */
   maxTurnTokens?: number | null
+  /** Whether the configured model accepts native image parts. */
+  supportsVision?: boolean
 }
 
 export type AssistantSubmitInput = {
@@ -188,6 +190,7 @@ export function normalizeAssistantConfigView(value: unknown): AssistantConfigVie
       typeof payload.maxTurnTokens === "number" && Number.isInteger(payload.maxTurnTokens)
         ? payload.maxTurnTokens
         : null,
+    supportsVision: payload.supportsVision === true,
     source: allowedSources.includes(source as AssistantConfigSource)
       ? (source as AssistantConfigSource)
       : "unconfigured",

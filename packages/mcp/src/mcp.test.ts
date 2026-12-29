@@ -4,7 +4,12 @@ import path from "node:path"
 import type { PreviewArtifact } from "@tuckmark/core"
 import { afterEach, describe, expect, it } from "vitest"
 
-import { createServer, type McpService, type McpTemplateDataService } from "./index.js"
+import {
+  createServer,
+  type McpInventoryDataService,
+  type McpService,
+  type McpTemplateDataService,
+} from "./index.js"
 
 const cleanupPaths: string[] = []
 
@@ -264,6 +269,70 @@ describe("mcp", () => {
     )
     expect(renamed).toMatchObject({ structuredContent: { templateId: "user-template" } })
     expect(calls).toEqual(["rename"])
+  })
+
+  it("registers injected inventory demand tools", async () => {
+    const calls: string[] = []
+    const inventory: McpInventoryDataService = {
+      listDemands: async () => [{ id: "demand-1", name: "Board", status: "draft" }],
+      saveDemand: async (args) => {
+        calls.push("save")
+        return { id: "demand-1", name: args.name, status: "draft" }
+      },
+      deleteDemand: async () => {
+        calls.push("delete")
+      },
+      activateDemand: async (demandId) => {
+        calls.push("activate")
+        return { id: demandId, status: "active" }
+      },
+      adjustReservation: async (args) => {
+        calls.push("reserve")
+        return { id: args.demandId, status: "active" }
+      },
+      completeDemand: async (args) => {
+        calls.push("complete")
+        return { id: args.demandId, status: "completed" }
+      },
+      cancelDemand: async (demandId) => {
+        calls.push("cancel")
+        return { id: demandId, status: "cancelled" }
+      },
+    }
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-mcp-inventory-"))
+    cleanupPaths.push(root)
+    const server = createServer(new FakeMcpService(createArtifact(root)), undefined, inventory)
+    const registeredTools = (
+      server as unknown as {
+        _registeredTools: Record<string, { handler: (...args: unknown[]) => Promise<unknown> }>
+      }
+    )._registeredTools
+    for (const name of [
+      "inventory_demand_list",
+      "inventory_demand_get",
+      "inventory_demand_save",
+      "inventory_demand_delete",
+      "inventory_demand_activate",
+      "inventory_demand_adjust_reservation",
+      "inventory_demand_complete",
+      "inventory_demand_cancel",
+    ]) {
+      expect(registeredTools).toHaveProperty(name)
+    }
+    const saved = await registeredTools.inventory_demand_save?.handler(
+      {
+        name: "Board",
+        lines: [{ fullName: "10kΩ/0402", baseQuantity: 1 }],
+      },
+      {} as never
+    )
+    expect(saved).toMatchObject({ structuredContent: { id: "demand-1", status: "draft" } })
+    const activated = await registeredTools.inventory_demand_activate?.handler(
+      { demandId: "demand-1" },
+      {} as never
+    )
+    expect(activated).toMatchObject({ structuredContent: { status: "active" } })
+    expect(calls).toEqual(["save", "activate"])
   })
 
   it("registers template preview and artifact print tools on the shared service", async () => {

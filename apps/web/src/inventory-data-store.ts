@@ -22,6 +22,7 @@ import {
   sortInventoryAdjustmentsNewestFirst,
   sortInventoryDemandsNewestFirst,
   sortInventoryMaterialsByName,
+  updateInventoryDemand,
   validateInventoryDemands,
 } from "@tuckmark/inventory"
 import { getSharedCrossTabCoordinator } from "./cross-tab-coordinator.js"
@@ -75,6 +76,8 @@ export type InventoryDemandSaveArgs = {
     quantityOverridden?: boolean
     requiredQuantity?: number
   }>
+  actor?: string
+  confirmReservationRelease?: boolean
 }
 
 type ListInventoryMaterialsOptions = {
@@ -415,10 +418,27 @@ async function saveInventoryDemandInternal(
     if (args.id && !existing) {
       throw new Error("需求单不存在。")
     }
-    if (existing && existing.status !== "draft") {
-      throw new Error("只有草稿需求单可以编辑。")
+    if (existing && existing.status !== "draft" && existing.status !== "active") {
+      throw new Error("已完成或已取消的需求单不能编辑。")
     }
-    const next = buildInventoryDemandDraft(args, existing, now)
+    const next =
+      existing?.status === "active"
+        ? updateInventoryDemand({
+            demand: existing,
+            name: args.name,
+            source: args.source,
+            buildQuantity: args.buildQuantity,
+            lines: args.lines.map((line) => ({
+              ...line,
+              id: line.id ?? createId("inventory-demand-line"),
+            })),
+            materials,
+            demands,
+            actor: args.actor ?? "web",
+            now,
+            confirmReservationRelease: args.confirmReservationRelease,
+          })
+        : buildInventoryDemandDraft(args, existing, now)
     const nextDemands = existing
       ? demands.map((demand) => (demand.id === next.id ? next : demand))
       : [...demands, next]
@@ -433,10 +453,27 @@ async function saveInventoryDemandInternal(
   if (args.id && !existing) {
     throw new Error("需求单不存在。")
   }
-  if (existing && existing.status !== "draft") {
-    throw new Error("只有草稿需求单可以编辑。")
+  if (existing && existing.status !== "draft" && existing.status !== "active") {
+    throw new Error("已完成或已取消的需求单不能编辑。")
   }
-  const next = buildInventoryDemandDraft(args, existing, now)
+  const next =
+    existing?.status === "active"
+      ? updateInventoryDemand({
+          demand: existing,
+          name: args.name,
+          source: args.source,
+          buildQuantity: args.buildQuantity,
+          lines: args.lines.map((line) => ({
+            ...line,
+            id: line.id ?? createId("inventory-demand-line"),
+          })),
+          materials: snapshot.materials,
+          demands: snapshot.demands,
+          actor: args.actor ?? "web",
+          now,
+          confirmReservationRelease: args.confirmReservationRelease,
+        })
+      : buildInventoryDemandDraft(args, existing, now)
   const nextDemands = existing
     ? snapshot.demands.map((demand) => (demand.id === next.id ? next : demand))
     : [...snapshot.demands, next]

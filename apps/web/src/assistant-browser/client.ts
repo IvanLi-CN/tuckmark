@@ -36,6 +36,7 @@ import type {
 } from "../assistant-client.js"
 import { AssistantClientError } from "../assistant-client.js"
 import { isServerHttpDataSurface } from "../devd-data-client.js"
+import { listInventoryMaterials } from "../inventory-data-store.js"
 import { diagnostics } from "../logging/index.js"
 import { DIAGNOSTIC_CODES } from "../logging/types.js"
 import {
@@ -56,6 +57,11 @@ import type {
 } from "./contracts.js"
 import { randomId } from "./ids.js"
 import {
+  buildNetlistApprovalBatch,
+  NETLIST_CANDIDATE_TOOL,
+  readNetlistCandidateToolArgs,
+} from "./netlist-approval.js"
+import {
   AssistantProviderError,
   listBrowserModels,
   providerHost,
@@ -71,6 +77,7 @@ const WRITE_TOOL_TITLES: Record<string, string> = {
   inventory_save_material: "保存物料",
   inventory_import_materials: "批量导入物料",
   inventory_create_demand_draft: "生成需求草稿",
+  inventory_netlist_candidates: "网表候选审核",
   inventory_apply_adjustment: "库存调整",
   print_execute: "打印 artifact",
 }
@@ -292,6 +299,14 @@ function summaryForTool(tool: string, input: unknown): string {
       typeof args.source === "string" && args.source.trim() ? ` · ${args.source.trim()}` : ""
     return `${String(args.name ?? "需求草稿")} · ${lines} 行${source}`
   }
+  if (tool === NETLIST_CANDIDATE_TOOL) {
+    const pkg = asObject(args.package)
+    const components = Array.isArray(pkg.components) ? pkg.components.length : 0
+    const instances = Array.isArray(pkg.instances) ? pkg.instances.length : 0
+    const source =
+      typeof args.source === "string" && args.source.trim() ? ` · ${args.source.trim()}` : ""
+    return `${String(args.name ?? "网表候选")} · ${components} 个候选 / ${instances} 个实例${source}`
+  }
   if (tool === "inventory_apply_adjustment") {
     return `${String(args.kind ?? "调整")} · ${String(args.materialId ?? "物料")} · ${
       args.quantity ?? args.targetQuantity ?? "?"
@@ -326,18 +341,27 @@ function previewForTool(tool: string, input: unknown): AssistantApproval["previe
  * The approval card needs the rows before the tool runs, so they are built
  * here from the same parser the tool uses and persisted with the approval.
  */
-function batchForTool(tool: string, input: unknown): AssistantApprovalBatch | null {
-  if (tool !== "inventory_import_materials") {
-    return null
+async function batchForTool(tool: string, input: unknown): Promise<AssistantApprovalBatch | null> {
+  if (tool === "inventory_import_materials") {
+    try {
+      return buildInventoryImportBatch(
+        readInventoryImportItems(input),
+        readInventoryImportSource(input)
+      )
+    } catch {
+      return null
+    }
   }
-  try {
-    return buildInventoryImportBatch(
-      readInventoryImportItems(input),
-      readInventoryImportSource(input)
-    )
-  } catch {
-    return null
+  if (tool === NETLIST_CANDIDATE_TOOL) {
+    try {
+      const args = readNetlistCandidateToolArgs(input)
+      const materials = await listInventoryMaterials("", { includeArchived: true })
+      return buildNetlistApprovalBatch(args, materials)
+    } catch {
+      return null
+    }
   }
+  return null
 }
 
 function targetForTool(tool: string, surface: AssistantSurface): string {
@@ -907,7 +931,7 @@ export class BrowserAssistantClient implements AssistantClient {
           // The stored result is the tool's own outcome; an approval that was
           // only confirmed has none until the run reports back.
           result,
-          batch: batchForTool(tool, part.input),
+          batch: await batchForTool(tool, part.input),
         })
       }
     }
@@ -1066,6 +1090,7 @@ export class BrowserAssistantClient implements AssistantClient {
       apiKeyConfigured: Boolean(config?.apiKey),
       providerHost: providerHost(config?.baseUrl ?? null),
       maxTurnTokens: config?.maxTurnTokens ?? null,
+      supportsVision: config?.supportsVision ?? false,
       source: config ? "file" : "unconfigured",
     }
   }
@@ -1077,6 +1102,7 @@ export class BrowserAssistantClient implements AssistantClient {
       model: input.model.trim(),
       apiKey: input.apiKey?.trim() || existing?.apiKey || "",
       maxTurnTokens: input.maxTurnTokens ?? null,
+      supportsVision: input.supportsVision ?? existing?.supportsVision ?? false,
     }
     try {
       await this.store.saveProviderConfig(config)
@@ -1230,6 +1256,16 @@ export class BrowserAssistantClient implements AssistantClient {
       }
     }
     const attachments = input.attachments ?? []
+    if (attachments.some((attachment) => attachment.kind === "image")) {
+      const config = await this.store.getProviderConfig()
+      if (!config?.supportsVision) {
+        throw new AssistantClientError(
+          "invalid-request",
+          "当前模型未声明支持图片输入。请在系统设置中启用视觉能力，或改用文本网表/CSV/XLSX。",
+          false
+        )
+      }
+    }
     // Composing throws on an oversized attachment set: that is the user's own
     // error and must not be reported as a service failure, nor leave a job row
     // claiming a turn that never started.

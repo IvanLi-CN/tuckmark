@@ -112,7 +112,7 @@ export function readInventoryImportSource(input: unknown): string | null {
 export function buildInventoryImportBatch(
   items: readonly InventoryImportItem[],
   source: string | null
-): AssistantApprovalBatch {
+): Extract<AssistantApprovalBatch, { kind: "inventory-import" }> {
   return {
     kind: "inventory-import",
     source,
@@ -156,7 +156,7 @@ function cleanReason(value: string | null | undefined): string | null {
 
 /** Count the verdicts of one batch; rows without a verdict count as add. */
 export function tallyVerdicts(
-  items: readonly AssistantApprovalItem[],
+  items: readonly { readonly id: string }[],
   verdicts: readonly AssistantApprovalItemVerdict[]
 ): InventoryImportTally {
   const byItem = new Map(verdicts.map((verdict) => [verdict.itemId, verdict]))
@@ -292,7 +292,11 @@ export function describeVerdicts(
     return null
   }
   const tally = tallyVerdicts(batch.items, verdicts)
-  const labels = new Map(batch.items.map((item) => [item.id, item.label]))
+  const labels = new Map(
+    batch.kind === "netlist-candidates"
+      ? batch.items.map((item) => [item.id, item.fullName] as const)
+      : batch.items.map((item) => [item.id, item.label] as const)
+  )
   const details = verdicts
     .filter((verdict) => verdict.decision !== "add")
     .map((verdict) => {
@@ -302,7 +306,14 @@ export function describeVerdicts(
         ? `${label}（${verdict.decision === "skip" ? "跳过" : "有问题"}：${reason}）`
         : `${label}（${verdict.decision === "skip" ? "跳过" : "有问题"}）`
     })
-  const head = `用户逐项决定：新增 ${tally.add}，跳过 ${tally.skip}，有问题 ${tally.problem}`
+  const action = verdicts.find((verdict) => verdict.action)?.action
+  const actionLabel =
+    action === "create-demand"
+      ? "生成需求草稿"
+      : action === "write-materials"
+        ? "写入库存物料"
+        : null
+  const head = `用户逐项决定${actionLabel ? `（${actionLabel}）` : ""}：新增 ${tally.add}，跳过 ${tally.skip}，有问题 ${tally.problem}`
   // Every reason the user typed reaches the model: silently dropping the
   // tail used to make later problem rows look unchanged.
   return details.length === 0 ? head : `${head}；${details.join("；")}`

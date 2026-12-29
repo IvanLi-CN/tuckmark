@@ -361,3 +361,23 @@ export const DemandActiveDetail: Story = {
     await expect(await canvas.findByRole("button", { name: "关联出库" })).toBeVisible()
   },
 }
+
+export const DemandActiveEdit: Story = {
+  args: {
+    initialEntries: [`/inventory/demands/${demandActive.id}`],
+    storyStateOverrides: {
+      inventoryStoryState: {
+        configured: true,
+        materials: [materialOne, materialTwo],
+        adjustments: [],
+        demands: [demandActive],
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(await canvas.findByRole("button", { name: "编辑需求" }))
+    await expect(await canvas.findByText("编辑进行中的需求")).toBeVisible()
+    await expect(await canvas.findByRole("button", { name: "保存修改" })).toBeVisible()
+  },
+}
