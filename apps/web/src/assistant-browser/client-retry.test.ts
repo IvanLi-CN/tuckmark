@@ -11,7 +11,6 @@ const inventoryMocks = vi.hoisted(() => ({
   listInventoryDemands: vi.fn(),
   saveInventoryDemandDraft: vi.fn(),
   saveInventoryMaterial: vi.fn(),
-  applyInventoryMaterialBatch: vi.fn(),
   applyInventoryMaterialAdjustment: vi.fn(),
   readInventoryMaterial: vi.fn(),
 }))
@@ -21,7 +20,6 @@ vi.mock("../inventory-data-store.js", () => ({
   listInventoryDemands: inventoryMocks.listInventoryDemands,
   saveInventoryDemandDraft: inventoryMocks.saveInventoryDemandDraft,
   saveInventoryMaterial: inventoryMocks.saveInventoryMaterial,
-  applyInventoryMaterialBatch: inventoryMocks.applyInventoryMaterialBatch,
   applyInventoryMaterialAdjustment: inventoryMocks.applyInventoryMaterialAdjustment,
   readInventoryMaterial: inventoryMocks.readInventoryMaterial,
 }))
@@ -112,7 +110,6 @@ describe("browser assistant netlist retry", () => {
     inventoryMocks.listInventoryDemands.mockReset()
     inventoryMocks.saveInventoryDemandDraft.mockReset()
     inventoryMocks.saveInventoryMaterial.mockReset()
-    inventoryMocks.applyInventoryMaterialBatch.mockReset()
     inventoryMocks.applyInventoryMaterialAdjustment.mockReset()
     inventoryMocks.readInventoryMaterial.mockReset()
   })

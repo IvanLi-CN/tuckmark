@@ -187,59 +187,6 @@ export type InventoryImportOutcome = {
 }
 
 /**
- * Save every add row in one atomic batch.
- *
- * Unlike `runInventoryImport`, this refuses to leave a half-applied batch: the
- * caller supplies one storage transaction that either commits all add rows or
- * none. Skipped and problem rows are still returned with their reasons.
- */
-export async function runInventoryImportBatch(
-  items: readonly InventoryImportItem[],
-  verdicts: readonly AssistantApprovalItemVerdict[],
-  saveBatch: (
-    selected: readonly InventoryImportItem[]
-  ) => Promise<readonly { readonly id: string; readonly fullName: string }[]>
-): Promise<InventoryImportOutcome> {
-  const batch = buildInventoryImportBatch(items, null)
-  const byItem = verdictsByRow(batch.items, verdicts)
-  const selected: InventoryImportItem[] = []
-  const skipped: { label: string; reason: string | null }[] = []
-  const problems: { label: string; reason: string | null }[] = []
-  for (const [index, item] of items.entries()) {
-    const row = batch.items[index]
-    const verdict = byItem.get(row.id) ?? { itemId: row.id, decision: "add", reason: null }
-    const reason = cleanReason(verdict.reason)
-    if (verdict.decision === "skip") {
-      skipped.push({ label: row.label, reason })
-    } else if (verdict.decision === "problem") {
-      problems.push({ label: row.label, reason })
-    } else if (verdict.decision === "add") {
-      selected.push(item)
-    }
-  }
-  if (selected.length === 0) return { saved: [], skipped, problems }
-  let stored: readonly { readonly id: string; readonly fullName: string }[]
-  try {
-    stored = await saveBatch(selected)
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    throw new Error(`批量写入失败：${detail}。本批未写入任何物料。请核对物料列表后再决定是否重试。`)
-  }
-  if (stored.length !== selected.length) {
-    throw new Error(`批量写入返回了 ${stored.length} 项，预期 ${selected.length} 项。`)
-  }
-  return {
-    saved: stored.map((material, index) => ({
-      id: material.id,
-      fullName: material.fullName,
-      quantity: selected[index]?.quantity ?? null,
-    })),
-    skipped,
-    problems,
-  }
-}
-
-/**
  * Index the verdicts of one batch by row id, refusing anything that cannot
  * describe the rows on screen.
  *

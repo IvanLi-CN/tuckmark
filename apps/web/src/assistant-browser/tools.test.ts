@@ -36,19 +36,6 @@ const inventoryStore = vi.hoisted(() => ({
     },
     adjustment: { id: "adjustment-1" },
   })),
-  batch: vi.fn(
-    async (
-      items: Array<{
-        material: { id?: string; fullName: string }
-        inboundQuantity?: number | null
-      }>
-    ) =>
-      items.map((item) => ({
-        id: item.material.id ?? `material-${item.material.fullName}`,
-        fullName: item.material.fullName,
-        currentQuantity: item.inboundQuantity ?? 0,
-      }))
-  ),
   listDemands: vi.fn(
     async () => [] as Array<{ id: string; name: string; status: string; source: string | null }>
   ),
@@ -69,7 +56,6 @@ vi.mock("../inventory-data-store.js", () => ({
   saveInventoryMaterial: inventoryStore.save,
   saveInventoryDemandDraft: inventoryStore.saveDemand,
   applyInventoryMaterialAdjustment: inventoryStore.adjust,
-  applyInventoryMaterialBatch: inventoryStore.batch,
   listInventoryDemands: inventoryStore.listDemands,
   listInventoryMaterials: inventoryStore.list,
   readInventoryMaterial: vi.fn(async () => null),
@@ -217,6 +203,8 @@ describe("browser assistant tools", () => {
       getRuntimeStatus: async () => ({}),
     })
     setApprovalVerdicts("call-import", [])
+    inventoryStore.save.mockClear()
+    inventoryStore.adjust.mockClear()
     const execute = tools.inventory_import_materials?.execute as
       | ((input: unknown, options: unknown) => Promise<unknown>)
       | undefined
@@ -224,14 +212,16 @@ describe("browser assistant tools", () => {
       { source: "订单数据 (3).xlsx", items: [{ fullName: "TPS62933DRLR", quantity: 39 }] },
       { toolCallId: "call-import" }
     )
-    expect(inventoryStore.batch).toHaveBeenCalledWith([
-      {
-        material: { fullName: "TPS62933DRLR" },
-        inboundQuantity: 39,
+    expect(inventoryStore.save).toHaveBeenCalledWith({ fullName: "TPS62933DRLR" })
+    expect(inventoryStore.adjust).toHaveBeenCalledWith({
+      materialId: "material-TPS62933DRLR",
+      input: {
+        kind: "in",
+        quantity: 39,
         note: "订单数据 (3).xlsx",
         actor: "assistant",
       },
-    ])
+    })
     expect(result).toMatchObject({
       saved: [{ id: "material-TPS62933DRLR", fullName: "TPS62933DRLR", quantity: 39 }],
       counts: { saved: 1 },
@@ -432,6 +422,7 @@ describe("browser assistant tools", () => {
         action: "write-materials",
       },
     ])
+    inventoryStore.save.mockClear()
     inventoryStore.adjust.mockClear()
     const execute = tools.inventory_netlist_candidates?.execute as
       | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
@@ -440,12 +431,9 @@ describe("browser assistant tools", () => {
       { name: "控制板", package: packageValue },
       { toolCallId: "call-netlist-materials" }
     )
-    expect(inventoryStore.batch).toHaveBeenCalledWith([
-      expect.objectContaining({
-        material: expect.objectContaining({ fullName: "10kΩ/0402", packageName: "0402" }),
-        inboundQuantity: null,
-      }),
-    ])
+    expect(inventoryStore.save).toHaveBeenCalledWith(
+      expect.objectContaining({ fullName: "10kΩ/0402", packageName: "0402" })
+    )
     expect(inventoryStore.adjust).not.toHaveBeenCalled()
     expect(result).toMatchObject({ action: "write-materials" })
   })

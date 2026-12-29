@@ -165,7 +165,6 @@ export type RuntimeMutation = {
 export type InventoryMutation = {
   command:
     | "save-material"
-    | "apply-material-batch"
     | "archive-material"
     | "restore-material"
     | "delete-material"
@@ -545,27 +544,6 @@ const inventoryMutationArgsSchemas = {
     matrixCode: z.string().optional(),
     packagingRemark: z.string().optional(),
     labelBindings: z.array(inventoryTemplateBindingSchema).optional(),
-  }),
-  "apply-material-batch": z.object({
-    items: z.array(
-      z.object({
-        material: z.object({
-          id: dataIdentifierSchema.optional(),
-          fullName: dataIdentifierSchema,
-          baseName: z.string().optional(),
-          variantName: z.string().optional(),
-          packageName: z.string().optional(),
-          description: z.string().optional(),
-          deviceDetails: z.string().optional(),
-          matrixCode: z.string().optional(),
-          packagingRemark: z.string().optional(),
-          labelBindings: z.array(inventoryTemplateBindingSchema).optional(),
-        }),
-        inboundQuantity: z.number().int().positive().nullable().optional(),
-        note: z.string().optional(),
-        actor: dataIdentifierSchema.optional(),
-      })
-    ),
   }),
   "archive-material": materialReferenceArgsSchema,
   "restore-material": materialReferenceArgsSchema,
@@ -1652,65 +1630,7 @@ export class DevdDataService {
         : undefined
     const now = new Date().toISOString()
     let data: any = null
-    if (command === "apply-material-batch") {
-      const results: Array<{ id: string; fullName: string; currentQuantity: number }> = []
-      for (const item of args.items as Array<{
-        material: Record<string, any>
-        inboundQuantity?: number | null
-        note?: string
-        actor?: string
-      }>) {
-        const current = item.material.id
-          ? materials.find((entry) => entry.id === item.material.id)
-          : undefined
-        if (current) ensureInventoryMaterialActive(current, "编辑")
-        let material = inventoryMaterialSchema.parse({
-          ...current,
-          id: item.material.id ?? `inventory-material-${randomUUID()}`,
-          fullName: String(item.material.fullName).trim(),
-          baseName: item.material.baseName?.trim() || undefined,
-          variantName: item.material.variantName?.trim() || undefined,
-          packageName: item.material.packageName?.trim() || undefined,
-          description: item.material.description?.trim() ?? "",
-          deviceDetails: item.material.deviceDetails?.trim() ?? current?.deviceDetails ?? "",
-          matrixCode: item.material.matrixCode?.trim() || undefined,
-          packagingRemark: item.material.packagingRemark?.trim() ?? "",
-          currentQuantity: current?.currentQuantity ?? 0,
-          createdAt: current?.createdAt ?? now,
-          updatedAt: now,
-          archivedAt: current?.archivedAt ?? null,
-          labelBindings: item.material.labelBindings ?? current?.labelBindings ?? [],
-        })
-        this.ensureMaterialUnique(materials, material)
-        const index = materials.findIndex((entry) => entry.id === material.id)
-        if (index >= 0) materials[index] = material
-        else materials.push(material)
-        if (item.inboundQuantity !== undefined && item.inboundQuantity !== null) {
-          const adjusted = applyInventoryAdjustment({
-            material,
-            input: {
-              kind: "in",
-              quantity: item.inboundQuantity,
-              note: item.note ?? "",
-              actor: item.actor ?? "assistant",
-            },
-            adjustmentId: `inventory-adjustment-${randomUUID()}`,
-            demands,
-          })
-          material = adjusted.material
-          const materialIndex = materials.findIndex((entry) => entry.id === material.id)
-          if (materialIndex >= 0) materials[materialIndex] = material
-          adjustments.push(adjusted.adjustment)
-        }
-        results.push({
-          id: material.id,
-          fullName: material.fullName,
-          currentQuantity: material.currentQuantity,
-        })
-      }
-      validateInventoryDemands(materials, demands)
-      data = results
-    } else if (command === "save-material") {
+    if (command === "save-material") {
       if (existing) ensureInventoryMaterialActive(existing, "编辑")
       const material = inventoryMaterialSchema.parse({
         ...existing,

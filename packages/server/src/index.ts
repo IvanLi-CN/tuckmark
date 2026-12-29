@@ -401,7 +401,6 @@ const runtimeDataCommandSchema = z.enum([
 
 const inventoryDataCommandSchema = z.enum([
   "save-material",
-  "apply-material-batch",
   "archive-material",
   "restore-material",
   "delete-material",

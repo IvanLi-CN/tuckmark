@@ -5,7 +5,6 @@ import { parseUserTemplatePackage } from "../../../../packages/core/src/web.js"
 import type { ApiClient } from "../api-client.js"
 import {
   applyInventoryMaterialAdjustment,
-  applyInventoryMaterialBatch,
   type InventoryMaterialSaveArgs,
   listInventoryDemands,
   listInventoryMaterials,
@@ -20,7 +19,7 @@ import {
   type InventoryImportItem,
   readInventoryImportItems,
   readInventoryImportSource,
-  runInventoryImportBatch,
+  runInventoryImport,
 } from "./approval-batch.js"
 import { takeApprovalVerdicts } from "./approval-decisions.js"
 import {
@@ -539,18 +538,25 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         // A batch can stop halfway and the error names how far it got; the
         // verdicts are already gone, so retrying needs a fresh approval.
         const source = readInventoryImportSource(input)
-        const outcome = await runInventoryImportBatch(
+        const outcome = await runInventoryImport(
           items,
           verdicts,
-          async (selected) =>
-            await applyInventoryMaterialBatch(
-              selected.map((item) => ({
-                material: toInventorySaveArgs(item),
-                inboundQuantity: item.quantity,
+          (item) => saveInventoryMaterial(toInventorySaveArgs(item)),
+          async (item, material) => {
+            if (item.quantity === null) {
+              return material
+            }
+            const adjusted = await applyInventoryMaterialAdjustment({
+              materialId: material.id,
+              input: {
+                kind: "in",
+                quantity: item.quantity,
                 note: source ?? "",
                 actor: "assistant",
-              }))
-            )
+              },
+            })
+            return adjusted.material
+          }
         )
         return json({
           source,
@@ -737,32 +743,37 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
             .filter((material) => !material.archivedAt)
             .map((material) => [material.fullName.trim(), material] as const)
         )
-        const saved = (
-          await applyInventoryMaterialBatch(
-            resolved.selected.map((row) => {
-              const existing = activeByName.get(row.fullName)
-              return {
-                material: {
-                  ...(existing ? { id: existing.id } : {}),
-                  fullName: row.fullName,
-                  ...(row.baseName ? { baseName: row.baseName } : {}),
-                  ...(row.variantName ? { variantName: row.variantName } : {}),
-                  ...(row.packageName ? { packageName: row.packageName } : {}),
-                  ...(row.description ? { description: row.description } : {}),
-                  ...(row.deviceDetails ? { deviceDetails: row.deviceDetails } : {}),
-                },
-                inboundQuantity: row.inboundQuantity,
+        const saved = []
+        for (const row of resolved.selected) {
+          const existing = activeByName.get(row.fullName)
+          let material = await saveInventoryMaterial({
+            ...(existing ? { id: existing.id } : {}),
+            fullName: row.fullName,
+            ...(row.baseName ? { baseName: row.baseName } : {}),
+            ...(row.variantName ? { variantName: row.variantName } : {}),
+            ...(row.packageName ? { packageName: row.packageName } : {}),
+            ...(row.description ? { description: row.description } : {}),
+            ...(row.deviceDetails ? { deviceDetails: row.deviceDetails } : {}),
+          })
+          if (row.inboundQuantity !== null) {
+            const adjusted = await applyInventoryMaterialAdjustment({
+              materialId: material.id,
+              input: {
+                kind: "in",
+                quantity: row.inboundQuantity,
                 note: `网表 ${toolArgs.source ?? toolArgs.name}`,
                 actor: "assistant",
-              }
+              },
             })
-          )
-        ).map((material) => ({
-          id: material.id,
-          fullName: material.fullName,
-          quantity: material.currentQuantity,
-          link: `/inventory/${encodeURIComponent(material.id)}`,
-        }))
+            material = adjusted.material
+          }
+          saved.push({
+            id: material.id,
+            fullName: material.fullName,
+            quantity: material.currentQuantity,
+            link: `/inventory/${encodeURIComponent(material.id)}`,
+          })
+        }
         return json({
           action: resolved.action,
           saved,

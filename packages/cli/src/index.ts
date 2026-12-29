@@ -69,20 +69,6 @@ const inventoryLabelBindingSchema = z.array(
   })
 )
 
-const inventoryDemandLineInputSchema = z.array(
-  z.object({
-    id: z.string().min(1).optional(),
-    materialId: z.string().min(1).nullable().optional(),
-    fullName: z.string().min(1),
-    packageName: z.string().optional(),
-    description: z.string().optional(),
-    deviceDetails: z.string().optional(),
-    baseQuantity: z.number().int().positive(),
-    quantityOverridden: z.boolean().optional(),
-    requiredQuantity: z.number().int().positive().optional(),
-  })
-)
-
 async function main(): Promise<void> {
   switch (command) {
     case "--version":
@@ -169,17 +155,7 @@ function printHelp(): void {
       "  tuckmark agent-import wait --session <id> --instance <name> [--timeout-ms <ms>] [--credential-file <path>]",
       "  tuckmark agent-import fulfill --session <id> --event <id> --revision <n> --input <json> --instance <name> [--credential-file <path>]",
       "  tuckmark inventory delete --id <id> --instance <name>",
-      "  tuckmark inventory adjust --id <id> --instance <name> --kind <in|out|correction> [--quantity <n>] [--target-quantity <n>] [--note <text>] [--actor <name>]",
       "  tuckmark inventory adjust --id <id> --instance <name> --kind <in|out|correction> [--quantity <n>] [--target-quantity <n>] [--demand <id> --demand-line <id>] [--note <text>] [--actor <name>]",
-      "  tuckmark inventory demand list --instance <name>",
-      "  tuckmark inventory demand show --id <id> --instance <name>",
-      "  tuckmark inventory demand create --name <name> --lines <json> --instance <name> [--source <text>] [--build <n>]",
-      "  tuckmark inventory demand update --id <id> --instance <name> [--name <name>] [--source <text>] [--build <n>] [--lines <json>] [--confirm-release]",
-      "  tuckmark inventory demand activate --id <id> --instance <name> [--actor <name>]",
-      "  tuckmark inventory demand reserve --id <id> --line <lineId> --delta <n> --instance <name> [--actor <name>]",
-      "  tuckmark inventory demand complete --id <id> --instance <name> [--force] [--actor <name>]",
-      "  tuckmark inventory demand cancel --id <id> --instance <name> [--actor <name>]",
-      "  tuckmark inventory demand delete --id <id> --instance <name>",
       "  tuckmark inventory print --id <id> --binding <bindingId> --printer <printerId> --instance <name> [--printer-name <name>] [--quantity <n>] [--render-options <json>]",
       "  tuckmark config get-data-dir --instance <name>",
       "  tuckmark config set-data-dir --path <dir> --instance <name>",
@@ -1199,108 +1175,6 @@ async function handleInventoryCommand(args: string[]): Promise<void> {
       console.log(JSON.stringify({ instance: client.instance, result }, null, 2))
       return
     }
-    case "demand": {
-      const action = rest[0] ?? "list"
-      const demandArgs = rest.slice(1)
-      if (action === "list") {
-        const demands = await client.listDemands()
-        console.log(JSON.stringify({ instance: client.instance, demands }, null, 2))
-        return
-      }
-      if (action === "show") {
-        const demandId = requireFlag(demandArgs, "--id")
-        const demand = (await client.listDemands()).find((entry: any) => entry.id === demandId)
-        if (!demand) throw new Error(`Demand ${demandId} was not found.`)
-        console.log(JSON.stringify({ instance: client.instance, demand }, null, 2))
-        return
-      }
-      if (action === "create") {
-        const lines = parseJsonFlag(demandArgs, "--lines", inventoryDemandLineInputSchema)
-        if (!lines || lines.length === 0) {
-          throw new Error("Demand create requires --lines <json> with at least one line.")
-        }
-        const buildQuantity = parseIntegerFlag(demandArgs, "--build")
-        const demand = await client.inventoryCommand("save-demand", {
-          name: requireFlag(demandArgs, "--name"),
-          ...(parseFlag(demandArgs, "--source")
-            ? { source: requireFlag(demandArgs, "--source") }
-            : {}),
-          ...(buildQuantity !== undefined ? { buildQuantity } : {}),
-          lines,
-          actor: parseFlag(demandArgs, "--actor") ?? "cli",
-        })
-        console.log(JSON.stringify({ instance: client.instance, demand }, null, 2))
-        return
-      }
-      if (action === "update") {
-        const demandId = requireFlag(demandArgs, "--id")
-        const existing = (await client.listDemands()).find((entry: any) => entry.id === demandId)
-        if (!existing) throw new Error(`Demand ${demandId} was not found.`)
-        const lines =
-          parseJsonFlag(demandArgs, "--lines", inventoryDemandLineInputSchema) ?? existing.lines
-        const buildQuantity = parseIntegerFlag(demandArgs, "--build")
-        const demand = await client.inventoryCommand("save-demand", {
-          id: existing.id,
-          name: parseFlag(demandArgs, "--name") ?? existing.name,
-          source: parseFlag(demandArgs, "--source") ?? existing.source ?? null,
-          buildQuantity: buildQuantity ?? existing.buildQuantity,
-          lines,
-          actor: parseFlag(demandArgs, "--actor") ?? "cli",
-          ...(hasFlag(demandArgs, "--confirm-release") ? { confirmReservationRelease: true } : {}),
-        })
-        console.log(JSON.stringify({ instance: client.instance, demand }, null, 2))
-        return
-      }
-      if (action === "activate") {
-        const demand = await client.inventoryCommand("activate-demand", {
-          demandId: requireFlag(demandArgs, "--id"),
-          actor: parseFlag(demandArgs, "--actor") ?? "cli",
-        })
-        console.log(JSON.stringify({ instance: client.instance, demand }, null, 2))
-        return
-      }
-      if (action === "reserve") {
-        const delta = parseIntegerFlag(demandArgs, "--delta")
-        if (delta === undefined || delta === 0) {
-          throw new Error("Demand reserve requires a non-zero --delta.")
-        }
-        const demand = await client.inventoryCommand("adjust-reservation", {
-          demandId: requireFlag(demandArgs, "--id"),
-          lineId: requireFlag(demandArgs, "--line"),
-          delta,
-          actor: parseFlag(demandArgs, "--actor") ?? "cli",
-        })
-        console.log(JSON.stringify({ instance: client.instance, demand }, null, 2))
-        return
-      }
-      if (action === "complete") {
-        const demand = await client.inventoryCommand("complete-demand", {
-          demandId: requireFlag(demandArgs, "--id"),
-          actor: parseFlag(demandArgs, "--actor") ?? "cli",
-          ...(hasFlag(demandArgs, "--force") ? { force: true } : {}),
-        })
-        console.log(JSON.stringify({ instance: client.instance, demand }, null, 2))
-        return
-      }
-      if (action === "cancel") {
-        const demand = await client.inventoryCommand("cancel-demand", {
-          demandId: requireFlag(demandArgs, "--id"),
-          actor: parseFlag(demandArgs, "--actor") ?? "cli",
-        })
-        console.log(JSON.stringify({ instance: client.instance, demand }, null, 2))
-        return
-      }
-      if (action === "delete") {
-        await client.inventoryCommand("delete-demand", {
-          demandId: requireFlag(demandArgs, "--id"),
-        })
-        console.log(JSON.stringify({ ok: true, instance: client.instance }, null, 2))
-        return
-      }
-      throw new Error(
-        "inventory demand supports list, show, create, update, activate, reserve, complete, cancel, and delete."
-      )
-    }
     case "print": {
       const printerId = requireFlag(rest, "--printer")
       const printerName = parseFlag(rest, "--printer-name")
@@ -1319,7 +1193,7 @@ async function handleInventoryCommand(args: string[]): Promise<void> {
     }
     default:
       throw new Error(
-        "inventory supports list, show, create, update, archive, restore, delete, adjust, demand, and print."
+        "inventory supports list, show, create, update, archive, restore, delete, adjust, and print."
       )
   }
 }

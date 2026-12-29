@@ -60,19 +60,6 @@ export type InventoryMaterialSaveArgs = {
   labelBindings?: InventoryMaterial["labelBindings"]
 }
 
-export type InventoryMaterialBatchItem = {
-  readonly material: InventoryMaterialSaveArgs
-  readonly inboundQuantity?: number | null
-  readonly note?: string
-  readonly actor?: string
-}
-
-export type InventoryMaterialBatchResult = {
-  readonly id: string
-  readonly fullName: string
-  readonly currentQuantity: number
-}
-
 export type InventoryDemandSaveArgs = {
   id?: string
   name: string
@@ -690,140 +677,6 @@ function buildInventoryMaterial(
   })
 }
 
-function applyMaterialBatchToState(args: {
-  items: readonly InventoryMaterialBatchItem[]
-  materials: InventoryMaterial[]
-  adjustments: InventoryAdjustment[]
-  demands: readonly InventoryDemand[]
-  now: string
-}): {
-  materials: InventoryMaterial[]
-  adjustments: InventoryAdjustment[]
-  results: InventoryMaterialBatchResult[]
-} {
-  const materials = [...args.materials]
-  const adjustments = [...args.adjustments]
-  const results: InventoryMaterialBatchResult[] = []
-  for (const item of args.items) {
-    const existing = item.material.id
-      ? (materials.find((material) => material.id === item.material.id) ?? null)
-      : null
-    let material = buildInventoryMaterial(item.material, existing, args.now)
-    ensureMaterialUniqueness(materials, material)
-    const index = materials.findIndex((entry) => entry.id === material.id)
-    if (index >= 0) materials[index] = material
-    else materials.push(material)
-    if (item.inboundQuantity !== undefined && item.inboundQuantity !== null) {
-      const adjusted = applyInventoryAdjustment({
-        material,
-        input: {
-          kind: "in",
-          quantity: item.inboundQuantity,
-          note: item.note ?? "",
-          actor: item.actor ?? "assistant",
-        },
-        adjustmentId: createId("inventory-adjustment"),
-        demands: args.demands,
-      })
-      material = adjusted.material
-      const materialIndex = materials.findIndex((entry) => entry.id === material.id)
-      if (materialIndex >= 0) materials[materialIndex] = material
-      adjustments.unshift(adjusted.adjustment)
-    }
-    results.push({
-      id: material.id,
-      fullName: material.fullName,
-      currentQuantity: material.currentQuantity,
-    })
-  }
-  return { materials, adjustments, results }
-}
-
-async function applyInventoryMaterialBatchInternal(
-  items: readonly InventoryMaterialBatchItem[]
-): Promise<InventoryMaterialBatchResult[]> {
-  if (items.length === 0) return []
-  if (isServerHttpDataSurface()) {
-    return await devdDataClient.inventoryCommand<InventoryMaterialBatchResult[]>(
-      "apply-material-batch",
-      { items }
-    )
-  }
-  const persistence = await resolveInventoryPersistence()
-  const now = new Date().toISOString()
-  if (persistence.kind !== "data-directory") {
-    const snapshot = readBrowserLocalInventorySnapshot()
-    const next = applyMaterialBatchToState({
-      items,
-      materials: snapshot.materials,
-      adjustments: snapshot.adjustments,
-      demands: snapshot.demands,
-      now,
-    })
-    writeBrowserLocalInventorySnapshot({
-      materials: next.materials,
-      adjustments: next.adjustments,
-      demands: snapshot.demands,
-    })
-    return next.results
-  }
-
-  await recoverInventoryTransactions(persistence.handle)
-  const materials = await readInventoryEntries(
-    persistence.handle,
-    MATERIALS_ROOT,
-    parseInventoryMaterial
-  )
-  const adjustments = await readInventoryEntries(
-    persistence.handle,
-    ADJUSTMENTS_ROOT,
-    parseInventoryAdjustment
-  )
-  const demands = await readInventoryEntries(persistence.handle, DEMANDS_ROOT, parseInventoryDemand)
-  const next = applyMaterialBatchToState({ items, materials, adjustments, demands, now })
-  const touchedMaterialIds = new Set(items.map((item) => item.material.id).filter(Boolean))
-  const touchedAdjustmentIds = new Set(
-    next.adjustments
-      .filter((entry) => !adjustments.some((old) => old.id === entry.id))
-      .map((entry) => entry.id)
-  )
-  const writes = [
-    ...next.materials
-      .filter(
-        (material) =>
-          touchedMaterialIds.has(material.id) || !materials.some((old) => old.id === material.id)
-      )
-      .map((material) => ({
-        relativePath: `${MATERIALS_ROOT}/${material.id}.json`,
-        value: material,
-      })),
-    ...next.adjustments
-      .filter((adjustment) => touchedAdjustmentIds.has(adjustment.id))
-      .map((adjustment) => ({
-        relativePath: `${ADJUSTMENTS_ROOT}/${adjustment.id}.json`,
-        value: adjustment,
-      })),
-  ]
-  if (writes.length > 0) {
-    const transactionId = createId("agent-import-transaction")
-    const transactionPath = `${AGENT_IMPORT_TRANSACTIONS_ROOT}/${transactionId}.json`
-    await writeJsonFile(persistence.handle, transactionPath, {
-      schema: "tuckmark.agent-import-transaction.v1",
-      writes,
-    })
-    for (const write of writes) {
-      ensureAgentImportWritePath(write.relativePath)
-      await writeJsonFile(persistence.handle, write.relativePath, write.value)
-    }
-    const transactionsDirectory = await resolveDirectoryHandleFromDirectoryHandle(
-      persistence.handle,
-      AGENT_IMPORT_TRANSACTIONS_ROOT
-    )
-    await removeEntryIfPresentFromDirectoryHandle(transactionsDirectory, `${transactionId}.json`)
-  }
-  return next.results
-}
-
 async function saveInventoryMaterialInternal(
   args: InventoryMaterialSaveArgs
 ): Promise<InventoryMaterial> {
@@ -1204,13 +1057,6 @@ export async function saveInventoryMaterial(
 ): Promise<InventoryMaterial> {
   assertDemoWriteAllowed()
   return await runInventoryAccess(async () => await saveInventoryMaterialInternal(args))
-}
-
-export async function applyInventoryMaterialBatch(
-  items: readonly InventoryMaterialBatchItem[]
-): Promise<InventoryMaterialBatchResult[]> {
-  assertDemoWriteAllowed()
-  return await runInventoryAccess(async () => await applyInventoryMaterialBatchInternal(items))
 }
 
 export async function archiveInventoryMaterial(materialId: string): Promise<InventoryMaterial> {

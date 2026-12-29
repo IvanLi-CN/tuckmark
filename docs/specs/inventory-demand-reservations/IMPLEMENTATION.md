@@ -6,7 +6,7 @@
 
 - Implementation: 核心闭环与活跃需求编辑已实现（部分覆盖）
 - Lifecycle: active
-- Catalog note: 已实现需求单/需求行领域模型、草稿与活跃需求编辑（数量覆盖/清除、build 差额确认、改绑未消耗行）、激活自动预留、可用量与缺料、预留感知出库/纠正、关联需求行出库与自动完成、确认弹窗、物料调整表单关联需求行、需求行最近预留变化元数据、列表/需求行分页、`/inventory/demands` 列表/草稿/执行 UI、`browser-static` 与 `server-http` DEVD 持久化、数据目录 manifest 计数、`tuckmark.runtime-export-archive.v1`/`tuckmark.data-archive.v1`/旧归档兼容、DEVD 归档/备份/导入需求集合、并发写入串行化、CLI 需求命令与可选 MCP 需求工具。
+- Catalog note: 已实现需求单/需求行领域模型、草稿与活跃需求编辑（数量覆盖/清除、build 差额确认、改绑未消耗行）、激活自动预留、可用量与缺料、预留感知出库/纠正、关联需求行出库与自动完成、确认弹窗、物料调整表单关联需求行、需求行最近预留变化元数据、列表/需求行分页、`/inventory/demands` 列表/草稿/执行 UI、`browser-static` 与 `server-http` DEVD 持久化、数据目录 manifest 计数、`tuckmark.runtime-export-archive.v1`/`tuckmark.data-archive.v1`/旧归档兼容、DEVD 归档/备份/导入需求集合、并发写入串行化。CLI/MCP 需求命令按 SPEC 明确保持 out of scope。
 
 ## Implementation Coverage
 
@@ -29,17 +29,17 @@
   - `bun run --filter @tuckmark/cli typecheck` → passed
   - `bun run --filter @tuckmark/mcp typecheck` → passed
   - `bun run --filter @tuckmark/web test -- src/inventory-data-store.test.ts src/workbench-inventory-route.test.tsx src/assistant-approval-card.test.tsx src/assistant-browser/tools.test.ts src/assistant-browser/netlist-approval.test.ts` → 通过
-  - `bun run --filter @tuckmark/web test` → 631 tests passed
-  - `bun run --filter @tuckmark/server test` → 90 tests passed
-  - `cd packages/server && bun x vitest run src/devd-data-service.test.ts` → 33 tests passed
-  - `cd packages/cli && bun x vitest run src/cli.test.ts` → 19 tests passed
-  - `cd packages/mcp && bun x vitest run src/mcp.test.ts` → 3 tests passed
+  - `bun run --filter @tuckmark/web test` → 629 tests passed
+  - `bun run --filter @tuckmark/server test` → 89 tests passed
+  - `cd packages/server && bun x vitest run src/devd-data-service.test.ts` → 32 tests passed
+  - `cd packages/cli && bun x vitest run src/cli.test.ts` → 18 tests passed
+  - `cd packages/mcp && bun x vitest run src/mcp.test.ts` → 2 tests passed
   - `bun run --filter @tuckmark/web build:storybook` → 构建成功（故事覆盖 DemandList、DemandDraftDetail、DemandActiveDetail、DemandActiveEdit）
 - Rollout facts:
   - 领域模型与纯函数位于 `plugins/inventory/src/inventory.ts`；预留不写入库存调整，物理库存仍由 `currentQuantity` 表示。
   - `browser-static` 使用浏览器本地库存快照；`server-http` 通过 DEVD 写入 `inventory/demands/<demandId>.json`。
   - DEVD 归档、备份、替换与数据目录 manifest 已包含需求集合；CLI 数据目录出库/纠正与物料归档/删除已读取需求并执行同一预留约束。
-  - CLI 新增 `inventory demand` 子命令；MCP 通过可选注入的 `McpInventoryDataService` 注册需求工具。
+  - CLI 仅保留既有 `inventory adjust` 的 `--demand` / `--demand-line` 关联参数；需求 CRUD 命令与 MCP 需求工具未实现（SPEC out of scope）。
   - 视觉证据已落盘到 `docs/specs/inventory-demand-reservations/assets/`。
 
 ## Coverage / rollout summary
@@ -59,7 +59,7 @@
 
 - `plugins/inventory/src/inventory.ts`、`plugins/inventory/tests/inventory.test.ts`
 - `apps/web/src/inventory-data-store.ts`、`apps/web/src/inventory-browser-storage.ts`、`apps/web/src/data-directory-service.ts`、`apps/web/src/workbench-inventory-demands.tsx`、`apps/web/src/workbench-inventory-route.tsx`、`apps/web/src/workbench-app.tsx`、`apps/web/src/confirm-dialog.tsx`
-- `packages/server/src/devd-data-service.ts`、`packages/server/src/index.ts`、`packages/cli/src/shared-data-directory.ts`、`packages/cli/src/index.ts`、`packages/cli/src/devd-ipc-client.ts`、`packages/mcp/src/index.ts`
+- `packages/server/src/devd-data-service.ts`、`packages/server/src/index.ts`、`packages/cli/src/shared-data-directory.ts`、`packages/cli/src/index.ts`
 - `apps/web/src/assistant-browser/tools.ts`、`apps/web/src/assistant-browser/attachments.ts`、`apps/web/src/assistant-browser/transport.ts`、`apps/web/src/assistant-browser/netlist-approval.ts`、`apps/web/src/assistant-netlist-approval.tsx`
 
 ## References

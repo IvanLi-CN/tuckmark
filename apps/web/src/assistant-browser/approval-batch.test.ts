@@ -8,7 +8,6 @@ import {
   readInventoryImportItems,
   readInventoryImportSource,
   runInventoryImport,
-  runInventoryImportBatch,
   tallyVerdicts,
 } from "./approval-batch.js"
 
@@ -195,36 +194,6 @@ describe("inventory import batch", () => {
     expect(outcome.saved).toEqual([
       { id: "material-TPS62933DRLR", fullName: "TPS62933DRLR", quantity: 39 },
     ])
-  })
-
-  it("commits all add rows through one batch call and reports a batch failure atomically", async () => {
-    const items = readInventoryImportItems({
-      items: [material("A", { quantity: 2 }), material("B"), material("C")],
-    })
-    const saveBatch = vi.fn(async (selected: readonly { fullName: string }[]) =>
-      selected.map((item) => ({ id: `material-${item.fullName}`, fullName: item.fullName }))
-    )
-    const outcome = await runInventoryImportBatch(
-      items,
-      [{ itemId: "item-2", decision: "skip", reason: "不需要" }],
-      saveBatch
-    )
-    expect(saveBatch).toHaveBeenCalledWith([
-      expect.objectContaining({ fullName: "A" }),
-      expect.objectContaining({ fullName: "B" }),
-    ])
-    expect(outcome.saved).toEqual([
-      { id: "material-A", fullName: "A", quantity: 2 },
-      { id: "material-B", fullName: "B", quantity: null },
-    ])
-    expect(outcome.skipped).toEqual([{ label: "C", reason: "不需要" }])
-    expect(outcome.problems).toEqual([])
-
-    await expect(
-      runInventoryImportBatch(items, [], async () => {
-        throw new Error("storage full")
-      })
-    ).rejects.toThrow(/本批未写入任何物料/)
   })
 
   it("refuses a quantity row when the batch has no stock writer", async () => {

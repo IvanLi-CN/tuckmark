@@ -111,14 +111,6 @@ export class DevdIpcClient {
     return result.data
   }
 
-  async listDemands() {
-    const result = await this.request<{ revision: number; data: any[] }>(
-      "/api/data/inventory/demands"
-    )
-    this.revision = result.revision
-    return result.data
-  }
-
   async inventoryCommand<T>(command: string, args: unknown): Promise<T> {
     const result = await this.request<{ revision: number; data: T }>(
       `/api/data/inventory/${command}`,

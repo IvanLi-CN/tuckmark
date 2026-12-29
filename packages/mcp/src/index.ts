@@ -50,17 +50,6 @@ export type McpTemplateDataService = {
   delete(args: { templateId: string; expectedRevision: number }): Promise<unknown>
 }
 
-/** Inventory demand boundary supplied by the deployment; no DEVD URL or filesystem path is accepted. */
-export type McpInventoryDataService = {
-  listDemands(): Promise<unknown[]>
-  saveDemand(args: Record<string, unknown>): Promise<unknown>
-  deleteDemand(demandId: string): Promise<void>
-  activateDemand(demandId: string, actor: string): Promise<unknown>
-  adjustReservation(args: Record<string, unknown>): Promise<unknown>
-  completeDemand(args: Record<string, unknown>): Promise<unknown>
-  cancelDemand(demandId: string, actor: string): Promise<unknown>
-}
-
 const renderOptionsSchema = z.object({
   printWidthDots: z.number().int().positive().optional(),
   threshold: z.number().int().min(0).max(255).optional(),
@@ -103,8 +92,7 @@ function templateResult(data: unknown) {
 export function registerServer(
   server: McpServer,
   service: McpService = new TuckmarkService(),
-  templateDataService?: McpTemplateDataService,
-  inventoryDataService?: McpInventoryDataService
+  templateDataService?: McpTemplateDataService
 ): McpServer {
   server.registerTool(
     "list_printers",
@@ -619,153 +607,17 @@ export function registerServer(
     }
   )
 
-  if (inventoryDataService) {
-    const demandLineSchema = z.object({
-      id: z.string().min(1).optional(),
-      materialId: z.string().min(1).nullable().optional(),
-      fullName: z.string().min(1),
-      packageName: z.string().optional(),
-      description: z.string().optional(),
-      deviceDetails: z.string().optional(),
-      baseQuantity: z.number().int().positive(),
-      quantityOverridden: z.boolean().optional(),
-      requiredQuantity: z.number().int().positive().optional(),
-    })
-    const demandSaveSchema = z.object({
-      id: z.string().min(1).optional(),
-      name: z.string().min(1),
-      source: z.string().nullable().optional(),
-      buildQuantity: z.number().int().positive().optional(),
-      lines: z.array(demandLineSchema).min(1),
-      actor: z.string().min(1).optional(),
-      confirmReservationRelease: z.boolean().optional(),
-    })
-
-    server.registerTool(
-      "inventory_demand_list",
-      { title: "List Inventory Demands", description: "List inventory demands and reservations" },
-      async () => templateResult({ demands: await inventoryDataService.listDemands() })
-    )
-
-    server.registerTool(
-      "inventory_demand_get",
-      {
-        title: "Get Inventory Demand",
-        description: "Get one inventory demand by ID",
-        inputSchema: z.object({ demandId: z.string().min(1) }),
-      },
-      async ({ demandId }) => {
-        const demand = (await inventoryDataService.listDemands()).find(
-          (entry) =>
-            typeof entry === "object" && entry !== null && "id" in entry && entry.id === demandId
-        )
-        if (!demand) throw new Error(`Demand ${demandId} was not found.`)
-        return templateResult({ demand })
-      }
-    )
-
-    server.registerTool(
-      "inventory_demand_save",
-      {
-        title: "Create or Update Inventory Demand",
-        description: "Create a draft demand or update a draft/active demand",
-        inputSchema: demandSaveSchema,
-      },
-      async (input) =>
-        templateResult(await inventoryDataService.saveDemand(input as Record<string, unknown>))
-    )
-
-    server.registerTool(
-      "inventory_demand_delete",
-      {
-        title: "Delete Draft Inventory Demand",
-        description: "Delete a draft demand",
-        inputSchema: z.object({ demandId: z.string().min(1) }),
-      },
-      async ({ demandId }) => {
-        await inventoryDataService.deleteDemand(demandId)
-        return templateResult({ ok: true, demandId })
-      }
-    )
-
-    server.registerTool(
-      "inventory_demand_activate",
-      {
-        title: "Activate Inventory Demand",
-        description: "Activate a draft demand and reserve available stock",
-        inputSchema: z.object({
-          demandId: z.string().min(1),
-          actor: z.string().min(1).default("mcp"),
-        }),
-      },
-      async ({ demandId, actor }) =>
-        templateResult(await inventoryDataService.activateDemand(demandId, actor))
-    )
-
-    server.registerTool(
-      "inventory_demand_adjust_reservation",
-      {
-        title: "Adjust Demand Reservation",
-        description: "Increase or release a demand line reservation",
-        inputSchema: z.object({
-          demandId: z.string().min(1),
-          lineId: z.string().min(1),
-          delta: z
-            .number()
-            .int()
-            .refine((value) => value !== 0, "delta must be non-zero"),
-          actor: z.string().min(1).default("mcp"),
-        }),
-      },
-      async (input) =>
-        templateResult(
-          await inventoryDataService.adjustReservation(input as Record<string, unknown>)
-        )
-    )
-
-    server.registerTool(
-      "inventory_demand_complete",
-      {
-        title: "Complete Inventory Demand",
-        description: "Complete an active demand and release remaining reservations",
-        inputSchema: z.object({
-          demandId: z.string().min(1),
-          actor: z.string().min(1).default("mcp"),
-          force: z.boolean().optional(),
-        }),
-      },
-      async (input) =>
-        templateResult(await inventoryDataService.completeDemand(input as Record<string, unknown>))
-    )
-
-    server.registerTool(
-      "inventory_demand_cancel",
-      {
-        title: "Cancel Inventory Demand",
-        description: "Cancel an active demand and release remaining reservations",
-        inputSchema: z.object({
-          demandId: z.string().min(1),
-          actor: z.string().min(1).default("mcp"),
-        }),
-      },
-      async ({ demandId, actor }) =>
-        templateResult(await inventoryDataService.cancelDemand(demandId, actor))
-    )
-  }
-
   return server
 }
 
 export function createServer(
   service: McpService = new TuckmarkService(),
-  templateDataService?: McpTemplateDataService,
-  inventoryDataService?: McpInventoryDataService
+  templateDataService?: McpTemplateDataService
 ): McpServer {
   return registerServer(
     new McpServer({ name: "tuckmark", version: "0.1.0" }),
     service,
-    templateDataService,
-    inventoryDataService
+    templateDataService
   )
 }
 
