@@ -61,6 +61,7 @@ import {
   NETLIST_CANDIDATE_TOOL,
   readNetlistCandidateToolArgs,
 } from "./netlist-approval.js"
+import { clearAllNetlistReviewDrafts, clearNetlistReviewDraft } from "./netlist-review-storage.js"
 import {
   AssistantProviderError,
   listBrowserModels,
@@ -893,22 +894,37 @@ export class BrowserAssistantClient implements AssistantClient {
         // part state, which stays "approval-requested" after an expiry. A run
         // that failed is the exception: a confirmed row must not keep reading
         // as if it succeeded.
-        const status =
-          previous !== undefined && previous.status !== "pending"
+        const retried = previous?.retried === true && previous.status === "confirmed"
+        const status = retried
+          ? "confirmed"
+          : previous !== undefined && previous.status !== "pending"
             ? previous.status === "confirmed" && part.state === "output-error"
               ? "failed"
               : previous.status
             : decided
-        if (part.state === "output-error" && previous?.status !== "failed") {
+        if (part.state === "output-error" && previous?.status !== "failed" && !retried) {
           diagnostics.error("assistant", DIAGNOSTIC_CODES.assistantError, {
             message: "助手工具执行失败。",
             data: { phase: "tool", tool },
           })
         }
-        const result = output ?? previous?.result ?? null
+        const result = retried
+          ? (previous?.result ?? output)
+          : previous?.status === "failed" && previous.result !== null
+            ? previous.result
+            : (output ?? previous?.result ?? null)
+        const retainedInput =
+          tool === NETLIST_CANDIDATE_TOOL &&
+          typeof part.input === "object" &&
+          part.input !== null &&
+          !Array.isArray(part.input)
+            ? (part.input as Record<string, unknown>)
+            : null
+        const inputMissing = retainedInput !== null && previous?.input == null
         // A settled row that has not changed is not rewritten: every snapshot
         // walks the whole transcript.
         if (
+          !inputMissing &&
           previous !== undefined &&
           previous.status === status &&
           previous.result === result &&
@@ -932,6 +948,8 @@ export class BrowserAssistantClient implements AssistantClient {
           // The stored result is the tool's own outcome; an approval that was
           // only confirmed has none until the run reports back.
           result,
+          input: previous?.input ?? retainedInput,
+          ...(retried ? { retried: true } : {}),
           batch: await batchForTool(tool, part.input),
         })
       }
@@ -1188,6 +1206,7 @@ export class BrowserAssistantClient implements AssistantClient {
   }
 
   async deleteConversation(conversationId: string): Promise<void> {
+    const approvals = await this.store.listApprovals(conversationId)
     const runtime = this.runtimes.get(conversationId)
     if (runtime) {
       const resolved = await runtime
@@ -1196,8 +1215,9 @@ export class BrowserAssistantClient implements AssistantClient {
       this.runtimes.delete(conversationId)
     }
     await this.store.deleteConversation(conversationId)
-    for (const approval of await this.store.listApprovals(conversationId)) {
+    for (const approval of approvals) {
       this.approvalPreviews.delete(approval.id)
+      clearNetlistReviewDraft(approval.id)
     }
   }
 
@@ -1212,6 +1232,7 @@ export class BrowserAssistantClient implements AssistantClient {
     }
     this.runtimes.clear()
     this.approvalPreviews.clear()
+    clearAllNetlistReviewDrafts()
     return { deleted: await this.store.clearConversations() }
   }
 
@@ -1487,6 +1508,107 @@ export class BrowserAssistantClient implements AssistantClient {
         })
       }
       return this.collectApprovals(conversationId, [next])[0]
+    } finally {
+      this.confirming.delete(approvalId)
+    }
+  }
+
+  /**
+   * Re-run a failed netlist review with the user's retained edits.
+   *
+   * The original AI SDK tool part is already in `output-error`, so the SDK
+   * cannot accept another approval response for it. This explicit retry runs
+   * the same tool implementation once with a fresh tool-call id and a fresh
+   * single-use verdict set; it never runs automatically and is guarded by the
+   * same in-page claim as a normal confirmation.
+   */
+  async retryApproval(
+    conversationId: string,
+    approvalId: string,
+    verdicts: readonly AssistantApprovalItemVerdict[] = []
+  ): Promise<AssistantApproval> {
+    const approval = await this.store.getApproval(approvalId)
+    if (!approval) {
+      throw new AssistantClientError("approval-expired", "审批不存在或已过期。", false, 404)
+    }
+    if (approval.conversationId !== conversationId) {
+      throw new AssistantClientError("invalid-request", "审批不属于当前会话。", false, 409)
+    }
+    if (approval.status !== "failed") {
+      return this.collectApprovals(conversationId, [approval])[0]
+    }
+    if (
+      approval.toolName !== NETLIST_CANDIDATE_TOOL ||
+      approval.batch?.kind !== "netlist-candidates" ||
+      approval.input == null
+    ) {
+      throw new AssistantClientError(
+        "invalid-request",
+        "该审批不支持直接重试，请让助手重新生成候选。",
+        false,
+        409
+      )
+    }
+    if (this.confirming.has(approvalId)) {
+      throw new AssistantClientError("invalid-request", "该审批正在处理中。", false, 409)
+    }
+    this.confirming.add(approvalId)
+    const retryCallId = createId()
+    try {
+      const execute = this.tools[approval.toolName]?.execute as
+        | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
+        | undefined
+      if (!execute) {
+        throw new AssistantClientError(
+          "invalid-request",
+          "该审批对应的工具不可用，请让助手重新生成候选。",
+          false,
+          409
+        )
+      }
+      setApprovalVerdicts(retryCallId, verdicts)
+      try {
+        const output = await execute(approval.input, { toolCallId: retryCallId })
+        await this.store.updateApproval(approvalId, {
+          status: "confirmed",
+          result: digest(output),
+          retried: true,
+        })
+        await this.store.addAudit({
+          id: createId(),
+          conversationId,
+          toolName: approval.toolName,
+          inputDigest: approval.inputDigest,
+          status: "ok",
+          surface: this.surface,
+          target: approval.target,
+          revision: null,
+          createdAt: Date.now(),
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "重试失败。"
+        await this.store.updateApproval(approvalId, {
+          status: "failed",
+          result: message,
+          retried: false,
+        })
+        await this.store.addAudit({
+          id: createId(),
+          conversationId,
+          toolName: approval.toolName,
+          inputDigest: approval.inputDigest,
+          status: "error",
+          surface: this.surface,
+          target: approval.target,
+          revision: null,
+          createdAt: Date.now(),
+        })
+        this.notify(conversationId)
+        throw new AssistantClientError("tool-error", message, false)
+      }
+      this.notify(conversationId)
+      const current = await this.store.getApproval(approvalId)
+      return this.collectApprovals(conversationId, [current ?? approval])[0]
     } finally {
       this.confirming.delete(approvalId)
     }

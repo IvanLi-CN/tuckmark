@@ -138,4 +138,164 @@ describe("netlist approval helpers", () => {
       designators: ["C1", "C2"],
     })
   })
+
+  it("accepts split rows from one candidate and rejects duplicate row ids", () => {
+    const toolArgs = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue(),
+    })
+    const resolved = resolveNetlistCandidateVerdicts({
+      toolArgs,
+      materials: [material],
+      verdicts: [
+        {
+          itemId: "c1",
+          rowId: "c1~1",
+          decision: "add",
+          reason: null,
+          action: "create-demand",
+          edits: { fullName: "100nF/0402", quantity: 1, designators: ["C1"] },
+        },
+        {
+          itemId: "c1",
+          rowId: "c1~2",
+          decision: "add",
+          reason: null,
+          action: "create-demand",
+          edits: { fullName: "100nF/0402", quantity: 1, designators: ["C2"] },
+        },
+      ],
+    })
+    expect(resolved.selected.map((row) => ({ id: row.id, designators: row.designators }))).toEqual([
+      { id: "c1~1", designators: ["C1"] },
+      { id: "c1~2", designators: ["C2"] },
+    ])
+    expect(() =>
+      resolveNetlistCandidateVerdicts({
+        toolArgs,
+        materials: [material],
+        verdicts: [
+          { itemId: "c1", rowId: "c1~1", decision: "add", reason: null, action: "create-demand" },
+          { itemId: "c1", rowId: "c1~1", decision: "skip", reason: null, action: "create-demand" },
+        ],
+      })
+    ).toThrow(/重复标记/)
+  })
+
+  it("honors merged-away skips and rejects designators shared by two selected rows", () => {
+    const components = [
+      {
+        id: "c1",
+        fullName: "10kΩ/0402",
+        packageName: "0402",
+        quantity: 1,
+        designators: ["R1"],
+        evidence: [],
+        needsAttention: [],
+      },
+      {
+        id: "c2",
+        fullName: "10kΩ/0402",
+        packageName: "0402",
+        quantity: 1,
+        designators: ["R2"],
+        evidence: [],
+        needsAttention: [],
+      },
+    ]
+    const toolArgs = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue({
+        instances: [
+          {
+            designator: "R1",
+            partName: "",
+            value: "10k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" },
+          },
+          {
+            designator: "R2",
+            partName: "",
+            value: "10k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 2", excerpt: "R2 10k" },
+          },
+        ],
+        components,
+        coverage: {
+          format: "enet",
+          formatConfidence: 1,
+          instanceCount: 2,
+          componentCount: 2,
+          declaredCount: 2,
+          partial: false,
+          unprocessed: [],
+        },
+      }),
+    })
+    const resolved = resolveNetlistCandidateVerdicts({
+      toolArgs,
+      materials: [],
+      verdicts: [
+        { itemId: "c1", rowId: "c1", decision: "add", reason: null, action: "write-materials" },
+        {
+          itemId: "c2",
+          rowId: "c2",
+          decision: "skip",
+          reason: "已合并到上一行",
+          action: "write-materials",
+        },
+      ],
+    })
+    expect(resolved.selected.map((row) => row.id)).toEqual(["c1"])
+    expect(resolved.skipped).toEqual([{ id: "c2", reason: "已合并到上一行" }])
+
+    const duplicated = components.map((component) => ({ ...component, designators: ["R1"] }))
+    const duplicatedArgs = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue({
+        instances: [
+          {
+            designator: "R1",
+            partName: "",
+            value: "10k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" },
+          },
+          {
+            designator: "R2",
+            partName: "",
+            value: "10k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 2", excerpt: "R2 10k" },
+          },
+        ],
+        components: duplicated,
+        coverage: {
+          format: "enet",
+          formatConfidence: 1,
+          instanceCount: 2,
+          componentCount: 2,
+          declaredCount: 2,
+          partial: false,
+          unprocessed: [],
+        },
+      }),
+    })
+    expect(() =>
+      resolveNetlistCandidateVerdicts({
+        toolArgs: duplicatedArgs,
+        materials: [],
+        verdicts: [
+          { itemId: "c1", decision: "add", reason: null, action: "write-materials" },
+          { itemId: "c2", decision: "add", reason: null, action: "write-materials" },
+        ],
+      })
+    ).toThrow(/位号 R1/)
+  })
 })

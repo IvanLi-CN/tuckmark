@@ -82,6 +82,12 @@ export interface AssistantClient {
     /** Per-row verdicts of a batch approval; empty for single-value writes. */
     verdicts?: readonly AssistantApprovalItemVerdict[]
   ): Promise<AssistantApproval>
+  /** Retry a failed batch review without re-running the model. */
+  retryApproval?(
+    conversationId: string,
+    approvalId: string,
+    verdicts?: readonly AssistantApprovalItemVerdict[]
+  ): Promise<AssistantApproval>
   getUsage(): Promise<AssistantUsage>
   getTasks(): Promise<AssistantTaskSummary[]>
   getAudit(): Promise<AssistantAuditEntry[]>

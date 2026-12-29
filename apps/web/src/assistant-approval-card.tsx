@@ -7,6 +7,7 @@ import { AlertCircle, CheckCircle2, Clock3, ImageOff, ShieldCheck, XCircle } fro
 import React from "react"
 
 import { AssistantBatchApproval } from "./assistant-batch-approval.js"
+import { clearNetlistReviewDraft } from "./assistant-browser/netlist-review-storage.js"
 import { AssistantNetlistApproval } from "./assistant-netlist-approval.js"
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
 import { Badge } from "./components/ui/badge.js"
@@ -20,6 +21,8 @@ type AssistantApprovalCardProps = {
     approval: AssistantApproval,
     verdicts?: readonly AssistantApprovalItemVerdict[]
   ) => void
+  /** Retry a failed netlist review with the retained edits. */
+  onRetry?: (approval: AssistantApproval, verdicts: readonly AssistantApprovalItemVerdict[]) => void
   onCancel: (approval: AssistantApproval) => void
   /** API mount point of the local service; used to resolve artifact URLs. */
   apiBasePath?: string
@@ -119,6 +122,7 @@ export function AssistantApprovalCard({
   approval,
   busy = false,
   onConfirm,
+  onRetry,
   onCancel,
   apiBasePath = "/api",
 }: AssistantApprovalCardProps) {
@@ -126,7 +130,19 @@ export function AssistantApprovalCard({
   const result = approval.result
   const preview = readApprovalPreview(approval.preview, apiBasePath)
   const batch = approval.batch ?? null
+  const canRetryNetlist =
+    approval.status === "failed" && batch?.kind === "netlist-candidates" && onRetry !== undefined
   const [previewFailed, setPreviewFailed] = React.useState(false)
+  React.useEffect(() => {
+    if (batch?.kind !== "netlist-candidates") return
+    if (
+      approval.status === "confirmed" ||
+      approval.status === "cancelled" ||
+      approval.status === "expired"
+    ) {
+      clearNetlistReviewDraft(approval.id)
+    }
+  }, [approval.id, approval.status, batch?.kind])
   // A batch carries its own rows; the artifact preview block would only repeat
   // "no preview" above them, so a batch shows the block only when there is
   // something to say about its own preview.
@@ -230,14 +246,17 @@ export function AssistantApprovalCard({
           ) : null}
         </div>
 
-        {batch && isPending ? (
+        {batch && (isPending || canRetryNetlist) ? (
           batch.kind === "netlist-candidates" ? (
             <AssistantNetlistApproval
               batch={batch}
               approvalId={approval.id}
               disabled={busy}
-              onConfirm={(verdicts) => onConfirm(approval, verdicts)}
-              onCancel={() => onCancel(approval)}
+              retry={canRetryNetlist}
+              onConfirm={(verdicts) =>
+                canRetryNetlist ? onRetry?.(approval, verdicts) : onConfirm(approval, verdicts)
+              }
+              onCancel={canRetryNetlist ? undefined : () => onCancel(approval)}
             />
           ) : (
             <AssistantBatchApproval
@@ -288,6 +307,9 @@ export function AssistantApprovalCard({
             <AlertTitle>操作失败</AlertTitle>
             <AlertDescription>
               {result.status === "error" ? `${result.code}：${result.message}` : "未知错误。"}
+              {canRetryNetlist ? (
+                <p className="mt-1">候选与编辑已保留，可修改后重新提交。</p>
+              ) : null}
             </AlertDescription>
           </Alert>
         ) : null}

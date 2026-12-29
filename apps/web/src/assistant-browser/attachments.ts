@@ -21,6 +21,8 @@ export type AssistantAttachment = {
   /** Data URL for images; null for documents. */
   readonly dataUrl: string | null
   readonly truncated: boolean
+  /** Human-readable ranges the local parser could not process (e.g. PDF pages). */
+  readonly unprocessed?: readonly string[]
 }
 
 export const ATTACHMENT_LIMITS = {
@@ -629,14 +631,23 @@ async function readPdf(file: File, limit: number) {
       "该 PDF 没有可提取的文本层（可能是扫描件），当前不支持 OCR。"
     )
   }
-  const header =
-    totalPages > PDF_MAX_PAGES
-      ? `（共 ${totalPages} 页，仅解析前 ${PDF_MAX_PAGES} 页）`
-      : `（共 ${totalPages} 页）`
+  const unprocessed: string[] = []
+  if (totalPages > PDF_MAX_PAGES) {
+    unprocessed.push(`第 ${PDF_MAX_PAGES + 1}-${totalPages} 页`)
+  }
+  const headerParts = [`共 ${totalPages} 页`]
+  if (totalPages > PDF_MAX_PAGES) {
+    headerParts.push(`仅解析前 ${PDF_MAX_PAGES} 页，未处理：${unprocessed[0]}`)
+  }
+  const header = `（${headerParts.join("；")}）`
   const capped = capText(`${header}\n${body}`, limit)
+  if (capped.truncated) {
+    unprocessed.push(`超出 ${limit} 字符上限后的文本`)
+  }
   return {
     ...capped,
     truncated: capped.truncated || totalPages > PDF_MAX_PAGES,
+    unprocessed,
   }
 }
 
@@ -694,6 +705,7 @@ export async function readAttachment(file: File): Promise<AssistantAttachment> {
     text: parsed.text,
     dataUrl: parsed.dataUrl,
     truncated: parsed.truncated,
+    ...("unprocessed" in parsed && parsed.unprocessed ? { unprocessed: parsed.unprocessed } : {}),
   }
 }
 

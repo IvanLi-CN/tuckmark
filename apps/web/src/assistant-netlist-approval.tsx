@@ -8,7 +8,7 @@ import type {
 } from "@tuckmark/assistant"
 import { Check, ChevronLeft, ChevronRight, ListChecks, TriangleAlert, X } from "lucide-react"
 import React from "react"
-
+import { netlistReviewStorageKey } from "./assistant-browser/netlist-review-storage.js"
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
 import { Badge } from "./components/ui/badge.js"
 import { Button } from "./components/ui/button.js"
@@ -16,6 +16,8 @@ import { Input } from "./components/ui/input.js"
 
 type EditableCandidate = {
   readonly id: string
+  /** Original batch item id; split rows keep it while id becomes unique. */
+  readonly originId: string
   readonly baseName: string
   readonly variantName: string
   readonly match: AssistantNetlistCandidate["match"]
@@ -58,6 +60,7 @@ const DECISION_LABELS: Record<AssistantApprovalItemDecision, string> = {
 function toEditable(item: AssistantNetlistCandidate): EditableCandidate {
   return {
     id: item.id,
+    originId: item.id,
     baseName: item.baseName,
     variantName: item.variantName,
     match: item.match,
@@ -95,7 +98,14 @@ function validateRows(
   if (selected.length === 0) {
     errors.push("至少选择一条候选行。")
   }
+  if (new Set(rows.map((row) => row.id)).size !== rows.length) {
+    errors.push("候选行标识重复，请重新生成候选。")
+  }
+  const seenDesignators = new Set<string>()
   for (const row of selected) {
+    if (row.decision !== "add" && row.decision !== "skip" && row.decision !== "problem") {
+      errors.push(`候选 ${row.id} 的决定无法识别。`)
+    }
     if (!row.fullName.trim()) errors.push(`候选 ${row.id} 缺少 fullName。`)
     const quantity = Number(row.quantity)
     if (!row.quantity.trim() || !Number.isSafeInteger(quantity) || quantity < 1) {
@@ -105,6 +115,12 @@ function validateRows(
     if (designators.length === 0) errors.push(`候选 ${row.id} 至少需要一个位号。`)
     if (new Set(designators).size !== designators.length) {
       errors.push(`候选 ${row.id} 的位号不能重复。`)
+    }
+    for (const designator of designators) {
+      if (seenDesignators.has(designator)) {
+        errors.push(`位号 ${designator} 被多个候选行重复使用。`)
+      }
+      seenDesignators.add(designator)
     }
     if (row.inboundQuantity.trim()) {
       const inbound = Number(row.inboundQuantity)
@@ -121,24 +137,77 @@ type StoredNetlistReview = {
   readonly partialConfirmed: boolean
 }
 
-function reviewStorageKey(approvalId: string): string {
-  return `tuckmark.assistant.netlist-review.${approvalId}`
-}
-
 function readStoredReview(
   approvalId: string | undefined,
   batch: AssistantNetlistBatch
 ): StoredNetlistReview | null {
   if (!approvalId || typeof localStorage === "undefined") return null
   try {
-    const raw = localStorage.getItem(reviewStorageKey(approvalId))
+    const raw = localStorage.getItem(netlistReviewStorageKey(approvalId))
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<StoredNetlistReview>
     if (!Array.isArray(parsed.rows)) return null
     const expected = new Set(batch.items.map((item) => item.id))
-    if (parsed.rows.length === 0 || parsed.rows.some((row) => !expected.has(row.id))) return null
+    const rows = parsed.rows.map((row): EditableCandidate | null => {
+      if (typeof row !== "object" || row === null) return null
+      const candidate = row as Partial<EditableCandidate>
+      if (
+        typeof candidate.id !== "string" ||
+        candidate.id.length === 0 ||
+        typeof candidate.fullName !== "string" ||
+        typeof candidate.packageName !== "string" ||
+        typeof candidate.description !== "string" ||
+        typeof candidate.deviceDetails !== "string" ||
+        typeof candidate.quantity !== "string" ||
+        typeof candidate.designators !== "string" ||
+        typeof candidate.inboundQuantity !== "string" ||
+        typeof candidate.decision !== "string" ||
+        typeof candidate.reason !== "string"
+      ) {
+        return null
+      }
+      const originId =
+        typeof candidate.originId === "string" && expected.has(candidate.originId)
+          ? candidate.originId
+          : expected.has(candidate.id)
+            ? candidate.id
+            : null
+      if (!originId) return null
+      return {
+        id: candidate.id,
+        originId,
+        baseName: typeof candidate.baseName === "string" ? candidate.baseName : "",
+        variantName: typeof candidate.variantName === "string" ? candidate.variantName : "",
+        match: candidate.match ??
+          batch.items.find((item) => item.id === originId)?.match ?? {
+            status: "new",
+            materialId: null,
+            currentQuantity: null,
+            packageName: null,
+            note: null,
+          },
+        needsAttention: Array.isArray(candidate.needsAttention)
+          ? candidate.needsAttention.filter((entry): entry is string => typeof entry === "string")
+          : [],
+        evidence: Array.isArray(candidate.evidence)
+          ? candidate.evidence.filter((entry): entry is string => typeof entry === "string")
+          : [],
+        fullName: candidate.fullName,
+        packageName: candidate.packageName,
+        description: candidate.description,
+        deviceDetails: candidate.deviceDetails,
+        quantity: candidate.quantity,
+        designators: candidate.designators,
+        inboundQuantity: candidate.inboundQuantity,
+        decision: candidate.decision as AssistantApprovalItemDecision,
+        reason: candidate.reason,
+      }
+    })
+    if (rows.length === 0 || rows.some((row) => row === null)) return null
+    const validRows = rows as EditableCandidate[]
+    if (new Set(validRows.map((row) => row.id)).size !== validRows.length) return null
     return {
-      rows: parsed.rows,
+      rows: validRows,
       partialConfirmed: parsed.partialConfirmed === true,
     }
   } catch {
@@ -150,14 +219,16 @@ export function AssistantNetlistApproval({
   batch,
   approvalId,
   disabled = false,
+  retry = false,
   onConfirm,
   onCancel,
 }: {
   batch: AssistantNetlistBatch
   approvalId?: string
   disabled?: boolean
+  retry?: boolean
   onConfirm: (verdicts: readonly AssistantApprovalItemVerdict[]) => void
-  onCancel: () => void
+  onCancel?: () => void
 }) {
   const stored = React.useMemo(() => readStoredReview(approvalId, batch), [approvalId, batch])
   const [rows, setRows] = React.useState<EditableCandidate[]>(
@@ -172,7 +243,7 @@ export function AssistantNetlistApproval({
     if (!approvalId || typeof localStorage === "undefined") return
     try {
       localStorage.setItem(
-        reviewStorageKey(approvalId),
+        netlistReviewStorageKey(approvalId),
         JSON.stringify({ rows, partialConfirmed } satisfies StoredNetlistReview)
       )
     } catch {
@@ -202,6 +273,10 @@ export function AssistantNetlistApproval({
       return
     }
     const quantity = Number(previous.quantity) + Number(row.quantity)
+    if (!Number.isSafeInteger(quantity)) {
+      setError("合并失败：合并后的数量不是安全整数。")
+      return
+    }
     setRows((current) =>
       current
         .map((entry, entryIndex) =>
@@ -209,7 +284,7 @@ export function AssistantNetlistApproval({
             ? {
                 ...entry,
                 designators: designators.join(", "),
-                quantity: String(Number.isSafeInteger(quantity) ? quantity : entry.quantity),
+                quantity: String(quantity),
               }
             : entry
         )
@@ -219,21 +294,35 @@ export function AssistantNetlistApproval({
   }
 
   const splitRow = (index: number) => {
-    setRows((current) => {
-      const row = current[index]
-      if (!row) return current
-      const designators = splitDesignators(row.designators)
-      if (designators.length <= 1) return current
-      const total = Number(row.quantity)
-      const base =
-        Number.isSafeInteger(total) && total >= designators.length ? total : designators.length
-      const parts = designators.map((designator, partIndex) => ({
+    const row = rows[index]
+    if (!row) return
+    const designators = splitDesignators(row.designators)
+    if (designators.length <= 1) return
+    const total = Number(row.quantity)
+    if (!Number.isSafeInteger(total) || total < designators.length) {
+      setError("拆分失败：数量必须不小于位号数，请先调整数量。")
+      return
+    }
+    const base = Math.floor(total / designators.length)
+    const remainder = total % designators.length
+    const usedIds = new Set(rows.map((entry) => entry.id))
+    const parts = designators.map((designator, partIndex) => {
+      let suffix = 1
+      let id = `${row.originId}~${suffix}`
+      while (usedIds.has(id)) {
+        suffix += 1
+        id = `${row.originId}~${suffix}`
+      }
+      usedIds.add(id)
+      return {
         ...row,
+        id,
         designators: designator,
-        quantity: String(partIndex === 0 ? base - (designators.length - 1) : 1),
-      }))
-      return [...current.slice(0, index), ...parts, ...current.slice(index + 1)]
+        quantity: String(base + (partIndex < remainder ? 1 : 0)),
+        inboundQuantity: "",
+      }
     })
+    setRows((current) => [...current.slice(0, index), ...parts, ...current.slice(index + 1)])
     setError(null)
   }
 
@@ -244,15 +333,9 @@ export function AssistantNetlistApproval({
       setError(errors[0] ?? "候选校验失败。")
       return
     }
-    if (approvalId && typeof localStorage !== "undefined") {
-      try {
-        localStorage.removeItem(reviewStorageKey(approvalId))
-      } catch {
-        // ignore storage cleanup failure
-      }
-    }
     const verdicts: AssistantApprovalItemVerdict[] = rows.map((row) => ({
-      itemId: row.id,
+      itemId: row.originId,
+      rowId: row.id,
       decision: row.decision,
       reason: row.decision === "add" ? null : row.reason.trim() || null,
       action,
@@ -270,6 +353,29 @@ export function AssistantNetlistApproval({
             }
           : null,
     }))
+    const visibleOrigins = new Set(rows.map((row) => row.originId))
+    for (const item of batch.items) {
+      if (visibleOrigins.has(item.id)) continue
+      verdicts.push({
+        itemId: item.id,
+        rowId: item.id,
+        decision: "skip",
+        reason: "已合并到上一行",
+        action,
+        partialConfirmed,
+        edits: null,
+      })
+    }
+    if (approvalId && typeof localStorage !== "undefined") {
+      try {
+        localStorage.setItem(
+          netlistReviewStorageKey(approvalId),
+          JSON.stringify({ rows, partialConfirmed } satisfies StoredNetlistReview)
+        )
+      } catch {
+        // Keep the in-memory review usable even if storage is full.
+      }
+    }
     onConfirm(verdicts)
   }
 
@@ -492,10 +598,16 @@ export function AssistantNetlistApproval({
         </label>
       ) : null}
 
+      {retry ? (
+        <p className="text-xs text-muted-foreground">
+          上次提交失败，候选与编辑已保留；修改后可直接重新提交。
+        </p>
+      ) : null}
+
       <div className="flex flex-wrap gap-2">
         <Button type="button" size="sm" disabled={disabled} onClick={() => submit("create-demand")}>
           <Check className="size-4" />
-          <span>生成需求草稿</span>
+          <span>{retry ? "重新提交生成需求草稿" : "生成需求草稿"}</span>
         </Button>
         <Button
           type="button"
@@ -505,12 +617,14 @@ export function AssistantNetlistApproval({
           onClick={() => submit("write-materials")}
         >
           <Check className="size-4" />
-          <span>写入库存物料</span>
+          <span>{retry ? "重新提交写入库存物料" : "写入库存物料"}</span>
         </Button>
-        <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={onCancel}>
-          <X className="size-4" />
-          <span>取消</span>
-        </Button>
+        {onCancel ? (
+          <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={onCancel}>
+            <X className="size-4" />
+            <span>取消</span>
+          </Button>
+        ) : null}
       </div>
     </div>
   )

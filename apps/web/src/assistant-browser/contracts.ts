@@ -75,7 +75,11 @@ export type BrowserApproval = {
   readonly createdAt: number
   readonly expiresAt: number
   readonly result: string | null
-  /** Rows of a multi-row write; null for single-value writes. */
+  /** Original tool input, retained so a failed netlist review can be retried. */
+  readonly input?: Record<string, unknown> | null
+  /** True after an explicit manual retry succeeded despite the original tool error. */
+  readonly retried?: boolean
+  /** Rows of a multi-write; null for single-value writes. */
   readonly batch: AssistantApprovalBatch | null
 }
 
@@ -147,7 +151,7 @@ export interface BrowserAssistantStore {
   listApprovals(conversationId: string): Promise<BrowserApproval[]>
   updateApproval(
     id: string,
-    patch: Partial<Pick<BrowserApproval, "status" | "result">>,
+    patch: Partial<Pick<BrowserApproval, "status" | "result" | "retried">>,
     /** Refuses the write unless the stored status still equals this one. */
     expectedStatus?: BrowserApproval["status"]
   ): Promise<BrowserApproval | null>

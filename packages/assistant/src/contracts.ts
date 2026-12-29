@@ -324,6 +324,12 @@ export type AssistantNetlistCandidateEdit = {
 
 export type AssistantApprovalItemVerdict = {
   readonly itemId: string
+  /**
+   * Unique row inside this review. Omitted for ordinary rows, where itemId is
+   * the row key; split rows keep their source itemId and carry a distinct
+   * rowId so several rows may come from one candidate.
+   */
+  readonly rowId?: string | null
   readonly decision: AssistantApprovalItemDecision
   /** Free text the user attached to the row; null when left empty. */
   readonly reason: string | null

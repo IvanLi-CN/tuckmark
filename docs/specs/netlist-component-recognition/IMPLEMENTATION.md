@@ -6,29 +6,29 @@
 
 - Implementation: 结构化候选审核与双动作审批已实现（部分覆盖）
 - Lifecycle: active
-- Catalog note: 已支持 `.net`/`.enet`/`.cir`/`.sp`/`.spice`/`.xml`/`.json`/`.txt`、`.csv`/`.tsv`、`.xlsx`/`.xlsm`、带文本层 PDF 与图片附件；实现 `tuckmark.netlist-components.v1` 候选合同、结构化候选工具 `inventory_netlist_candidates`、助手候选审核卡（编辑/合并/拆分/跳过/分页/部分覆盖确认）、独立“生成需求草稿”与“写入库存物料”动作、只读库存匹配与参数化歧义提示、外发提示与视觉能力声明；恶意 HTML/脚本/iframe 候选渲染为惰性文本测试已覆盖。
+- Catalog note: 已支持 `.net`/`.enet`/`.cir`/`.sp`/`.spice`/`.xml`/`.json`/`.txt`、`.csv`/`.tsv`、`.xlsx`/`.xlsm`、带文本层 PDF 与图片附件；实现 `tuckmark.netlist-components.v1` 候选合同、结构化候选工具 `inventory_netlist_candidates`、助手候选审核卡（编辑/合并/拆分/跳过/分页/部分覆盖确认）、独立“生成需求草稿”与“写入库存物料”动作、只读库存匹配与参数化歧义提示、外发提示与视觉能力声明；合并/拆分使用唯一 rowId，409 失败保留候选与编辑并可显式重试；恶意 HTML/脚本/iframe 候选渲染为惰性文本测试已覆盖。
 
 ## Implementation Coverage
 
 - Requirement coverage:
-  - `REQ-NETLIST-001`：部分覆盖。已接受文本网表（含 `.xml`/`.json`/`.txt`）、CSV/TSV、XLSX/XLSM、文本层 PDF 与图片；空 MIME 文本可读；旧表格/未知二进制给出可操作拒绝提示；网表文本使用 200,000 单文件/400,000 合计上限；PDF 超过 40 页标记截断。多文件部分失败与完整 PDF 覆盖元数据仍未实现。
+  - `REQ-NETLIST-001`：部分覆盖。已接受文本网表（含 `.xml`/`.json`/`.txt`）、CSV/TSV、XLSX/XLSM、文本层 PDF 与图片；空 MIME 文本可读；旧表格/未知二进制给出可操作拒绝提示；网表文本使用 200,000 单文件/400,000 合计上限；PDF 超过 40 页标记截断并列出未处理页码区间，附件芯片显示“部分覆盖”。多文件部分失败与完整 PDF 覆盖元数据仍未实现。
   - `REQ-NETLIST-002`：部分覆盖。已实现 `tuckmark.netlist-components.v1` zod schema 与 `validateNetlistCandidatePackage`，候选工具校验实例/候选数量、`coverage` 计数与 `needsAttention`；缺失 `fullName` 进入审核并在应用时阻止；数量不等于位号实例合计会报错。模型输出不合法时工具拒绝，不写入业务数据。
   - `REQ-NETLIST-003`：部分覆盖。候选包含 `instances`、`components.designators`、`evidence`（来源/定位/摘录）与 `warnings`；审核卡显示证据、需要关注项与匹配结果。层次路径/多工作表/多页来源的完整保留与逐实例编辑仍未完全实现。
   - `REQ-NETLIST-004`：部分覆盖。覆盖包含 `format`、`formatConfidence`、实例/候选计数、`declaredCount`、`partial`、`unprocessed`；声明数量不一致与部分覆盖会生成警告；部分结果在审核卡要求显式确认。模型输出截断/多文件部分失败仍不完整。
   - `REQ-NETLIST-005`：部分覆盖。附件与候选输入在浏览器本地解析；提交前显示文件名、字符数/图片与目标 provider/model 的外发提示；图片需在系统设置声明支持视觉，否则拒绝且不写入 job。provider 返回图片不兼容、预算 `budget-exceeded` 的分类仍不完整。
-  - `REQ-NETLIST-006`：部分覆盖。助手审批卡提供候选审核表：编辑 `fullName`/封装/数量/位号、入库数量、选择应用/跳过/有问题、合并到上一行、拆分、分页、证据折叠、部分覆盖确认；编辑状态按 approval id 持久化到 localStorage，提交时清理；校验阻止缺名称/非法数量/重复位号/未确认部分结果。完整键盘快捷键、逐实例编辑与合并/拆分后的 schema 全量重算仍有限。
+  - `REQ-NETLIST-006`：部分覆盖。助手审批卡提供候选审核表：编辑 `fullName`/封装/数量/位号、入库数量、选择应用/跳过/有问题、合并到上一行、拆分、分页、证据折叠、部分覆盖确认；编辑状态按 approval id 持久化到 localStorage，提交时保留、确认/取消/过期/删除会话时清理；合并会为被合并行生成 `skip` verdict，拆分使用同一来源 `itemId` + 唯一 `rowId`，校验阻止缺名称/非法数量/重复位号/未确认部分结果。完整键盘快捷键与逐实例编辑仍有限。
   - `REQ-NETLIST-007`：部分覆盖。候选审核只读匹配当前 active 库存：`fullName` 精确匹配为 `existing`，大小写不同/参数化近似为 `ambiguous`，否则 `new`；展示现有库存与封装差异，不写库存、不创建需求/预留。别名配置与更完整的近似匹配规则未实现。
-  - `REQ-NETLIST-008`：部分覆盖。“写入库存物料”经审批卡确认后保存物料元数据；只有用户显式填写入库数量才记录 `in` 调整并带来源备注；不自动打印。409 冲突保留候选/编辑与重试入口仍未完全验证。
+  - `REQ-NETLIST-008`：部分覆盖。“写入库存物料”经审批卡确认后保存物料元数据；只有用户显式填写入库数量才记录 `in` 调整并带来源备注；不自动打印。409 失败后保留候选与编辑，审批卡显示失败原因并支持显式重试；写入仍逐行调用 store，尚未改为单一批量事务。
   - `REQ-NETLIST-009`：部分覆盖。模型输出经 schema 校验后进入审核；助手审计仅记录摘要；候选保存在助手会话/审批存储范围；恶意 HTML/脚本/iframe 渲染为惰性文本且不加载远程资源测试已覆盖；日志/审计/诊断包完整 sentinel 仍有限。
   - `REQ-NETLIST-010`：部分覆盖。格式不支持、空候选、缺失字段、视觉未声明、审批取消/过期等路径有可读错误；历史候选随审批记录保留。固定演示夹具与完整 provider 错误分类仍未覆盖。
   - `REQ-NETLIST-011`：部分覆盖。候选工具限制 2,000 实例/1,000 候选并返回 `netlist-limit` 错误；文本限额在附件读取阶段执行；候选列表分页。显式 `budget-exceeded` 错误码与完整性能验收仍未覆盖。
-  - `REQ-NETLIST-012`：部分覆盖。候选审核卡提供“生成需求草稿”与“写入库存物料”两个独立动作，单次审批只执行所选动作；生成草稿按精确 `fullName` 绑定 existing、其余保留 unresolved，默认 `buildQuantity=1`、`baseQuantity=候选数量`；助手 `inventory_create_demand_draft` 支持 `demandId` 更新 draft；不激活、不预留、不自动创建物料。409 冲突保留编辑与部分覆盖/缺 fullName 的完整测试仍有限。
+  - `REQ-NETLIST-012`：部分覆盖。候选审核卡提供“生成需求草稿”与“写入库存物料”两个独立动作，单次审批只执行所选动作；生成草稿按精确 `fullName` 绑定 existing、其余保留 unresolved，默认 `buildQuantity=1`、`baseQuantity=候选数量`；助手 `inventory_create_demand_draft` 支持 `demandId` 更新 draft；不激活、不预留、不自动创建物料。409 失败保留编辑并显式重试已有单测与客户端测试；网表审核路径仍只创建新 draft。
 - Verification commands:
   - `bun run --filter @tuckmark/core typecheck && bun run --filter @tuckmark/core test -- src/netlist-candidates.test.ts` → 3 tests passed
   - `bun run --filter @tuckmark/core test` → 141 tests passed, 1 skipped
   - `bun run --filter @tuckmark/web typecheck` → passed
   - `bun run --filter @tuckmark/web test -- src/assistant-browser/attachments.test.ts src/assistant-browser/tools.test.ts src/assistant-browser/netlist-approval.test.ts src/assistant-approval-card.test.tsx` → 通过
-  - `bun run --filter @tuckmark/web test` → 605 tests passed
+  - `bun run --filter @tuckmark/web test` → 613 tests passed
   - `bun run --filter @tuckmark/web build:storybook` → 构建成功（含 Netlist candidate review 故事）
 - Rollout facts:
   - 附件白名单包含 `.net`、`.enet`、`.cir`、`.sp`、`.spice`、`.xml`、`.json`、`.txt`、`.csv`、`.tsv`、`.xlsx`、`.xlsm`、`.pdf`、`.png`、`.jpg`、`.jpeg`、`.webp`、`.gif`；`.enet` 解析 EasyEDA `components[].props`，按值/封装/精度/耐压/功率/温漂/介质等参数归一化合并，名称使用斜杠分隔关键参数。
@@ -39,23 +39,23 @@
 ## Coverage / rollout summary
 
 - 当前最小闭环：网表/表格/PDF/图片附件 → 助手结构化候选包 → 候选审核卡编辑/合并/拆分/确认 → 独立生成需求草稿或写入库存物料。
-- 不包含完整多文件部分覆盖、PDF 页数覆盖元数据、逐实例编辑、固定 demo 夹具与完整隐私/预算测试。
+- 不包含完整多文件部分覆盖、PDF 页数自动写入候选 `coverage`、逐实例编辑、固定 demo 夹具与完整隐私/预算测试。
 
 ## Remaining Gaps
 
-- 多文件部分失败、PDF 超过 40 页的 `coverage.partial`/`unprocessed` 自动填充与完整格式检测置信度。
+- 多文件部分失败、模型未按提示填写 `coverage.partial`/`unprocessed` 时的自动兜底与完整格式检测置信度。
 - designator 级实例逐条编辑、层次路径/多工作表/多页证据的完整保留。
 - 模型预算 `budget-exceeded` 分类、provider 图片不兼容错误分类、完整失败重试与零写入验证。
 - 固定脚本化 demo 夹具与助手审计/诊断包完整 sentinel 测试。
-- 候选审核完整键盘快捷键、合并/拆分后的全量 schema 重算、409 冲突保留编辑的端到端验证。
+- 候选审核完整键盘快捷键、合并/拆分后的全量 schema 重算、写入物料批量事务与跨审批需求去重。
 
 ## Related Changes
 
 - `packages/core/src/netlist-candidates.ts`、`packages/core/src/netlist-candidates.test.ts`、`packages/core/src/web.ts`
-- `apps/web/src/assistant-browser/attachments.ts`、`attachments.test.ts`
+- `apps/web/src/assistant-browser/attachments.ts`、`attachments.test.ts`、`attachments-pdf.test.ts`
 - `apps/web/src/assistant-browser/tools.ts`、`tools.test.ts`
 - `apps/web/src/assistant-browser/netlist-approval.ts`、`netlist-approval.test.ts`
-- `apps/web/src/assistant-browser/client.ts`、`client.test.ts`、`client.stream.test.ts`
+- `apps/web/src/assistant-browser/client.ts`、`client.test.ts`、`client.stream.test.ts`、`client-retry.test.ts`、`netlist-review-storage.ts`
 - `apps/web/src/assistant-browser/transport.ts`
 - `apps/web/src/assistant-netlist-approval.tsx`、`assistant-approval-card.tsx`、`assistant-approval-card.test.tsx`
 - `apps/web/src/assistant-panel.tsx`、`assistant-panel.stories.tsx`

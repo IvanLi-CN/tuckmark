@@ -252,17 +252,29 @@ export function resolveNetlistCandidateVerdicts(args: {
 }): ResolvedNetlistCandidates {
   const batch = buildNetlistApprovalBatch(args.toolArgs, args.materials)
   const byId = new Map(batch.items.map((item) => [item.id, item] as const))
-  const verdictById = new Map<string, AssistantApprovalItemVerdict>()
+  const verdictsByItem = new Map<string, AssistantApprovalItemVerdict[]>()
+  const seenRowIds = new Set<string>()
   let action: AssistantApprovalAction | null = null
   let partialConfirmed = false
   for (const verdict of args.verdicts) {
     if (!byId.has(verdict.itemId)) {
       throw new Error(`审批结果包含本批次没有的候选 ${verdict.itemId}。`)
     }
-    if (verdictById.has(verdict.itemId)) {
-      throw new Error(`审批结果重复标记了候选 ${verdict.itemId}。`)
+    if (
+      verdict.decision !== "add" &&
+      verdict.decision !== "skip" &&
+      verdict.decision !== "problem"
+    ) {
+      throw new Error(`候选 ${verdict.itemId} 的决定无法识别。`)
     }
-    verdictById.set(verdict.itemId, verdict)
+    const rowId = verdictRowId(verdict, verdict.itemId)
+    if (seenRowIds.has(rowId)) {
+      throw new Error(`审批结果重复标记了候选 ${rowId}。`)
+    }
+    seenRowIds.add(rowId)
+    const entries = verdictsByItem.get(verdict.itemId) ?? []
+    entries.push(verdict)
+    verdictsByItem.set(verdict.itemId, entries)
     if (verdict.action) {
       if (action && action !== verdict.action) {
         throw new Error("一次审批只能选择“写入库存物料”或“生成需求草稿”中的一个动作。")
@@ -281,64 +293,88 @@ export function resolveNetlistCandidateVerdicts(args: {
   const skipped: { id: string; reason: string | null }[] = []
   const problems: { id: string; reason: string | null }[] = []
   for (const item of batch.items) {
-    const verdict = verdictById.get(item.id)
-    const decision = verdict?.decision ?? "add"
-    const reason = verdict?.reason?.trim() || null
-    if (decision === "skip") {
-      skipped.push({ id: item.id, reason })
-      continue
+    const itemVerdicts = verdictsByItem.get(item.id)
+    const entries: readonly AssistantApprovalItemVerdict[] =
+      itemVerdicts && itemVerdicts.length > 0
+        ? itemVerdicts
+        : [{ itemId: item.id, decision: "add" as const, reason: null }]
+    for (const verdict of entries) {
+      const rowId = verdictRowId(verdict, item.id)
+      const decision = verdict.decision
+      const reason = verdict.reason?.trim() || null
+      if (decision === "skip") {
+        skipped.push({ id: rowId, reason })
+        continue
+      }
+      if (decision === "problem") {
+        problems.push({ id: rowId, reason })
+        continue
+      }
+      const edits = verdict.edits ?? null
+      const fullName = (edits?.fullName ?? item.fullName).trim()
+      if (!fullName) {
+        throw new Error(`候选 ${rowId} 缺少 fullName，不能应用。`)
+      }
+      const quantity = positiveInteger(edits?.quantity ?? item.quantity, `候选 ${rowId} 的数量`)
+      const designators =
+        edits?.designators === undefined ? item.designators : designatorsFrom(edits.designators)
+      if (designators.length === 0) {
+        throw new Error(`候选 ${rowId} 至少需要一个位号。`)
+      }
+      const inboundQuantity =
+        edits?.inboundQuantity === undefined || edits.inboundQuantity === null
+          ? null
+          : positiveInteger(edits.inboundQuantity, `候选 ${rowId} 的入库数量`)
+      selected.push({
+        id: rowId,
+        fullName,
+        baseName: item.baseName,
+        variantName: item.variantName,
+        packageName: (edits?.packageName ?? item.packageName).trim(),
+        description: (edits?.description ?? item.description).trim(),
+        deviceDetails: (edits?.deviceDetails ?? item.deviceDetails).trim(),
+        quantity,
+        designators,
+        inboundQuantity,
+        match: matchNetlistCandidate(
+          {
+            id: rowId,
+            fullName,
+            baseName: item.baseName,
+            variantName: item.variantName,
+            packageName: (edits?.packageName ?? item.packageName).trim(),
+            description: (edits?.description ?? item.description).trim(),
+            deviceDetails: (edits?.deviceDetails ?? item.deviceDetails).trim(),
+            quantity,
+            designators: [...designators],
+            evidence: [],
+            needsAttention: [],
+            skipped: false,
+          },
+          args.materials
+        ),
+      })
     }
-    if (decision === "problem") {
-      problems.push({ id: item.id, reason })
-      continue
-    }
-    const edits = verdict?.edits ?? null
-    const fullName = (edits?.fullName ?? item.fullName).trim()
-    if (!fullName) {
-      throw new Error(`候选 ${item.id} 缺少 fullName，不能应用。`)
-    }
-    const quantity = positiveInteger(edits?.quantity ?? item.quantity, `候选 ${item.id} 的数量`)
-    const designators =
-      edits?.designators === undefined ? item.designators : designatorsFrom(edits.designators)
-    if (designators.length === 0) {
-      throw new Error(`候选 ${item.id} 至少需要一个位号。`)
-    }
-    const inboundQuantity =
-      edits?.inboundQuantity === undefined || edits.inboundQuantity === null
-        ? null
-        : positiveInteger(edits.inboundQuantity, `候选 ${item.id} 的入库数量`)
-    selected.push({
-      id: item.id,
-      fullName,
-      baseName: item.baseName,
-      variantName: item.variantName,
-      packageName: (edits?.packageName ?? item.packageName).trim(),
-      description: (edits?.description ?? item.description).trim(),
-      deviceDetails: (edits?.deviceDetails ?? item.deviceDetails).trim(),
-      quantity,
-      designators,
-      inboundQuantity,
-      match: matchNetlistCandidate(
-        {
-          id: item.id,
-          fullName,
-          baseName: item.baseName,
-          variantName: item.variantName,
-          packageName: (edits?.packageName ?? item.packageName).trim(),
-          description: (edits?.description ?? item.description).trim(),
-          deviceDetails: (edits?.deviceDetails ?? item.deviceDetails).trim(),
-          quantity,
-          designators: [...designators],
-          evidence: [],
-          needsAttention: [],
-          skipped: false,
-        },
-        args.materials
-      ),
-    })
   }
   if (selected.length === 0) {
     throw new Error("没有选中任何候选行。")
   }
+  const usedDesignators = new Map<string, string>()
+  for (const row of selected) {
+    for (const designator of row.designators) {
+      const previous = usedDesignators.get(designator)
+      if (previous !== undefined) {
+        throw new Error(`位号 ${designator} 同时出现在候选 ${previous} 和 ${row.id} 中。`)
+      }
+      usedDesignators.set(designator, row.id)
+    }
+  }
   return { action, selected, skipped, problems }
+}
+
+function verdictRowId(verdict: AssistantApprovalItemVerdict, itemId: string): string {
+  if (verdict.rowId === undefined || verdict.rowId === null) return itemId
+  const rowId = verdict.rowId.trim()
+  if (!rowId) throw new Error(`候选 ${itemId} 的 rowId 不能为空。`)
+  return rowId
 }

@@ -144,6 +144,18 @@ export class LazyBrowserAssistantClient implements AssistantClient {
     )
   }
 
+  async retryApproval(
+    conversationId: string,
+    approvalId: string,
+    verdicts: readonly AssistantApprovalItemVerdict[] = []
+  ): Promise<AssistantApproval> {
+    const client = await this.getClient()
+    if (!client.retryApproval) {
+      throw new Error("当前助手不支持重试该审批。")
+    }
+    return await client.retryApproval(conversationId, approvalId, verdicts)
+  }
+
   async getUsage(): Promise<AssistantUsage> {
     return await (await this.getClient()).getUsage()
   }

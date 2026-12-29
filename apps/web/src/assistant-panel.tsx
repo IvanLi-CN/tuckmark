@@ -911,6 +911,26 @@ function AssistantPanelBody({
     [activeId, client, refresh]
   )
 
+  const retryApproval = React.useCallback(
+    async (approval: AssistantApproval, verdicts: readonly AssistantApprovalItemVerdict[]) => {
+      if (!client?.retryApproval || !activeId) {
+        return
+      }
+      setApprovalBusyId(approval.id)
+      setActionError(null)
+      try {
+        await client.retryApproval(activeId, approval.id, verdicts)
+        refresh()
+      } catch (error) {
+        setActionError(noticeFromError(error))
+        refresh()
+      } finally {
+        setApprovalBusyId(null)
+      }
+    },
+    [activeId, client, refresh]
+  )
+
   const createConversation = React.useCallback(async () => {
     if (!client) {
       return
@@ -1247,6 +1267,11 @@ function AssistantPanelBody({
                   approval={approval}
                   busy={approvalBusyId === approval.id}
                   onConfirm={(entry, verdicts) => void decideApproval(entry, "confirm", verdicts)}
+                  onRetry={
+                    client?.retryApproval
+                      ? (entry, verdicts) => void retryApproval(entry, verdicts)
+                      : undefined
+                  }
                   onCancel={(entry) => void decideApproval(entry, "cancel")}
                   apiBasePath={apiBasePath}
                 />
@@ -1316,7 +1341,11 @@ function AssistantPanelBody({
                         <span className="shrink-0 text-muted-foreground">
                           {attachmentKindLabel(attachment.kind)} ·{" "}
                           {formatAttachmentSize(attachment.size)}
-                          {attachment.truncated ? " · 已截断" : ""}
+                          {attachment.unprocessed && attachment.unprocessed.length > 0
+                            ? " · 部分覆盖"
+                            : attachment.truncated
+                              ? " · 已截断"
+                              : ""}
                         </span>
                         <button
                           type="button"

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { AssistantApproval } from "@tuckmark/assistant"
+import type { AssistantApproval, AssistantApprovalItemVerdict } from "@tuckmark/assistant"
 import { act } from "react"
 import ReactDOM from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -489,6 +489,168 @@ describe("assistant approval card batch triage", () => {
     await click(checkbox)
     await click(demandButton)
     expect(onConfirm).toHaveBeenCalledTimes(1)
+  })
+
+  it("splits one candidate into distinct rows and submits both", async () => {
+    const onConfirm = vi.fn()
+    await render(
+      <AssistantApprovalCard
+        approval={netlistApproval()}
+        onConfirm={onConfirm}
+        onCancel={vi.fn()}
+      />
+    )
+    const splitButton = Array.from(document.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("拆分")
+    )
+    if (!splitButton) throw new Error("Missing split button")
+    await click(splitButton)
+    const nameInputs = Array.from(document.querySelectorAll('input[aria-label$="fullName"]'))
+    expect(nameInputs).toHaveLength(2)
+    const demandButton = Array.from(document.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("生成需求草稿")
+    )
+    if (!demandButton) throw new Error("Missing netlist action")
+    await click(demandButton)
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    const verdicts = (onConfirm.mock.calls[0]?.[1] ?? []) as readonly AssistantApprovalItemVerdict[]
+    expect(verdicts).toHaveLength(2)
+    expect(verdicts[0]).toMatchObject({ itemId: "c1", decision: "add", action: "create-demand" })
+    expect(verdicts[0]?.rowId).not.toBe(verdicts[1]?.rowId)
+    expect(verdicts.map((verdict) => verdict.edits?.designators)).toEqual([["R1"], ["R2"]])
+    expect(verdicts.map((verdict) => verdict.edits?.quantity)).toEqual([1, 1])
+  })
+
+  it("marks a merged-away candidate as skipped so it is not written twice", async () => {
+    const base = netlistApproval()
+    if (!base.batch || base.batch.kind !== "netlist-candidates") {
+      throw new Error("missing netlist batch")
+    }
+    const first = base.batch.items[0]
+    if (!first) throw new Error("missing netlist candidate")
+    const approval: AssistantApproval = {
+      ...base,
+      batch: {
+        ...base.batch,
+        items: [
+          first,
+          {
+            ...first,
+            id: "c2",
+            designators: ["R3"],
+            quantity: 1,
+          },
+        ],
+      },
+    }
+    const onConfirm = vi.fn()
+    await render(
+      <AssistantApprovalCard approval={approval} onConfirm={onConfirm} onCancel={vi.fn()} />
+    )
+    const mergeButton = Array.from(document.querySelectorAll("button")).find(
+      (button) => button.textContent?.includes("合并到上一行") && !button.disabled
+    )
+    if (!mergeButton) throw new Error("Missing merge button")
+    await click(mergeButton)
+    const demandButton = Array.from(document.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("生成需求草稿")
+    )
+    if (!demandButton) throw new Error("Missing netlist action")
+    await click(demandButton)
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    const verdicts = onConfirm.mock.calls[0]?.[1] ?? []
+    expect(verdicts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          itemId: "c1",
+          decision: "add",
+          edits: expect.objectContaining({ designators: ["R1", "R2", "R3"], quantity: 3 }),
+        }),
+        expect.objectContaining({ itemId: "c2", decision: "skip", reason: "已合并到上一行" }),
+      ])
+    )
+  })
+
+  it("retains netlist edits after failure and retries with them", async () => {
+    const base = netlistApproval()
+    const key = `tuckmark.assistant.netlist-review.${base.id}`
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        rows: [
+          {
+            id: "c1",
+            originId: "c1",
+            baseName: "",
+            variantName: "",
+            match: {
+              status: "existing",
+              materialId: "material-1",
+              currentQuantity: 10,
+              packageName: "0402",
+              note: null,
+            },
+            needsAttention: [],
+            evidence: ["board.enet · line 1-2"],
+            fullName: "EDITED/0402",
+            packageName: "0402",
+            description: "",
+            deviceDetails: "",
+            quantity: "2",
+            designators: "R1, R2",
+            inboundQuantity: "",
+            decision: "add",
+            reason: "",
+          },
+        ],
+        partialConfirmed: true,
+      })
+    )
+    const failed: AssistantApproval = {
+      ...base,
+      status: "failed",
+      result: { status: "error", code: "tool-error", message: "Data revision changed" },
+    }
+    const onRetry = vi.fn()
+    await render(
+      <AssistantApprovalCard
+        approval={failed}
+        onConfirm={vi.fn()}
+        onRetry={onRetry}
+        onCancel={vi.fn()}
+      />
+    )
+    const nameInput = document.querySelector('input[aria-label="候选 c1 fullName"]')
+    expect(nameInput instanceof HTMLInputElement ? nameInput.value : null).toBe("EDITED/0402")
+    expect(document.body.textContent).toContain("候选与编辑已保留")
+    expect(
+      Array.from(document.querySelectorAll("button")).some((button) =>
+        button.textContent?.includes("取消")
+      )
+    ).toBe(false)
+    const retryButton = Array.from(document.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("重新提交生成需求草稿")
+    )
+    if (!retryButton) throw new Error("Missing retry action")
+    await click(retryButton)
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(onRetry.mock.calls[0]?.[1]?.[0]).toMatchObject({
+      itemId: "c1",
+      rowId: "c1",
+      decision: "add",
+      action: "create-demand",
+      edits: { fullName: "EDITED/0402" },
+    })
+    expect(localStorage.getItem(key)).not.toBeNull()
+
+    await rerender(
+      <AssistantApprovalCard
+        approval={{ ...base, status: "confirmed", result: { status: "ok", data: "{}" } }}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    )
+    expect(localStorage.getItem(key)).toBeNull()
   })
 
   it("renders malicious netlist candidate content as inert text", async () => {
