@@ -22,7 +22,7 @@
   - `cd apps/web && bunx vitest run`：76 个测试文件、630 个测试通过。
   - `bunx tsc --noEmit -p apps/web/tsconfig.json`：通过。
   - `bun run --filter @tuckmark/web build:pages`：通过（`detonger-wasm` 子模块缺失产生既有构建警告，不影响构建成功）。
-  - `cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test tests/command-palette.spec.ts`：10 个场景通过（键盘/焦点/草稿、模板搜索与 batch 深链、模板包取消/确认、AI 启动与附件、390 窄屏、打印确认、库存/系统深链、同 URL 重新聚焦、窄屏 batch 聚焦、离开 `/assistant` 不残留浮动助手）。
+  - `cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test tests/command-palette.spec.ts`：12 个场景通过（键盘/焦点/草稿、模板搜索与 batch 深链、模板包取消/确认、AI 启动与附件、390 窄屏、打印确认、库存/系统深链、同 URL 重新聚焦、同 URL 模板选择与归档筛选、窄屏 batch 聚焦、离开 `/assistant` 不残留浮动助手）。
   - `cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test -c playwright.config.assistant-browser.ts -g "stores the key|approves templates.save"`：2 个既有助手浏览器场景通过。
   - `bun run --filter @tuckmark/core test`：16 个测试文件、139 个测试通过（1 skipped）；`bun run --filter @tuckmark/cli test`：3 个测试文件、35 个测试通过。
   - `spec_contract_check --path docs/specs/command-palette/SPEC.md`：通过。
@@ -44,7 +44,7 @@
 
 ## Coverage / rollout summary
 
-- 本地验证已覆盖：核心能力 manifest 与矩阵同步、CLI 能力映射、Web 单测/组件测试、类型检查、静态构建、命令面板 10 个 Playwright 场景、既有助手浏览器 2 个场景、变更文件 Biome 检查与 1440/390 视口视觉检查。
+- 本地验证已覆盖：核心能力 manifest 与矩阵同步、CLI 能力映射、Web 单测/组件测试、类型检查、静态构建、命令面板 12 个 Playwright 场景、既有助手浏览器 2 个场景、变更文件 Biome 检查与 1440/390 视口视觉检查。
 - 本地预览使用 `demo` 运行面与 `browser-static` 构建产物；未连接真实硬件、真实数据目录或真实 provider 密钥。
 
 ## Remaining Gaps

@@ -59,6 +59,7 @@ import type { WorkbenchController } from "./workbench-controller.js"
 import WorkbenchInventoryDemands from "./workbench-inventory-demands.js"
 import { useWorkbenchNavigate, useWorkbenchSearchParams } from "./workbench-navigation.js"
 import { useWorkbenchPanelFocusNonce } from "./workbench-panel-focus.js"
+import { useWorkbenchRouteIntentNonce } from "./workbench-route-intent.js"
 
 type TemplateOption =
   | {
@@ -207,6 +208,7 @@ function InventoryMaterialsRoute({
   const navigate = useWorkbenchNavigate()
   const searchParams = useWorkbenchSearchParams()
   const archivedParam = searchParams.get("archived")
+  const inventoryRouteIntentNonce = useWorkbenchRouteIntentNonce("/inventory")
   const panelParam = searchParams.get("panel")
   const isDetailRoute = typeof materialId === "string" && materialId.length > 0
   const isNewMaterialRoute = materialId === "new"
@@ -384,8 +386,9 @@ function InventoryMaterialsRoute({
   }, [refresh, runtimeDataGeneration])
 
   React.useEffect(() => {
+    void inventoryRouteIntentNonce
     setShowArchived(archivedParam === "1")
-  }, [archivedParam])
+  }, [archivedParam, inventoryRouteIntentNonce])
 
   const detailFocusTargetId = React.useMemo(() => {
     if (!isDetailRoute || !panelParam) {

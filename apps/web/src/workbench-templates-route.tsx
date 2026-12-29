@@ -38,6 +38,7 @@ import {
 import { createInitialTemplateRows, type WorkbenchController } from "./workbench-controller.js"
 import { useWorkbenchNavigate, useWorkbenchSearchParams } from "./workbench-navigation.js"
 import { useWorkbenchPanelFocusNonce } from "./workbench-panel-focus.js"
+import { useWorkbenchRouteIntentNonce } from "./workbench-route-intent.js"
 import {
   createTemplatePrintSource,
   createUserTemplatePrintSource,
@@ -677,6 +678,8 @@ export default function WorkbenchTemplatesRoute({
   const templateIdParam = searchParams.get("templateId")
   const panelParam = searchParams.get("panel")
   const appliedTemplateIdRef = React.useRef<string | null>(null)
+  const appliedTemplateIntentRef = React.useRef<number | null>(null)
+  const templateRouteIntentNonce = useWorkbenchRouteIntentNonce("/templates")
   const batchFocusNonce = useWorkbenchPanelFocusNonce(
     panelParam === "batch" ? "tm-template-batch" : null
   )
@@ -774,9 +777,13 @@ export default function WorkbenchTemplatesRoute({
   React.useEffect(() => {
     if (!templateIdParam) {
       appliedTemplateIdRef.current = null
+      appliedTemplateIntentRef.current = null
       return
     }
-    if (appliedTemplateIdRef.current === templateIdParam) {
+    if (
+      appliedTemplateIdRef.current === templateIdParam &&
+      appliedTemplateIntentRef.current === templateRouteIntentNonce
+    ) {
       return
     }
     const entry = state.templateEntries.find(
@@ -786,6 +793,7 @@ export default function WorkbenchTemplatesRoute({
       return
     }
     appliedTemplateIdRef.current = templateIdParam
+    appliedTemplateIntentRef.current = templateRouteIntentNonce
     state.setTemplateEntryId(entry.id)
     if (panelParam === "batch") {
       state.setTemplateNarrowStage("table")
@@ -796,6 +804,7 @@ export default function WorkbenchTemplatesRoute({
     state.setTemplateNarrowStage,
     state.templateEntries,
     templateIdParam,
+    templateRouteIntentNonce,
   ])
 
   React.useEffect(() => {

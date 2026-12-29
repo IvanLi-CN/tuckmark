@@ -221,6 +221,48 @@ test("supports archived inventory and system panel deep links", async ({ page })
   await expect(page.locator("#system-panel-data-storage")).toBeFocused()
 })
 
+test("reapplies template selection when the same template deep link is selected again", async ({
+  page,
+}) => {
+  await page.goto("/templates?demo=true&templateId=shipping-compact")
+  await expect(page.locator(".tm-template-card--active")).toContainText("Compact Shipping Label")
+  await page
+    .locator(".tm-template-card")
+    .filter({ hasText: "Cable Tag" })
+    .locator(".tm-template-card__surface")
+    .first()
+    .click()
+  await expect(page.locator(".tm-template-card--active")).toContainText("Cable Tag")
+
+  await openPalette(page)
+  await page.locator('input[role="combobox"]').fill("Compact")
+  await expect(page.getByRole("option", { name: /Compact Shipping Label/ })).toBeVisible()
+  await page.keyboard.press("ArrowDown")
+  await page.keyboard.press("Enter")
+  await page.waitForURL(/\/templates\?.*templateId=shipping-compact/)
+  await expect(page.locator(".tm-template-card--active")).toContainText("Compact Shipping Label")
+})
+
+test("reapplies archived inventory when the same archive action is selected again", async ({
+  page,
+}) => {
+  await page.goto("/inventory?demo=true&archived=1")
+  await expect(page.getByRole("button", { name: "隐藏已归档" })).toBeVisible()
+  await page.getByRole("button", { name: "隐藏已归档" }).click()
+  await expect(page.getByRole("button", { name: "显示已归档" })).toBeVisible()
+
+  await openPalette(page)
+  await page.locator('input[role="combobox"]').fill("打开库存归档")
+  await expect(page.getByRole("option", { name: /^打开库存归档/ })).toBeVisible()
+  await page.getByRole("option", { name: /^打开库存归档/ }).click()
+  await page
+    .locator('[aria-label="选中项详情"]')
+    .getByRole("button", { name: "打开", exact: true })
+    .click()
+  await expect(page.getByRole("dialog")).toBeHidden()
+  await expect(page.getByRole("button", { name: "隐藏已归档" })).toBeVisible()
+})
+
 test("refocuses a system panel when the same handoff URL is selected again", async ({ page }) => {
   await page.goto("/system?demo=true&panel=data-storage")
   const target = page.locator("#system-panel-data-storage")

@@ -6,6 +6,7 @@ import {
   requestWorkbenchPanelFocus,
   resolveWorkbenchPanelFocusId,
 } from "./workbench-panel-focus.js"
+import { requestWorkbenchRouteIntent } from "./workbench-route-intent.js"
 import { preloadWorkbenchRoute } from "./workbench-route-registry.js"
 
 type WorkbenchNavigateOptions = {
@@ -93,6 +94,7 @@ export function useWorkbenchNavigate() {
       if (focusTargetId) {
         requestWorkbenchPanelFocus(focusTargetId)
       }
+      requestWorkbenchRouteIntent(to)
       const primedLocation = primeWorkbenchBrowserLocation(to, options)
       try {
         await navigate({
