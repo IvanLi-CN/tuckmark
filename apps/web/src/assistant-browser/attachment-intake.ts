@@ -22,6 +22,8 @@ export type AttachmentIntakeResult = {
   readonly failures: readonly AttachmentIntakeFailure[]
   readonly templatePackages: readonly TemplatePackageFileRoute[]
   readonly systemHandoffs: readonly SystemDataStorageFileRoute[]
+  /** File-route handoffs in input order; callers act on one at a time. */
+  readonly handoffs: readonly (TemplatePackageFileRoute | SystemDataStorageFileRoute)[]
 }
 
 /**
@@ -39,6 +41,7 @@ export async function intakeFiles(
   const failures: AttachmentIntakeFailure[] = []
   const templatePackages: TemplatePackageFileRoute[] = []
   const systemHandoffs: SystemDataStorageFileRoute[] = []
+  const handoffs: (TemplatePackageFileRoute | SystemDataStorageFileRoute)[] = []
   let count = existing.length
 
   for (const file of files) {
@@ -50,10 +53,12 @@ export async function intakeFiles(
     }
     if (outcome.kind === "template-package") {
       templatePackages.push(outcome)
+      handoffs.push(outcome)
       continue
     }
     if (outcome.kind === "system-data-storage") {
       systemHandoffs.push(outcome)
+      handoffs.push(outcome)
       continue
     }
     if (count >= ATTACHMENT_LIMITS.maxFiles) {
@@ -90,7 +95,7 @@ export async function intakeFiles(
     }
   }
 
-  return { accepted, failures, templatePackages, systemHandoffs }
+  return { accepted, failures, templatePackages, systemHandoffs, handoffs }
 }
 
 /** Files attached to a clipboard payload; plain text paste returns an empty list. */

@@ -116,21 +116,21 @@ const IMAGE_EXTENSIONS = new Map([
 ])
 
 /** Exact media types accepted when a pasted or synthetic file has no extension. */
-const MEDIA_TYPE_KINDS: Record<string, AssistantAttachmentKind> = {
-  "text/markdown": "text",
-  "text/plain": "text",
-  "text/csv": "text",
-  "text/tab-separated-values": "text",
-  "application/json": "text",
-  "application/xml": "text",
-  "text/xml": "text",
-  "application/pdf": "pdf",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "spreadsheet",
-  "image/png": "image",
-  "image/jpeg": "image",
-  "image/webp": "image",
-  "image/gif": "image",
-}
+const MEDIA_TYPE_KINDS = new Map<string, AssistantAttachmentKind>([
+  ["text/markdown", "text"],
+  ["text/plain", "text"],
+  ["text/csv", "text"],
+  ["text/tab-separated-values", "text"],
+  ["application/json", "text"],
+  ["application/xml", "text"],
+  ["text/xml", "text"],
+  ["application/pdf", "pdf"],
+  ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "spreadsheet"],
+  ["image/png", "image"],
+  ["image/jpeg", "image"],
+  ["image/webp", "image"],
+  ["image/gif", "image"],
+])
 
 export class AssistantAttachmentError extends Error {
   readonly code: string | undefined
@@ -174,7 +174,7 @@ function classify(name: string, mediaType: string): AssistantAttachmentKind {
     return "text"
   }
   if (!extension) {
-    const kind = MEDIA_TYPE_KINDS[mediaType]
+    const kind = MEDIA_TYPE_KINDS.get(mediaType)
     if (kind) {
       return kind
     }

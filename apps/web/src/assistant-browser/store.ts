@@ -289,6 +289,11 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
       }
       launchRequests.delete(input.requestId)
     }
+    const idConflict = await request(conversations.getKey(input.conversationId))
+    if (idConflict !== undefined) {
+      transaction.abort()
+      throw new Error(`对话 ${input.conversationId} 已存在。`)
+    }
     const now = new Date().toISOString()
     const conversation: BrowserConversation = {
       schema: "tuckmark.assistant-conversation.v1",
@@ -457,10 +462,16 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
     const existing = (await request(
       jobs.index("conversationId").getAll(job.conversationId)
     )) as BrowserJob[]
-    const sameRequest = existing.find((entry) => entry.requestId === job.requestId)
-    if (sameRequest) {
+    const blockingRequest = existing.find(
+      (entry) =>
+        entry.requestId === job.requestId &&
+        entry.status !== "failed" &&
+        entry.status !== "aborted" &&
+        entry.status !== "interrupted"
+    )
+    if (blockingRequest) {
       await transactionDone(transaction)
-      return { job: sameRequest, claimed: false }
+      return { job: blockingRequest, claimed: false }
     }
     jobs.put(job)
     await transactionDone(transaction)

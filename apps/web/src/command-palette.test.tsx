@@ -7,6 +7,7 @@ import type { AssistantRouteContext } from "./assistant-context-chip.js"
 import { FixtureAssistantClient } from "./assistant-fixtures.js"
 import { CommandPalette } from "./command-palette.js"
 import type { DataDirectoryStatus } from "./data-directory-types.js"
+import { resetPaletteHandoffForTests } from "./palette-handoff.js"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -16,6 +17,32 @@ const routeContext: AssistantRouteContext = {
   templateName: "配送标签",
   elementCount: null,
   inventoryScope: null,
+}
+
+const templatePackageFixture = {
+  schema: "tuckmark.user-template-package.v1",
+  id: "palette-test-package",
+  name: "测试模板包",
+  description: "fixture",
+  canvas: { width: 192, height: 96 },
+  fields: [{ key: "name", label: "Name", defaultValue: "Unit" }],
+  elements: [
+    {
+      kind: "text",
+      key: "name",
+      x: 10,
+      y: 10,
+      width: 120,
+      height: 24,
+      fontSize: 12,
+      fontWeight: "bold",
+      align: "center",
+      maxLines: 1,
+      rotation: 0,
+    },
+  ],
+  sampleInput: { name: "Unit" },
+  renderOptions: { paperType: "gap" },
 }
 
 const dataDirectoryStatus: DataDirectoryStatus = {
@@ -138,7 +165,7 @@ async function renderPalette(
   controller: ReturnType<typeof createController>,
   client: FixtureAssistantClient,
   initialOpen = true
-): Promise<void> {
+): Promise<{ navigate: ReturnType<typeof vi.fn> }> {
   document.body.innerHTML = '<div id="root"></div>'
   const rootElement = document.getElementById("root")
   if (!rootElement) {
@@ -168,6 +195,7 @@ async function renderPalette(
     mountedRoot.render(<Harness />)
     await flush()
   })
+  return { navigate }
 }
 
 async function waitFor(assertion: () => void, timeoutMs = 2_000): Promise<void> {
@@ -224,6 +252,26 @@ async function click(element: Element): Promise<void> {
   })
 }
 
+async function pasteFiles(target: Element, files: File[]): Promise<void> {
+  const event = new Event("paste", { bubbles: true, cancelable: true })
+  Object.defineProperty(event, "clipboardData", {
+    value: {
+      items: files.map((file) => ({ kind: "file", getAsFile: () => file })),
+      files,
+    },
+  })
+  await act(async () => {
+    target.dispatchEvent(event)
+    await flush(16)
+  })
+}
+
+function findButtonByText(text: string): HTMLButtonElement | undefined {
+  return Array.from(document.querySelectorAll("button")).find(
+    (button) => button.textContent?.trim() === text
+  )
+}
+
 beforeAll(() => {
   if (typeof window.matchMedia !== "function") {
     Object.defineProperty(window, "matchMedia", {
@@ -251,6 +299,7 @@ afterEach(async () => {
   })
   mountedRoot = null
   document.body.innerHTML = ""
+  resetPaletteHandoffForTests()
 })
 
 describe("CommandPalette", () => {
@@ -407,6 +456,272 @@ describe("CommandPalette", () => {
     })
     await waitFor(() => {
       expect(document.body.textContent).toContain("page.html")
+    })
+  })
+
+  it("ignores IME composition keys instead of executing a result", async () => {
+    const client = new FixtureAssistantClient()
+    await renderPalette(createController(), client)
+    await waitFor(() => {
+      expect(document.querySelector('input[role="combobox"]')).not.toBeNull()
+    })
+    const input = document.querySelector('input[role="combobox"]') as HTMLInputElement
+    await typeInto(input, "帮我整理这个标签")
+    await keyDown(input, "Enter", { isComposing: true })
+    expect(client.calls.some((call) => call.method === "launchConversation")).toBe(false)
+    expect(document.querySelector('input[role="combobox"]')).toBe(input)
+  })
+
+  it("does not launch an empty AI prompt with Cmd/Ctrl+Enter", async () => {
+    const client = new FixtureAssistantClient()
+    await renderPalette(createController(), client)
+    await waitFor(() => {
+      expect(document.querySelector('input[role="combobox"]')).not.toBeNull()
+    })
+    const input = document.querySelector('input[role="combobox"]') as HTMLInputElement
+    await keyDown(input, "Tab")
+    await waitFor(() => {
+      expect(document.querySelector('textarea[aria-label="向助手提问"]')).not.toBeNull()
+    })
+    const textarea = document.querySelector(
+      'textarea[aria-label="向助手提问"]'
+    ) as HTMLTextAreaElement
+    await keyDown(textarea, "Enter", { metaKey: true })
+    expect(client.calls.some((call) => call.method === "launchConversation")).toBe(false)
+  })
+
+  it("ignores file paste in command mode and shows AI attachments in command summaries", async () => {
+    const client = new FixtureAssistantClient()
+    await renderPalette(createController(), client)
+    await waitFor(() => {
+      expect(document.querySelector('input[role="combobox"]')).not.toBeNull()
+    })
+    const input = document.querySelector('input[role="combobox"]') as HTMLInputElement
+    await pasteFiles(input, [new File(["# 隐藏"], "hidden.md", { type: "text/markdown" })])
+    await keyDown(input, "Tab")
+    await waitFor(() => {
+      expect(document.querySelector('textarea[aria-label="向助手提问"]')).not.toBeNull()
+    })
+    expect(document.body.textContent).not.toContain("hidden.md")
+
+    const textarea = document.querySelector(
+      'textarea[aria-label="向助手提问"]'
+    ) as HTMLTextAreaElement
+    await pasteFiles(textarea, [new File(["# 已添加"], "visible.md", { type: "text/markdown" })])
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("visible.md")
+    })
+    await keyDown(textarea, "Tab")
+    await waitFor(() => {
+      expect(document.querySelector('input[role="combobox"]')).not.toBeNull()
+    })
+    const commandInput = document.querySelector('input[role="combobox"]') as HTMLInputElement
+    await typeInto(commandInput, "整理")
+    await waitFor(() => {
+      expect(document.querySelector('[role="listbox"]')?.textContent).toContain("向助手提问")
+    })
+    expect(document.querySelector('[aria-label="选中项详情"]')?.textContent).toContain("visible.md")
+  })
+
+  it("rejects mixed template-package and ZIP handoffs without navigating", async () => {
+    const client = new FixtureAssistantClient()
+    const { navigate } = await renderPalette(createController(), client)
+    await waitFor(() => {
+      expect(document.querySelector('input[role="combobox"]')).not.toBeNull()
+    })
+    const input = document.querySelector('input[role="combobox"]') as HTMLInputElement
+    await keyDown(input, "Tab")
+    await waitFor(() => {
+      expect(document.querySelector('textarea[aria-label="向助手提问"]')).not.toBeNull()
+    })
+    const fileInput = document.querySelector(
+      'input[type="file"][accept*=".md"]'
+    ) as HTMLInputElement
+    const packageFile = new File([JSON.stringify(templatePackageFixture)], "package.json", {
+      type: "application/json",
+    })
+    const zipFile = new File(["PK"], "backup.zip", { type: "application/zip" })
+    Object.defineProperty(fileInput, "files", {
+      configurable: true,
+      value: [packageFile, zipFile],
+    })
+    await act(async () => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }))
+      await flush(16)
+    })
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("backup.zip")
+      expect(document.body.textContent).toContain("一次只能处理一个文件路由交接")
+    })
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it("executes a focused result option with Enter", async () => {
+    const controller = createController({
+      preview: {
+        artifact: {
+          id: "artifact-1",
+          name: "配送标签",
+          width: 100,
+          height: 60,
+        },
+      },
+    })
+    const client = new FixtureAssistantClient()
+    await renderPalette(controller, client)
+    await waitFor(() => {
+      expect(document.querySelector('input[role="combobox"]')).not.toBeNull()
+    })
+    const input = document.querySelector('input[role="combobox"]') as HTMLInputElement
+    await typeInto(input, "当前预览")
+    await waitFor(() => {
+      expect(document.querySelector('[role="listbox"]')?.textContent).toContain("打印当前预览")
+    })
+    const printOption = Array.from(document.querySelectorAll('[role="option"]')).find((option) =>
+      option.textContent?.includes("打印当前预览")
+    )
+    if (!printOption) {
+      throw new Error("Missing print option")
+    }
+    await act(async () => {
+      ;(printOption as HTMLElement).focus()
+    })
+    await keyDown(printOption, "Enter")
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("确认打印当前预览")
+    })
+  })
+
+  it("focuses the composer after clicking a suggestion chip", async () => {
+    const client = new FixtureAssistantClient()
+    await renderPalette(createController(), client)
+    await waitFor(() => {
+      expect(document.querySelector('input[role="combobox"]')).not.toBeNull()
+    })
+    const input = document.querySelector('input[role="combobox"]') as HTMLInputElement
+    await keyDown(input, "Tab")
+    await waitFor(() => {
+      expect(document.querySelector('textarea[aria-label="向助手提问"]')).not.toBeNull()
+    })
+    const chip = findButtonByText("根据附件生成标签模板")
+    if (!chip) {
+      throw new Error("Missing suggestion chip")
+    }
+    await click(chip)
+    const textarea = document.querySelector(
+      'textarea[aria-label="向助手提问"]'
+    ) as HTMLTextAreaElement
+    expect(textarea.value).toBe("根据附件生成标签模板")
+    expect(document.activeElement).toBe(textarea)
+  })
+
+  it("recovers when print confirmation rejects and keeps a running print modal open", async () => {
+    const controller = createController({
+      preview: {
+        artifact: {
+          id: "artifact-1",
+          name: "配送标签",
+          width: 100,
+          height: 60,
+        },
+      },
+    })
+    controller.printCurrentPreview = vi.fn().mockRejectedValue(new Error("打印通道断开"))
+    const client = new FixtureAssistantClient()
+    await renderPalette(controller, client)
+    await waitFor(() => {
+      expect(document.querySelector('input[role="combobox"]')).not.toBeNull()
+    })
+    const input = document.querySelector('input[role="combobox"]') as HTMLInputElement
+    await typeInto(input, "当前预览")
+    await waitFor(() => {
+      expect(document.querySelector('[role="listbox"]')?.textContent).toContain("打印当前预览")
+    })
+    const printOption = Array.from(document.querySelectorAll('[role="option"]')).find((option) =>
+      option.textContent?.includes("打印当前预览")
+    )
+    if (!printOption) {
+      throw new Error("Missing print option")
+    }
+    await click(printOption)
+    const detailButton = Array.from(
+      document.querySelectorAll('[aria-label="选中项详情"] button')
+    ).find((button) => button.textContent?.trim() === "打印当前预览…")
+    if (!detailButton) {
+      throw new Error("Missing print detail button")
+    }
+    await click(detailButton)
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("确认打印当前预览")
+    })
+    const confirm = findButtonByText("确认打印")
+    if (!confirm) {
+      throw new Error("Missing print confirm button")
+    }
+    await click(confirm)
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("打印通道断开")
+      expect(findButtonByText("重试打印")).toBeDefined()
+    })
+  })
+
+  it("disables the header Esc button while a print is running", async () => {
+    const deferred = Promise.withResolvers<{
+      ok: boolean
+      simulated: boolean
+      message: string
+    }>()
+    const controller = createController({
+      preview: {
+        artifact: {
+          id: "artifact-1",
+          name: "配送标签",
+          width: 100,
+          height: 60,
+        },
+      },
+    })
+    controller.printCurrentPreview = vi.fn().mockReturnValue(deferred.promise)
+    const client = new FixtureAssistantClient()
+    await renderPalette(controller, client)
+    await waitFor(() => {
+      expect(document.querySelector('input[role="combobox"]')).not.toBeNull()
+    })
+    const input = document.querySelector('input[role="combobox"]') as HTMLInputElement
+    await typeInto(input, "当前预览")
+    await waitFor(() => {
+      expect(document.querySelector('[role="listbox"]')?.textContent).toContain("打印当前预览")
+    })
+    const printOption = Array.from(document.querySelectorAll('[role="option"]')).find((option) =>
+      option.textContent?.includes("打印当前预览")
+    )
+    if (!printOption) {
+      throw new Error("Missing print option")
+    }
+    await click(printOption)
+    const detailButton = Array.from(
+      document.querySelectorAll('[aria-label="选中项详情"] button')
+    ).find((button) => button.textContent?.trim() === "打印当前预览…")
+    if (!detailButton) {
+      throw new Error("Missing print detail button")
+    }
+    await click(detailButton)
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("确认打印当前预览")
+    })
+    const confirm = findButtonByText("确认打印")
+    if (!confirm) {
+      throw new Error("Missing print confirm button")
+    }
+    await click(confirm)
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("打印中…")
+    })
+    const esc = findButtonByText("Esc")
+    expect(esc?.disabled).toBe(true)
+    await act(async () => {
+      deferred.resolve({ ok: true, simulated: false, message: "已发送打印任务。" })
+      await flush()
     })
   })
 })

@@ -37,6 +37,7 @@ import {
 } from "./user-template-store.js"
 import { createInitialTemplateRows, type WorkbenchController } from "./workbench-controller.js"
 import { useWorkbenchNavigate, useWorkbenchSearchParams } from "./workbench-navigation.js"
+import { useWorkbenchPanelFocusNonce } from "./workbench-panel-focus.js"
 import {
   createTemplatePrintSource,
   createUserTemplatePrintSource,
@@ -675,6 +676,11 @@ export default function WorkbenchTemplatesRoute({
   const searchParams = useWorkbenchSearchParams()
   const templateIdParam = searchParams.get("templateId")
   const panelParam = searchParams.get("panel")
+  const appliedTemplateIdRef = React.useRef<string | null>(null)
+  const batchFocusNonce = useWorkbenchPanelFocusNonce(
+    panelParam === "batch" ? "tm-template-batch" : null
+  )
+  const activeTemplateEntryId = state.activeTemplateEntry?.id ?? null
   const [tableShellElement, setTableShellElement] = React.useState<HTMLDivElement | null>(null)
   const tableShellWidth = useElementClientWidth(tableShellElement)
   const activeTemplateFields = state.activeTemplate ? toTemplateFieldList(state.activeTemplate) : []
@@ -767,6 +773,10 @@ export default function WorkbenchTemplatesRoute({
 
   React.useEffect(() => {
     if (!templateIdParam) {
+      appliedTemplateIdRef.current = null
+      return
+    }
+    if (appliedTemplateIdRef.current === templateIdParam) {
       return
     }
     const entry = state.templateEntries.find(
@@ -775,6 +785,7 @@ export default function WorkbenchTemplatesRoute({
     if (!entry) {
       return
     }
+    appliedTemplateIdRef.current = templateIdParam
     state.setTemplateEntryId(entry.id)
     if (panelParam === "batch") {
       state.setTemplateNarrowStage("table")
@@ -788,7 +799,9 @@ export default function WorkbenchTemplatesRoute({
   ])
 
   React.useEffect(() => {
-    if (panelParam !== "batch" || !state.activeTemplateEntry) {
+    void batchFocusNonce
+    void state.templateNarrowStage
+    if (panelParam !== "batch" || !activeTemplateEntryId) {
       return
     }
     const target = document.getElementById("tm-template-batch")
@@ -797,7 +810,7 @@ export default function WorkbenchTemplatesRoute({
     }
     target.scrollIntoView({ block: "nearest" })
     target.focus({ preventScroll: true })
-  }, [panelParam, state.activeTemplateEntry])
+  }, [activeTemplateEntryId, batchFocusNonce, panelParam, state.templateNarrowStage])
 
   const confirmTemplateImport = React.useCallback(async () => {
     if (!importPreview) {
@@ -812,12 +825,19 @@ export default function WorkbenchTemplatesRoute({
         description: importPreview.templatePackage.description,
         document: draft,
       })
-      await Promise.all([
-        controller.refreshUserTemplates(),
-        controller.refreshArchivedUserTemplates(),
-      ])
       setImportStatus(`已导入 ${importPreview.templatePackage.name}`)
       setImportPreview(null)
+      clearPaletteHandoff()
+      try {
+        await Promise.all([
+          controller.refreshUserTemplates(),
+          controller.refreshArchivedUserTemplates(),
+        ])
+      } catch (error) {
+        setImportStatus(
+          `已导入 ${importPreview.templatePackage.name}，但刷新模板列表失败：${error instanceof Error ? error.message : "请稍后重试"}`
+        )
+      }
     } catch (error) {
       setImportPreviewError(error instanceof Error ? error.message : "导入失败。")
       clearPaletteHandoff()

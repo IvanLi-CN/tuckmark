@@ -19,15 +19,15 @@
   - `apps/web` 表面定位: 模板路由消费 `templateId` 与 `panel=batch`，导入入口改为 `TemplateImportPreview` 确认预览后保存；库存路由支持 `archived=1` 与 `panel=adjustment|bindings|print` 聚焦；系统路由支持 `panel=settings|data-storage|diagnostics|assistant|archived-templates` 聚焦。
   - `apps/web` 验证: 新增 `command-palette.test.tsx`、`command-palette/*.test.ts`、`assistant-browser/{file-router,launch}.test.ts`、`assistant-launch.test.ts`、`template-import-preview.tsx`、`tests/command-palette.spec.ts` 及助手面板粘贴/文件失败/启动选择测试。
 - Verification commands:
-  - `cd apps/web && bunx vitest run`：75 个测试文件、614 个测试通过。
+  - `cd apps/web && bunx vitest run`：76 个测试文件、630 个测试通过。
   - `bunx tsc --noEmit -p apps/web/tsconfig.json`：通过。
   - `bun run --filter @tuckmark/web build:pages`：通过（`detonger-wasm` 子模块缺失产生既有构建警告，不影响构建成功）。
-  - `cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test tests/command-palette.spec.ts`：7 个场景通过（键盘/焦点/草稿、模板搜索与 batch 深链、模板包取消/确认、AI 启动与附件、390 窄屏、打印确认、库存/系统深链）。
+  - `cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test tests/command-palette.spec.ts`：10 个场景通过（键盘/焦点/草稿、模板搜索与 batch 深链、模板包取消/确认、AI 启动与附件、390 窄屏、打印确认、库存/系统深链、同 URL 重新聚焦、窄屏 batch 聚焦、离开 `/assistant` 不残留浮动助手）。
   - `cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test -c playwright.config.assistant-browser.ts -g "stores the key|approves templates.save"`：2 个既有助手浏览器场景通过。
   - `bun run --filter @tuckmark/core test`：16 个测试文件、139 个测试通过（1 skipped）；`bun run --filter @tuckmark/cli test`：3 个测试文件、35 个测试通过。
   - `spec_contract_check --path docs/specs/command-palette/SPEC.md`：通过。
-  - 变更文件 Biome check：无 error；仅剩仓库既有 warning（未改动的样式选择器与旧 `TemplatesPage`/`SystemPage` 等）。
-- Rollout facts: 尚未 push 或创建 PR；当前分支 `th/命令面板` 含非 ASCII 字符，推送前需改为 ASCII 分支名。本地预览服务与端口租约已释放；UI 证据在 `demo` 运行面以 1440×900 与 390×844 视口由 ego-browser 捕获，图片由会话快照承载，未写入仓库资产。
+  - 变更文件 Biome check：通过（无 error）。
+- Rollout facts: 实现已提交并推送至 PR #110（分支 `th/command-palette`）；PR 正文已通过 `ui-visual-evidence` 图片门禁写入 `## Visual Evidence`。
 
 ## Coverage Map
 
@@ -44,7 +44,7 @@
 
 ## Coverage / rollout summary
 
-- 本地验证已覆盖：核心能力 manifest 与矩阵同步、CLI 能力映射、Web 单测/组件测试、类型检查、静态构建、命令面板 7 个 Playwright 场景、既有助手浏览器 2 个场景、变更文件 Biome 检查与 1440/390 视口视觉检查。
+- 本地验证已覆盖：核心能力 manifest 与矩阵同步、CLI 能力映射、Web 单测/组件测试、类型检查、静态构建、命令面板 10 个 Playwright 场景、既有助手浏览器 2 个场景、变更文件 Biome 检查与 1440/390 视口视觉检查。
 - 本地预览使用 `demo` 运行面与 `browser-static` 构建产物；未连接真实硬件、真实数据目录或真实 provider 密钥。
 
 ## Remaining Gaps
@@ -53,7 +53,7 @@
 - `server-http` 运行面的命令面板端到端路径尚未单独做浏览器 E2E；当前由共享组件、能力注册表与 `browser-static`/`demo` 测试覆盖，运行时差异通过显式能力可用性表达。
 - 实现截图已写入 `docs/specs/command-palette/assets/` 并在 `SPEC.md` Visual Evidence 中登记（1440×900 命令模式、390×844 AI 模式），按 `ui-visual-evidence` 的 PR 图片门禁进入 PR 正文。
 - 既有缺口（非本主题引入）：助手会话重命名尚未接入 UI/client；不在本主题范围内补齐。
-- 实现提交：`c43ad6f303`；分支 `th/command-palette`；PR 与 CI 结果以 GitHub 为准。
+- 实现提交：`c43ad6f303` 与后续 review 修复提交；分支 `th/command-palette`；PR 与 CI 结果以 GitHub 为准。
 
 ## Related Changes
 

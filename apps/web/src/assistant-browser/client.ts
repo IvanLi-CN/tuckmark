@@ -56,6 +56,7 @@ import type {
   BrowserAssistantStore,
   BrowserConversation,
   BrowserJob,
+  BrowserJobStatus,
   BrowserProviderConfig,
   BrowserUsage,
 } from "./contracts.js"
@@ -91,6 +92,16 @@ function isRecentRetryClaim(
 ): boolean {
   return typeof approval.retryingAt === "number" && now - approval.retryingAt < RETRY_STALE_MS
 }
+const RETRYABLE_SETTLED_JOB_STATUSES: ReadonlySet<BrowserJobStatus> = new Set([
+  "failed",
+  "aborted",
+  "interrupted",
+])
+
+function isRetryableSettledJob(status: BrowserJobStatus): boolean {
+  return RETRYABLE_SETTLED_JOB_STATUSES.has(status)
+}
+
 const WRITE_TOOL_TITLES: Record<string, string> = {
   templates_save: "保存模板候选",
   inventory_save_material: "保存物料",
@@ -1642,7 +1653,9 @@ export class BrowserAssistantClient implements AssistantClient {
     const runtime = await this.ensureRuntime(conversationId)
     const jobs = await this.store.listJobs(conversationId)
     if (options?.idempotent) {
-      const existing = jobs.find((job) => job.requestId === input.requestId)
+      const existing = jobs.find(
+        (job) => job.requestId === input.requestId && !isRetryableSettledJob(job.status)
+      )
       if (existing) {
         return {
           conversationId,

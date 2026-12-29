@@ -9,6 +9,7 @@ import { SystemDataStorageCard } from "./system-data-storage-card.js"
 import { SystemDiagnosticsCard } from "./system-diagnostics-card.js"
 import type { WorkbenchController } from "./workbench-controller.js"
 import { useWorkbenchSearchParams } from "./workbench-navigation.js"
+import { useWorkbenchPanelFocusNonce } from "./workbench-panel-focus.js"
 import {
   ArchivedTemplateManagementCard,
   EmptyMini,
@@ -34,33 +35,36 @@ export default function WorkbenchSystemRoute({
   const systemAssistantClient = assistantRuntime?.client ?? null
   const searchParams = useWorkbenchSearchParams()
   const panelParam = searchParams.get("panel")
+  const panelTargetId = React.useMemo(() => {
+    switch (panelParam) {
+      case "settings":
+        return "system-panel-settings"
+      case "data-storage":
+        return "system-panel-data-storage"
+      case "diagnostics":
+        return "system-panel-diagnostics"
+      case "assistant":
+        return "system-panel-assistant"
+      case "archived-templates":
+        return "system-panel-archived-templates"
+      default:
+        return null
+    }
+  }, [panelParam])
+  const focusNonce = useWorkbenchPanelFocusNonce(panelTargetId)
 
   React.useEffect(() => {
-    if (!panelParam) {
+    void focusNonce
+    if (!panelTargetId) {
       return
     }
-    const targetId =
-      panelParam === "settings"
-        ? "system-panel-settings"
-        : panelParam === "data-storage"
-          ? "system-panel-data-storage"
-          : panelParam === "diagnostics"
-            ? "system-panel-diagnostics"
-            : panelParam === "assistant"
-              ? "system-panel-assistant"
-              : panelParam === "archived-templates"
-                ? "system-panel-archived-templates"
-                : null
-    if (!targetId) {
-      return
-    }
-    const target = document.getElementById(targetId)
+    const target = document.getElementById(panelTargetId)
     if (!target) {
       return
     }
     target.scrollIntoView({ block: "nearest" })
     target.focus({ preventScroll: true })
-  }, [panelParam])
+  }, [focusNonce, panelTargetId])
 
   return (
     <section className="tm-system">

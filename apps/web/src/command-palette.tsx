@@ -22,7 +22,6 @@ import {
 } from "lucide-react"
 import React from "react"
 
-import { parseUserTemplatePackage } from "../../../packages/core/src/web.js"
 import {
   type AttachmentIntakeFailure,
   intakeFiles,
@@ -35,6 +34,7 @@ import {
   attachmentKindLabel,
   formatAttachmentSize,
 } from "./assistant-browser/attachments.js"
+import { routeFile, type TemplatePackageFileRoute } from "./assistant-browser/file-router.js"
 import type { AssistantClient, AssistantStatus } from "./assistant-client.js"
 import type { AssistantRouteContext } from "./assistant-context-chip.js"
 import { requestAssistantConversationOpen, requestAssistantPanelOpen } from "./assistant-runtime.js"
@@ -165,6 +165,18 @@ const MODE_LABEL: Record<PaletteMode, string> = {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function formatAttachmentSummary(attachments: readonly AssistantAttachment[]): string {
+  if (attachments.length === 0) {
+    return "未添加附件"
+  }
+  return attachments
+    .map(
+      (attachment) =>
+        `${attachment.name}（${attachmentKindLabel(attachment.kind)} · ${formatAttachmentSize(attachment.size)}${attachment.truncated ? " · 已截断" : ""}）`
+    )
+    .join("；")
 }
 
 function focusTarget(element: HTMLElement | null): void {
@@ -730,19 +742,36 @@ export function CommandPalette({
   }, [])
 
   const handoffTemplatePackage = React.useCallback(
-    (fileName: string, file: File) => {
+    (route: TemplatePackageFileRoute) => {
+      setPaletteHandoff({
+        requestId: createPaletteRequestId(),
+        capabilityId: "template.import_package",
+        target: "template-import",
+        payload: {
+          kind: "template-package",
+          fileName: route.fileName,
+          templatePackage: route.templatePackage,
+        },
+      })
+      closeAndNavigate("/templates")
+    },
+    [closeAndNavigate]
+  )
+
+  const importTemplatePackageFile = React.useCallback(
+    (file: File) => {
       void (async () => {
         setTemplateImportBusy(true)
         setTemplateImportError(null)
         try {
-          const templatePackage = parseUserTemplatePackage(JSON.parse(await file.text()))
-          setPaletteHandoff({
-            requestId: createPaletteRequestId(),
-            capabilityId: "template.import_package",
-            target: "template-import",
-            payload: { kind: "template-package", fileName, templatePackage },
-          })
-          closeAndNavigate("/templates")
+          const outcome = await routeFile(file)
+          if (outcome.kind === "template-package") {
+            handoffTemplatePackage(outcome)
+            return
+          }
+          setTemplateImportError(
+            outcome.kind === "error" ? outcome.message : "请选择有效的 JSON 模板包。"
+          )
         } catch (error) {
           setTemplateImportError(`模板包校验失败：${errorMessage(error)}`)
         } finally {
@@ -750,7 +779,7 @@ export function CommandPalette({
         }
       })()
     },
-    [closeAndNavigate]
+    [handoffTemplatePackage]
   )
 
   const addFiles = React.useCallback(
@@ -762,39 +791,35 @@ export function CommandPalette({
       const task = intakeQueue.current.then(async () => {
         setAttachmentBusy(true)
         setAttachmentFailures([])
-        const result = await intakeFiles(files, attachmentsRef.current)
-        if (result.accepted.length > 0) {
-          changeAttachments([...attachmentsRef.current, ...result.accepted])
-        }
-        const failures = [...result.failures]
-        if (result.templatePackages.length > 0) {
-          const first = result.templatePackages[0]
-          if (first) {
-            const file = files.find((entry) => entry.name === first.fileName) ?? null
-            if (file) {
-              handoffTemplatePackage(first.fileName, file)
-            } else {
-              setPaletteHandoff({
-                requestId: createPaletteRequestId(),
-                capabilityId: "template.import_package",
-                target: "template-import",
-                payload: {
-                  kind: "template-package",
-                  fileName: first.fileName,
-                  templatePackage: first.templatePackage,
-                },
+        try {
+          const result = await intakeFiles(files, attachmentsRef.current)
+          if (result.accepted.length > 0) {
+            changeAttachments([...attachmentsRef.current, ...result.accepted])
+          }
+          const failures = [...result.failures]
+          if (result.handoffs.length > 1) {
+            for (const handoff of result.handoffs) {
+              failures.push({
+                fileName: handoff.fileName,
+                message: "一次只能处理一个文件路由交接；请分批添加。",
               })
-              closeAndNavigate("/templates")
+            }
+          } else {
+            const firstHandoff = result.handoffs[0]
+            if (firstHandoff?.kind === "template-package") {
+              handoffTemplatePackage(firstHandoff)
+            } else if (firstHandoff) {
+              closeAndNavigate(firstHandoff.target)
             }
           }
+          if (failures.length > 0) {
+            setAttachmentFailures(failures)
+          }
+        } catch (error) {
+          setAttachmentFailures([{ fileName: "附件", message: errorMessage(error) }])
+        } finally {
+          setAttachmentBusy(false)
         }
-        if (result.systemHandoffs.length > 0) {
-          closeAndNavigate("/system?panel=data-storage")
-        }
-        if (failures.length > 0) {
-          setAttachmentFailures(failures)
-        }
-        setAttachmentBusy(false)
       })
       intakeQueue.current = task.catch(() => {})
       return task
@@ -804,6 +829,9 @@ export function CommandPalette({
 
   const handlePaste = React.useCallback(
     (event: React.ClipboardEvent<HTMLElement>) => {
+      if (modeRef.current !== "ai") {
+        return
+      }
       const files = pastedFilesFromClipboard(event.clipboardData)
       if (files.length === 0) {
         return
@@ -913,12 +941,19 @@ export function CommandPalette({
   const launchAssistant = React.useCallback(
     async (content: string, pendingAttachments: readonly AssistantAttachment[]) => {
       const trimmed = content.trim()
+      if (trimmed.length === 0 && pendingAttachments.length === 0) {
+        return
+      }
       if (!client) {
         setLaunchError("浏览器本地助手不可用，无法启动对话。")
         return
       }
       if (providerState.loading) {
         setLaunchError("正在读取 AI 服务状态，请稍候后重试。")
+        return
+      }
+      if (providerState.error) {
+        setLaunchError(`无法读取 AI 服务状态：${providerState.error}`)
         return
       }
       if (!providerState.status?.configured) {
@@ -966,6 +1001,7 @@ export function CommandPalette({
       launching,
       onOpenChange,
       providerState.status,
+      providerState.error,
       providerState.loading,
       routeContext,
     ]
@@ -1004,12 +1040,21 @@ export function CommandPalette({
           setPrintConfirmOpen(true)
           return
         case "template-import":
+          if (templateImportBusy) {
+            return
+          }
           templateImportInputRef.current?.click()
           return
         case "device-refresh":
+          if (runBusy !== null) {
+            return
+          }
           void runDeviceRefresh()
           return
         case "device-probe":
+          if (runBusy !== null) {
+            return
+          }
           void runDeviceProbe()
           return
         case "device-drawer":
@@ -1055,8 +1100,10 @@ export function CommandPalette({
       onOpenDeviceDrawer,
       printAvailability.enabled,
       printAvailability.reason,
+      runBusy,
       runDeviceProbe,
       runDeviceRefresh,
+      templateImportBusy,
       text,
     ]
   )
@@ -1103,6 +1150,9 @@ export function CommandPalette({
 
   const handleCommandKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
+      if (event.nativeEvent.isComposing) {
+        return
+      }
       if (event.key === "Tab" && !event.shiftKey) {
         event.preventDefault()
         switchMode(mode === "commands" ? "ai" : "commands")
@@ -1132,6 +1182,9 @@ export function CommandPalette({
 
   const handleAiKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (event.nativeEvent.isComposing) {
+        return
+      }
       if (event.key === "Tab" && !event.shiftKey) {
         event.preventDefault()
         switchMode("commands")
@@ -1150,23 +1203,54 @@ export function CommandPalette({
       return
     }
     setPrintState({ phase: "running", message: "正在提交打印…", simulated: false })
-    const outcome = await controller.printCurrentPreview()
-    if (outcome.ok) {
-      setPrintState({
-        phase: "success",
-        message: outcome.simulated
-          ? outcome.message
-          : `${outcome.message} 目标：${printAvailability.deviceName ?? "当前设备"}`,
-        simulated: outcome.simulated,
-      })
-    } else {
+    try {
+      const outcome = await controller.printCurrentPreview()
+      if (outcome.ok) {
+        setPrintState({
+          phase: "success",
+          message: outcome.simulated
+            ? outcome.message
+            : `${outcome.message} 目标：${printAvailability.deviceName ?? "当前设备"}`,
+          simulated: outcome.simulated,
+        })
+      } else {
+        setPrintState({
+          phase: "error",
+          message: outcome.message,
+          simulated: false,
+        })
+      }
+    } catch (error) {
       setPrintState({
         phase: "error",
-        message: outcome.message,
+        message: errorMessage(error),
         simulated: false,
       })
     }
   }, [controller, printAvailability.deviceName, printState.phase])
+
+  const handleEscapeButton = React.useCallback(() => {
+    if (printConfirmOpen) {
+      if (printState.phase === "running") {
+        return
+      }
+      setPrintConfirmOpen(false)
+      setPrintState({ phase: "idle", message: "", simulated: false })
+      pendingFocusRef.current = mode
+      return
+    }
+    onOpenChange(false)
+  }, [mode, onOpenChange, printConfirmOpen, printState.phase])
+
+  const handleDialogOpenChange = React.useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen && printConfirmOpen && printState.phase === "running") {
+        return
+      }
+      onOpenChange(nextOpen)
+    },
+    [onOpenChange, printConfirmOpen, printState.phase]
+  )
 
   const providerLabel = React.useMemo(() => {
     if (providerState.loading) {
@@ -1500,6 +1584,9 @@ export function CommandPalette({
             {providerState.loading ? (
               <p className="text-muted-foreground">正在读取 provider 状态…</p>
             ) : null}
+            <p className="break-words text-muted-foreground">
+              附件：<span className="text-foreground">{formatAttachmentSummary(attachments)}</span>
+            </p>
             <p className="text-muted-foreground">
               发送内容：prompt、路由摘要与显式附件；不发送完整草稿、库存明细、密钥或历史会话。
             </p>
@@ -1662,16 +1749,7 @@ export function CommandPalette({
           </p>
           <p className="break-words">
             附件：
-            <span className="text-foreground">
-              {attachments.length === 0
-                ? "未添加附件"
-                : attachments
-                    .map(
-                      (attachment) =>
-                        `${attachment.name}（${attachmentKindLabel(attachment.kind)} · ${formatAttachmentSize(attachment.size)}${attachment.truncated ? " · 已截断" : ""}）`
-                    )
-                    .join("；")}
-            </span>
+            <span className="text-foreground">{formatAttachmentSummary(attachments)}</span>
           </p>
           <p>
             不发送完整草稿、库存明细、订单内容、密钥与历史会话；附件只在浏览器本地解析，不会上传到
@@ -1733,6 +1811,7 @@ export function CommandPalette({
     return (
       <section
         aria-label="AI 附件投放区"
+        onPaste={handlePaste}
         className={
           draggingFiles
             ? "tm-palette-drop grid min-h-0 gap-3 rounded-xl border border-dashed border-primary/60 bg-primary/5 p-3"
@@ -1828,6 +1907,7 @@ export function CommandPalette({
                 onClick={() => {
                   changeText(prompt)
                   pendingFocusRef.current = "ai"
+                  focusTarget(textareaRef.current)
                 }}
               >
                 {prompt}
@@ -1881,6 +1961,16 @@ export function CommandPalette({
             onMouseEnter={() => setSelectedIndex(index)}
             onClick={() => setSelectedIndex(index)}
             onDoubleClick={() => executeResult(result)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) {
+                return
+              }
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault()
+                setSelectedIndex(index)
+                executeResult(result)
+              }
+            }}
           >
             <span className="mt-0.5 text-muted-foreground">
               <ResultIcon result={result} />
@@ -2070,9 +2160,14 @@ export function CommandPalette({
   )
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
       <DialogContent
         className="tm-palette w-[min(880px,calc(100vw-2rem))] max-w-none gap-0 overflow-hidden rounded-[22px] border-border/80 p-0"
+        onInteractOutside={(event) => {
+          if (printConfirmOpen && printState.phase === "running") {
+            event.preventDefault()
+          }
+        }}
         onOpenAutoFocus={(event) => {
           event.preventDefault()
           const target = modeRef.current === "ai" ? textareaRef.current : inputRef.current
@@ -2166,7 +2261,8 @@ export function CommandPalette({
             <button
               type="button"
               className="rounded-md border border-border/70 px-1.5 py-0.5 text-[10px] text-muted-foreground"
-              onClick={() => onOpenChange(false)}
+              disabled={printConfirmOpen && printState.phase === "running"}
+              onClick={handleEscapeButton}
             >
               Esc
             </button>
@@ -2262,7 +2358,7 @@ export function CommandPalette({
             const file = event.currentTarget.files?.[0]
             event.currentTarget.value = ""
             if (file) {
-              handoffTemplatePackage(file.name, file)
+              importTemplatePackageFile(file)
             }
           }}
         />

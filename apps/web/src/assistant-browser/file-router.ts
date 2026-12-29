@@ -2,6 +2,7 @@ import {
   parseUserTemplatePackage,
   type UserTemplatePackage,
 } from "../../../../packages/core/src/web.js"
+import { ATTACHMENT_LIMITS, formatAttachmentSize } from "./attachments.js"
 
 export type TemplatePackageFileRoute = {
   readonly kind: "template-package"
@@ -33,11 +34,7 @@ export type FileRouteOutcome =
   | SystemDataStorageFileRoute
   | FileRouteError
 
-const LEGACY_SPREADSHEET_EXTENSIONS: Record<string, true> = {
-  xls: true,
-  ods: true,
-  numbers: true,
-}
+const LEGACY_SPREADSHEET_EXTENSIONS = new Set(["xls", "ods", "numbers"])
 
 function looksLikeTemplatePackage(value: unknown): boolean {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -65,7 +62,7 @@ export async function routeFile(file: File): Promise<FileRouteOutcome> {
   const dot = fileName.lastIndexOf(".")
   const extension = dot < 0 ? "" : fileName.slice(dot + 1).toLowerCase()
 
-  if (LEGACY_SPREADSHEET_EXTENSIONS[extension]) {
+  if (LEGACY_SPREADSHEET_EXTENSIONS.has(extension)) {
     return {
       kind: "error",
       fileName,
@@ -83,6 +80,13 @@ export async function routeFile(file: File): Promise<FileRouteOutcome> {
   }
 
   if (extension === "json") {
+    if (file.size > ATTACHMENT_LIMITS.maxFileBytes) {
+      return {
+        kind: "error",
+        fileName,
+        message: `${fileName} 超过 ${formatAttachmentSize(ATTACHMENT_LIMITS.maxFileBytes)} 上限。`,
+      }
+    }
     let parsed: unknown
     try {
       parsed = JSON.parse(await file.text())

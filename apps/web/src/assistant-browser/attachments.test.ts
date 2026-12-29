@@ -281,6 +281,12 @@ describe("assistant attachments", () => {
     await expect(readAttachment(new File(["x"], "old.xls", { type: "" }))).rejects.toThrow(
       /另存为文本网表\/CSV\/XLSX 或上传图片/
     )
+    await expect(readAttachment(new File(["x"], "", { type: "constructor" }))).rejects.toThrow(
+      AssistantAttachmentError
+    )
+    await expect(readAttachment(new File(["x"], "", { type: "toString" }))).rejects.toThrow(
+      AssistantAttachmentError
+    )
   })
 
   it("rejects oversized files before reading them", async () => {

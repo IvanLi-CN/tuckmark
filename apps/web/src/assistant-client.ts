@@ -410,6 +410,7 @@ export class DemoAssistantClient implements AssistantClient {
   readonly #now: () => number
   readonly #conversations = new Map<string, DemoConversation>()
   readonly #launches = new Map<string, string>()
+  readonly #launchPromises = new Map<string, Promise<AssistantLaunchResult>>()
   readonly #preset: AssistantDemoPreset | null
   #seeded = false
 
@@ -659,6 +660,20 @@ export class DemoAssistantClient implements AssistantClient {
   }
 
   async launchConversation(input: AssistantLaunchInput): Promise<AssistantLaunchResult> {
+    const inFlight = this.#launchPromises.get(input.requestId)
+    if (inFlight) {
+      return await inFlight
+    }
+    const launch = this.#launchConversationOnce(input).finally(() => {
+      if (this.#launchPromises.get(input.requestId) === launch) {
+        this.#launchPromises.delete(input.requestId)
+      }
+    })
+    this.#launchPromises.set(input.requestId, launch)
+    return await launch
+  }
+
+  async #launchConversationOnce(input: AssistantLaunchInput): Promise<AssistantLaunchResult> {
     this.#seed()
     const existingId = this.#launches.get(input.requestId)
     let meta = existingId ? this.#conversations.get(existingId)?.meta : undefined
@@ -679,6 +694,7 @@ export class DemoAssistantClient implements AssistantClient {
     const deleted = this.#conversations.size
     this.#conversations.clear()
     this.#launches.clear()
+    this.#launchPromises.clear()
     return { deleted }
   }
 

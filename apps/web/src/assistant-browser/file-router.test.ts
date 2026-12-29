@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import { intakeFiles } from "./attachment-intake.js"
+import { ATTACHMENT_LIMITS } from "./attachments.js"
 import { routeFile } from "./file-router.js"
 
 const templatePackage = {
@@ -71,6 +72,23 @@ describe("shared file router", () => {
     if (legacy.kind === "error") {
       expect(legacy.message).toMatch(/另存为 \.xlsx 或 \.csv/)
     }
+    expect(await routeFile(new File(["x"], "data.constructor"))).toMatchObject({
+      kind: "attachment",
+    })
+  })
+
+  it("rejects oversized JSON before parsing, including template packages", async () => {
+    const oversized = jsonFile(templatePackage, "huge-package.json")
+    Object.defineProperty(oversized, "size", { value: ATTACHMENT_LIMITS.maxFileBytes + 1 })
+
+    expect(await routeFile(oversized)).toMatchObject({
+      kind: "error",
+      fileName: "huge-package.json",
+    })
+    const result = await intakeFiles([oversized])
+    expect(result.templatePackages).toHaveLength(0)
+    expect(result.failures).toHaveLength(1)
+    expect(result.failures[0]?.message).toContain("上限")
   })
 })
 
@@ -98,6 +116,10 @@ describe("shared attachment intake", () => {
     expect(result.failures.map((failure) => failure.fileName)).toEqual(["old.xls", "extra.md"])
     expect(result.templatePackages).toHaveLength(1)
     expect(result.systemHandoffs).toHaveLength(1)
+    expect(result.handoffs.map((handoff) => handoff.kind)).toEqual([
+      "template-package",
+      "system-data-storage",
+    ])
   })
 
   it("rejects unsupported text/html attachments instead of bypassing the picker allowlist", async () => {

@@ -750,31 +750,52 @@ function AssistantPanelBody({
         }
         setAttachmentBusy(true)
         setAttachmentFailures([])
-        const result = await intakeFiles(files, attachmentsRef.current)
-        if (epoch !== intakeEpoch.current) {
-          return
-        }
-        if (result.accepted.length > 0) {
-          replaceAttachments([...attachmentsRef.current, ...result.accepted])
-        }
-        const failures = [...result.failures]
-        for (const handoff of [...result.templatePackages, ...result.systemHandoffs]) {
-          if (onFileHandoff) {
-            onFileHandoff(handoff)
+        try {
+          const result = await intakeFiles(files, attachmentsRef.current)
+          if (epoch !== intakeEpoch.current) {
+            return
+          }
+          if (result.accepted.length > 0) {
+            replaceAttachments([...attachmentsRef.current, ...result.accepted])
+          }
+          const failures = [...result.failures]
+          if (result.handoffs.length > 1) {
+            for (const handoff of result.handoffs) {
+              failures.push({
+                fileName: handoff.fileName,
+                message: "一次只能处理一个文件路由交接；请分批添加。",
+              })
+            }
           } else {
-            failures.push({
-              fileName: handoff.fileName,
-              message:
-                handoff.kind === "template-package"
-                  ? "当前环境无法打开模板导入预览。"
-                  : "当前环境无法打开系统数据存储页面。",
-            })
+            const firstHandoff = result.handoffs[0]
+            if (firstHandoff) {
+              if (onFileHandoff) {
+                onFileHandoff(firstHandoff)
+              } else {
+                failures.push({
+                  fileName: firstHandoff.fileName,
+                  message:
+                    firstHandoff.kind === "template-package"
+                      ? "当前环境无法打开模板导入预览。"
+                      : "当前环境无法打开系统数据存储页面。",
+                })
+              }
+            }
+          }
+          if (failures.length > 0) {
+            setAttachmentFailures(failures)
+          }
+        } catch (error) {
+          if (epoch === intakeEpoch.current) {
+            setAttachmentFailures([
+              { fileName: "附件", message: error instanceof Error ? error.message : String(error) },
+            ])
+          }
+        } finally {
+          if (epoch === intakeEpoch.current) {
+            setAttachmentBusy(false)
           }
         }
-        if (failures.length > 0) {
-          setAttachmentFailures(failures)
-        }
-        setAttachmentBusy(false)
       })
       intakeQueue.current = task.catch(() => {})
       return task
@@ -2149,9 +2170,13 @@ export function WorkbenchAssistant({
 }: WorkbenchAssistantProps) {
   const [open, setOpen] = React.useState(false)
   const openRequests = useAssistantPanelOpenRequests()
+  const handledOpenRequestRef = React.useRef(0)
 
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (hidden) {
+        return
+      }
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) {
         return
       }
@@ -2163,7 +2188,7 @@ export function WorkbenchAssistant({
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [])
+  }, [hidden])
 
   React.useEffect(() => {
     if (hidden) {
@@ -2172,10 +2197,14 @@ export function WorkbenchAssistant({
   }, [hidden])
 
   React.useEffect(() => {
-    if (openRequests > 0) {
+    if (openRequests === 0 || openRequests === handledOpenRequestRef.current) {
+      return
+    }
+    handledOpenRequestRef.current = openRequests
+    if (!hidden) {
       setOpen(true)
     }
-  }, [openRequests])
+  }, [hidden, openRequests])
 
   if (hidden) {
     return null

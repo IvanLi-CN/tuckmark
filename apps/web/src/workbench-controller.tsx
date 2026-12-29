@@ -1607,7 +1607,11 @@ export function useWorkbenchController({
           executeServerPrint(printer, previewPrintSource)
         )
         if (result?.preview) {
-          await syncArtifactData(result.preview)
+          try {
+            await syncArtifactData(result.preview)
+          } catch (error) {
+            setError(error instanceof Error ? error.message : String(error))
+          }
         }
         if (result) {
           setPrintResult(result)

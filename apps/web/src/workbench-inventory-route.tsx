@@ -58,6 +58,7 @@ import {
 import type { WorkbenchController } from "./workbench-controller.js"
 import WorkbenchInventoryDemands from "./workbench-inventory-demands.js"
 import { useWorkbenchNavigate, useWorkbenchSearchParams } from "./workbench-navigation.js"
+import { useWorkbenchPanelFocusNonce } from "./workbench-panel-focus.js"
 
 type TemplateOption =
   | {
@@ -383,33 +384,38 @@ function InventoryMaterialsRoute({
   }, [refresh, runtimeDataGeneration])
 
   React.useEffect(() => {
-    if (archivedParam === "1") {
-      setShowArchived(true)
-    }
+    setShowArchived(archivedParam === "1")
   }, [archivedParam])
 
+  const detailFocusTargetId = React.useMemo(() => {
+    if (!isDetailRoute || !panelParam) {
+      return null
+    }
+    switch (panelParam) {
+      case "adjustment":
+        return "inventory-detail-adjustment"
+      case "bindings":
+        return "inventory-detail-bindings"
+      case "print":
+        return "inventory-detail-print"
+      default:
+        return null
+    }
+  }, [isDetailRoute, panelParam])
+  const detailFocusNonce = useWorkbenchPanelFocusNonce(detailFocusTargetId)
+
   React.useEffect(() => {
-    if (!panelParam || !isDetailRoute || !selectedMaterial) {
+    void detailFocusNonce
+    if (!detailFocusTargetId || !isDetailRoute || !selectedMaterial?.id) {
       return
     }
-    const targetId =
-      panelParam === "adjustment"
-        ? "inventory-detail-adjustment"
-        : panelParam === "bindings"
-          ? "inventory-detail-bindings"
-          : panelParam === "print"
-            ? "inventory-detail-print"
-            : null
-    if (!targetId) {
-      return
-    }
-    const target = document.getElementById(targetId)
+    const target = document.getElementById(detailFocusTargetId)
     if (!target) {
       return
     }
     target.scrollIntoView({ block: "nearest" })
     target.focus({ preventScroll: true })
-  }, [isDetailRoute, panelParam, selectedMaterial])
+  }, [detailFocusNonce, detailFocusTargetId, isDetailRoute, selectedMaterial?.id])
 
   React.useEffect(() => {
     if (controller.context?.surface !== "server-http") return

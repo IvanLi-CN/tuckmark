@@ -209,8 +209,62 @@ test("hides print without a preview and confirms a simulated demo print", async 
 test("supports archived inventory and system panel deep links", async ({ page }) => {
   await page.goto("/inventory?demo=true&archived=1")
   await expect(page.getByRole("button", { name: "隐藏已归档" })).toBeVisible()
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("link", { name: "库存", exact: true })
+    .click()
+  await page.waitForURL((url) => url.pathname === "/inventory" && !url.searchParams.has("archived"))
+  await expect(page.getByRole("button", { name: "显示已归档" })).toBeVisible()
 
   await page.goto("/system?demo=true&panel=data-storage")
   await expect(page.locator("#system-panel-data-storage")).toBeVisible()
   await expect(page.locator("#system-panel-data-storage")).toBeFocused()
+})
+
+test("refocuses a system panel when the same handoff URL is selected again", async ({ page }) => {
+  await page.goto("/system?demo=true&panel=data-storage")
+  const target = page.locator("#system-panel-data-storage")
+  await expect(target).toBeVisible()
+  await expect(target).toBeFocused()
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur()
+    }
+  })
+
+  await openPalette(page)
+  await page.locator('input[role="combobox"]').fill("打开数据存储")
+  await expect(page.getByRole("option", { name: /^打开数据存储/ })).toBeVisible()
+  await page.getByRole("option", { name: /^打开数据存储/ }).click()
+  await page
+    .locator('[aria-label="选中项详情"]')
+    .getByRole("button", { name: "打开", exact: true })
+    .click()
+  await expect(page.getByRole("dialog")).toBeHidden()
+  await expect(target).toBeFocused()
+})
+
+test("focuses the template batch panel on a narrow viewport deep link", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/templates?demo=true&templateId=shipping-compact&panel=batch")
+  await expect(page.locator("#tm-template-batch")).toBeVisible()
+  await expect(page.locator("#tm-template-batch")).toBeFocused()
+})
+
+test("does not open the floating assistant after leaving /assistant", async ({ page }) => {
+  await page.goto("/assistant?demo=true")
+  await expect(page.getByLabel("助手消息")).toBeVisible()
+  await openPalette(page)
+  await page.locator('input[role="combobox"]').fill("打开助手")
+  await expect(page.getByRole("option", { name: /^打开助手/ })).toBeVisible()
+  await page.keyboard.press("ArrowDown")
+  await page.keyboard.press("Enter")
+  await expect(page.getByRole("dialog")).toBeHidden()
+
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("link", { name: "模板", exact: true })
+    .click()
+  await page.waitForURL(/\/templates/)
+  await expect(page.locator("#assistant-panel")).toHaveCount(0)
 })
