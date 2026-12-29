@@ -571,6 +571,55 @@ describe("assistant approval card batch triage", () => {
     )
   })
 
+  it("paginates a thousand candidates without rendering every row", async () => {
+    const base = netlistApproval()
+    if (base.batch?.kind !== "netlist-candidates") {
+      throw new Error("missing netlist batch")
+    }
+    const template = base.batch.items[0]
+    if (!template) throw new Error("missing netlist candidate")
+    const items = Array.from({ length: 1_000 }, (_, index) => ({
+      ...template,
+      id: `c${index + 1}`,
+      designators: [`R${index + 1}`],
+      quantity: 1,
+      instances: [
+        {
+          designator: `R${index + 1}`,
+          partName: "",
+          value: "10k",
+          packageName: "0402",
+          quantity: 1,
+          evidence: [],
+        },
+      ],
+    }))
+    const approval: AssistantApproval = {
+      ...base,
+      batch: {
+        ...base.batch,
+        coverage: {
+          ...base.batch.coverage,
+          instanceCount: 1_000,
+          componentCount: 1_000,
+          declaredCount: 1_000,
+        },
+        items,
+      },
+    }
+    await render(
+      <AssistantApprovalCard approval={approval} onConfirm={vi.fn()} onCancel={vi.fn()} />
+    )
+    expect(document.querySelectorAll("[data-netlist-row]")).toHaveLength(20)
+    expect(document.body.textContent).toContain("共 1000 条")
+    const next = Array.from(document.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("下一页")
+    )
+    if (!next) throw new Error("Missing next page button")
+    await click(next)
+    expect(document.body.textContent).toContain("第 2 / 50 页")
+  })
+
   it("expands designator-level instances and submits instance edits", async () => {
     const onConfirm = vi.fn()
     await render(

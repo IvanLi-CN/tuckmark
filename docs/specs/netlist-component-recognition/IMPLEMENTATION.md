@@ -13,7 +13,7 @@
 - Requirement coverage:
   - `REQ-NETLIST-001`：部分覆盖。已接受文本网表（含 `.xml`/`.json`/`.txt`）、CSV/TSV、XLSX/XLSM、文本层 PDF 与图片；空 MIME 文本可读；旧表格/未知二进制给出可操作拒绝提示；网表文本使用 200,000 单文件/400,000 合计上限；PDF 超过 40 页标记截断并列出未处理页码区间，PDF 文本带 `## 第 N 页` 页码标记，附件芯片显示“部分覆盖”；多文件部分失败时已解析文件继续进入消息，失败文件与部分覆盖提示会随消息告知模型。
   - `REQ-NETLIST-002`：部分覆盖。已实现 `tuckmark.netlist-components.v1` zod schema 与 `validateNetlistCandidatePackage`，候选工具校验实例/候选数量、`coverage` 计数与 `needsAttention`；缺失 `fullName` 进入审核并在应用时阻止；数量不等于位号实例合计会报错。模型输出不合法时工具拒绝，不写入业务数据。
-  - `REQ-NETLIST-003`：部分覆盖。候选包含 `instances`、`components.designators`、`evidence`（来源/定位/摘录）与 `warnings`；审核卡展开 designator 级实例并允许编辑位号、partName、value、packageName、数量与查看实例证据；表格保留工作表标题，PDF 文本保留页码标记；层次路径的完整保留仍未完全实现。
+  - `REQ-NETLIST-003`：部分覆盖。候选包含 `instances`、`components.designators`、`evidence`（来源/定位/摘录）与 `warnings`；审核卡展开 designator 级实例并允许编辑位号、partName、value、packageName、数量与查看实例证据；表格保留工作表标题，PDF 文本保留页码标记，系统提示要求 locator 保留源文件名/工作表/页码/层次路径；层次路径的结构化解析仍未完全实现。
   - `REQ-NETLIST-004`：部分覆盖。覆盖包含 `format`、`formatConfidence`、实例/候选计数、`declaredCount`、`partial`、`unprocessed`；声明数量不一致、`unprocessed` 非空或 `partial` 缺填时自动补齐并生成警告；部分结果在审核卡要求显式确认；多文件失败提示会要求模型标记部分覆盖。
   - `REQ-NETLIST-005`：部分覆盖。附件与候选输入在浏览器本地解析；提交前显示文件名、字符数/图片与目标 provider/model 的外发提示；图片需在系统设置声明支持视觉，否则拒绝且不写入 job。provider 返回图片不兼容时归类为 `invalid-request` 并提示改用文本网表或支持视觉的模型；假 provider 矩阵覆盖未声明视觉拒绝、声明视觉发送图片、provider 拒绝图片分类；模型步/工具调用/token/5 分钟上限归类为 `budget-exceeded`，保留已生成内容但不留下可应用候选。
   - `REQ-NETLIST-006`：部分覆盖。助手审批卡提供候选审核表：编辑 `fullName`/封装/数量/位号、入库数量、designator 级实例字段与证据、选择应用/跳过/有问题、合并到上一行、拆分、分页、部分覆盖确认；键盘支持 j/k 或方向键切换行、1/2/3 设置决定、Cmd/Ctrl+Enter 与 Shift+Cmd/Ctrl+Enter 提交双动作；编辑状态按 approval id 持久化到 assistant IndexedDB `reviewDrafts`，确认/取消/过期/删除会话时清理；合并会为被合并行生成 `skip` verdict，拆分使用同一来源 `itemId` + 唯一 `rowId`，校验阻止缺名称/非法数量/重复位号/未确认部分结果。
@@ -21,14 +21,14 @@
   - `REQ-NETLIST-008`：部分覆盖。“写入库存物料”经审批卡确认后通过原子批量事务保存物料元数据；只有用户显式填写入库数量才记录 `in` 调整并带来源备注；不自动打印。409 失败后保留候选与编辑，审批卡显示失败原因并支持显式重试；批量写入在任意一行失败时整体不落盘。
   - `REQ-NETLIST-009`：部分覆盖。模型输出经 schema 校验后进入审核；审批/审计输入摘要改为不可逆指纹，审计摘要只保留工具标题，不写入网表内容或候选名称；候选保存在助手会话/审批存储范围；恶意 HTML/脚本/iframe 渲染为惰性文本且不加载远程资源；诊断 bundle 与审计 sentinel 测试已覆盖。
   - `REQ-NETLIST-010`：部分覆盖。格式不支持、空候选、缺失字段、视觉未声明、审批取消/过期等路径有可读错误；历史候选随审批记录保留。固定演示场景 `netlist-review` 已提供待确认候选审批；真实 provider 错误矩阵仍未跑。
-  - `REQ-NETLIST-011`：部分覆盖。候选工具限制 2,000 实例/1,000 候选并返回 `netlist-limit` 错误；文本限额在附件读取阶段执行；候选列表分页；模型步/工具调用/token/5 分钟超限返回 `budget-exceeded`；2,000 实例 / 1,000 候选最大包校验已覆盖；真实浏览器性能基准仍未覆盖。
+  - `REQ-NETLIST-011`：部分覆盖。候选工具限制 2,000 实例/1,000 候选并返回 `netlist-limit` 错误；文本限额在附件读取阶段执行；候选列表分页（1,000 候选仅渲染 20 行）；模型步/工具调用/token/5 分钟超限返回 `budget-exceeded`；2,000 实例 / 1,000 候选最大包校验已覆盖；真实浏览器性能基准仍未覆盖。
   - `REQ-NETLIST-012`：部分覆盖。候选审核卡提供“生成需求草稿”与“写入库存物料”两个独立动作，单次审批只执行所选动作；生成草稿按精确 `fullName` 绑定 existing、其余保留 unresolved，默认 `buildQuantity=1`、`baseQuantity=候选数量`；助手 `inventory_create_demand_draft` 支持 `demandId` 更新 draft；网表审核会复用同来源/同名 draft，不重复创建需求；不激活、不预留、不自动创建物料。
 - Verification commands:
   - `bun run --filter @tuckmark/core typecheck && bun run --filter @tuckmark/core test -- src/netlist-candidates.test.ts` → 6 tests passed
   - `bun run --filter @tuckmark/core test` → 146 tests passed, 1 skipped
   - `bun run --filter @tuckmark/web typecheck` → passed
   - `bun run --filter @tuckmark/web test -- src/assistant-browser/attachments.test.ts src/assistant-browser/tools.test.ts src/assistant-browser/netlist-approval.test.ts src/assistant-approval-card.test.tsx` → 通过
-  - `bun run --filter @tuckmark/web test` → 630 tests passed
+  - `bun run --filter @tuckmark/web test` → 631 tests passed
   - `bun run --filter @tuckmark/web build:storybook` → 构建成功（含 Netlist candidate review 故事）
 - Rollout facts:
   - 附件白名单包含 `.net`、`.enet`、`.cir`、`.sp`、`.spice`、`.xml`、`.json`、`.txt`、`.csv`、`.tsv`、`.xlsx`、`.xlsm`、`.pdf`、`.png`、`.jpg`、`.jpeg`、`.webp`、`.gif`；`.enet` 解析 EasyEDA `components[].props`，按值/封装/精度/耐压/功率/温漂/介质等参数归一化合并，名称使用斜杠分隔关键参数。
