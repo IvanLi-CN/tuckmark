@@ -160,8 +160,10 @@ function normalizeSpecText(value: string): string {
     .trim()
 }
 
-function evidenceText(candidate: NetlistComponent): string[] {
-  return candidate.evidence.map((entry) => {
+function evidenceLines(
+  entries: readonly { sourceName: string; locator?: string | null; excerpt: string }[]
+): string[] {
+  return entries.map((entry) => {
     const parts = [entry.sourceName]
     if (entry.locator) parts.push(entry.locator)
     if (entry.excerpt) parts.push(entry.excerpt)
@@ -173,6 +175,9 @@ export function buildNetlistApprovalBatch(
   args: NetlistCandidateToolArgs,
   materials: readonly InventoryMaterial[]
 ): AssistantNetlistBatch {
+  const instanceByDesignator = new Map(
+    args.package.instances.map((instance) => [instance.designator, instance] as const)
+  )
   return {
     kind: "netlist-candidates",
     source: args.source,
@@ -191,8 +196,19 @@ export function buildNetlistApprovalBatch(
         deviceDetails: candidate.deviceDetails,
         quantity: candidate.quantity,
         designators: candidate.designators,
+        instances: candidate.designators.map((designator) => {
+          const instance = instanceByDesignator.get(designator)
+          return {
+            designator,
+            partName: instance?.partName ?? "",
+            value: instance?.value ?? "",
+            packageName: instance?.packageName ?? candidate.packageName,
+            quantity: instance?.quantity ?? 1,
+            evidence: instance ? evidenceLines([instance.evidence]) : [],
+          }
+        }),
         needsAttention: candidate.needsAttention,
-        evidence: evidenceText(candidate),
+        evidence: evidenceLines(candidate.evidence),
         match: matchNetlistCandidate(candidate, materials),
       })
     ),
@@ -237,6 +253,53 @@ function designatorsFrom(value: unknown): string[] {
     throw new Error("designators 不能包含重复位号。")
   }
   return designators
+}
+
+type ParsedInstanceEdit = {
+  designator: string
+  partName: string
+  value: string
+  packageName: string
+  quantity: number
+}
+
+function commonInstanceField(
+  instances: readonly ParsedInstanceEdit[],
+  field: "partName" | "value" | "packageName"
+): string {
+  const values = instances.map((instance) => instance[field].trim())
+  if (values.length === 0 || values.some((entry) => entry.length === 0)) return ""
+  const first = values[0]
+  return values.every((entry) => entry === first) ? (first ?? "") : ""
+}
+
+function deriveInstanceName(instances: readonly ParsedInstanceEdit[]): string {
+  return (
+    commonInstanceField(instances, "partName") ||
+    [commonInstanceField(instances, "value"), commonInstanceField(instances, "packageName")]
+      .filter((entry) => entry.length > 0)
+      .join("/")
+  )
+}
+
+function instanceEditsFrom(value: unknown, rowId: string): ParsedInstanceEdit[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null
+  const seen = new Set<string>()
+  return value.map((entry, index) => {
+    const record = asRecord(entry)
+    if (!record) throw new Error(`候选 ${rowId} 的第 ${index + 1} 个实例不是对象。`)
+    const designator = text(record.designator)
+    if (!designator) throw new Error(`候选 ${rowId} 的第 ${index + 1} 个实例缺少位号。`)
+    if (seen.has(designator)) throw new Error(`候选 ${rowId} 的实例位号重复：${designator}。`)
+    seen.add(designator)
+    return {
+      designator,
+      partName: text(record.partName),
+      value: text(record.value),
+      packageName: text(record.packageName),
+      quantity: positiveInteger(record.quantity, `候选 ${rowId} 的实例 ${designator} 数量`),
+    }
+  })
 }
 
 /**
@@ -311,13 +374,33 @@ export function resolveNetlistCandidateVerdicts(args: {
         continue
       }
       const edits = verdict.edits ?? null
-      const fullName = (edits?.fullName ?? item.fullName).trim()
+      const instanceEdits = instanceEditsFrom(edits?.instances, rowId)
+      const fullName =
+        (edits?.fullName ?? item.fullName).trim() || deriveInstanceName(instanceEdits ?? [])
       if (!fullName) {
         throw new Error(`候选 ${rowId} 缺少 fullName，不能应用。`)
       }
-      const quantity = positiveInteger(edits?.quantity ?? item.quantity, `候选 ${rowId} 的数量`)
-      const designators =
+      let quantity = positiveInteger(edits?.quantity ?? item.quantity, `候选 ${rowId} 的数量`)
+      let designators =
         edits?.designators === undefined ? item.designators : designatorsFrom(edits.designators)
+      if (instanceEdits) {
+        const instanceDesignators = instanceEdits.map((instance) => instance.designator)
+        const instanceTotal = instanceEdits.reduce((sum, instance) => sum + instance.quantity, 0)
+        if (edits?.designators !== undefined) {
+          if (
+            instanceDesignators.length !== designators.length ||
+            instanceDesignators.some((designator, index) => designator !== designators[index])
+          ) {
+            throw new Error(`候选 ${rowId} 的位号与实例明细不一致。`)
+          }
+        } else {
+          designators = instanceDesignators
+        }
+        if (edits?.quantity !== undefined && quantity !== instanceTotal) {
+          throw new Error(`候选 ${rowId} 的数量与实例合计 ${instanceTotal} 不一致。`)
+        }
+        if (edits?.quantity === undefined) quantity = instanceTotal
+      }
       if (designators.length === 0) {
         throw new Error(`候选 ${rowId} 至少需要一个位号。`)
       }
@@ -325,12 +408,15 @@ export function resolveNetlistCandidateVerdicts(args: {
         edits?.inboundQuantity === undefined || edits.inboundQuantity === null
           ? null
           : positiveInteger(edits.inboundQuantity, `候选 ${rowId} 的入库数量`)
+      const packageName =
+        (edits?.packageName ?? item.packageName).trim() ||
+        commonInstanceField(instanceEdits ?? [], "packageName")
       selected.push({
         id: rowId,
         fullName,
         baseName: item.baseName,
         variantName: item.variantName,
-        packageName: (edits?.packageName ?? item.packageName).trim(),
+        packageName,
         description: (edits?.description ?? item.description).trim(),
         deviceDetails: (edits?.deviceDetails ?? item.deviceDetails).trim(),
         quantity,
@@ -342,7 +428,7 @@ export function resolveNetlistCandidateVerdicts(args: {
             fullName,
             baseName: item.baseName,
             variantName: item.variantName,
-            packageName: (edits?.packageName ?? item.packageName).trim(),
+            packageName,
             description: (edits?.description ?? item.description).trim(),
             deviceDetails: (edits?.deviceDetails ?? item.deviceDetails).trim(),
             quantity,

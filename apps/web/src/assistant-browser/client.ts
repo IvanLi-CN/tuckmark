@@ -168,6 +168,27 @@ function digest(value: unknown): string {
   }
 }
 
+/** Stable, non-reversible fingerprint for approval and audit metadata. */
+export function inputDigest(value: unknown): string {
+  let text: string
+  try {
+    text = JSON.stringify(value) ?? "null"
+  } catch {
+    text = "unserializable"
+  }
+  let hash = 0x811c9dc5
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return `fnv1a:${(hash >>> 0).toString(16).padStart(8, "0")}`
+}
+
+/** Audit summaries never contain netlist text, candidate names or provider payloads. */
+function auditSummaryForTool(tool: string): string {
+  return WRITE_TOOL_TITLES[tool] ?? tool
+}
+
 /**
  * Maps a chat/runtime error into the projection contract so the panel can show
  * it. Without this the browser runtime swallows every provider failure into
@@ -175,6 +196,9 @@ function digest(value: unknown): string {
  */
 function classifyRuntimeError(raw: unknown): AssistantError {
   const error = raw instanceof Error ? raw : new Error(String(raw))
+  if (isBudgetExceededError(error)) {
+    return { code: "budget-exceeded", message: error.message, retryable: false }
+  }
   if (error instanceof AssistantProviderError) {
     const code = mapProviderCode(error.code)
     // Wrong credentials or missing configuration fail the same way again:
@@ -196,6 +220,17 @@ function classifyRuntimeError(raw: unknown): AssistantError {
         code: "provider-invalid-response",
         message: `Provider 返回 ${status}${detail}`,
         retryable: true,
+      }
+    }
+    if (
+      (status === 400 || status === 415 || status === 422) &&
+      /image|vision|multimodal|image_url|content[ -]?type/iu.test(`${detail} ${error.message}`)
+    ) {
+      return {
+        code: "invalid-request",
+        message:
+          "当前 provider/model 不接受图片输入，请改用文本网表、CSV/XLSX，或切换支持视觉的模型。",
+        retryable: false,
       }
     }
     return {
@@ -224,6 +259,15 @@ function classifyRuntimeError(raw: unknown): AssistantError {
     return { code: "provider-timeout", message: "Provider 请求超时。", retryable: true }
   }
   return { code: "provider-invalid-response", message: error.message, retryable: true }
+}
+
+function isBudgetExceededError(error: unknown): boolean {
+  return (
+    (error instanceof Error && error.name === "AssistantBudgetExceededError") ||
+    (typeof error === "object" &&
+      error !== null &&
+      (error as { code?: unknown }).code === "budget-exceeded")
+  )
 }
 
 /** Failures a plain retry can fix; the rest need the user to change a setting. */
@@ -648,7 +692,8 @@ export class BrowserAssistantClient implements AssistantClient {
               toolName: tool,
               // The receipt describes what was requested; the result carries
               // its own success flag instead of being stored as an input digest.
-              inputDigest: digest(call?.input ?? null),
+              inputDigest: inputDigest(call?.input ?? null),
+              summary: auditSummaryForTool(tool),
               status: failed ? "error" : "ok",
               surface: this.surface,
               target: targetForTool(tool, this.surface),
@@ -797,7 +842,8 @@ export class BrowserAssistantClient implements AssistantClient {
     isAbort: boolean,
     isError: boolean
   ): Promise<void> {
-    if (!isError) {
+    const budgetExceeded = isBudgetExceededError(this.providerErrors.get(conversationId))
+    if (!isError && !budgetExceeded) {
       this.providerErrors.delete(conversationId)
     }
     const pending = this.runtimes.get(conversationId)
@@ -830,8 +876,8 @@ export class BrowserAssistantClient implements AssistantClient {
     await this.settleJob(
       conversationId,
       jobId,
-      isAbort ? "aborted" : isError ? "failed" : "completed",
-      isError ? "tool-error" : isAbort ? "interrupted" : null
+      isAbort ? "aborted" : isError || budgetExceeded ? "failed" : "completed",
+      isError ? "tool-error" : budgetExceeded ? "budget-exceeded" : isAbort ? "interrupted" : null
     )
     this.notify(conversationId)
   }
@@ -956,7 +1002,7 @@ export class BrowserAssistantClient implements AssistantClient {
           conversationId,
           toolCallId: part.toolCallId,
           toolName: tool,
-          inputDigest: digest(part.input),
+          inputDigest: inputDigest(part.input),
           title: WRITE_TOOL_TITLES[tool] ?? tool,
           summary: summaryForTool(tool, part.input),
           surface: this.surface,
@@ -1549,6 +1595,7 @@ export class BrowserAssistantClient implements AssistantClient {
           conversationId,
           toolName: approval.toolName,
           inputDigest: approval.inputDigest,
+          summary: auditSummaryForTool(approval.toolName),
           status: "denied",
           surface: this.surface,
           target: approval.target,
@@ -1629,6 +1676,7 @@ export class BrowserAssistantClient implements AssistantClient {
           conversationId,
           toolName: approval.toolName,
           inputDigest: approval.inputDigest,
+          summary: auditSummaryForTool(approval.toolName),
           status: "ok",
           surface: this.surface,
           target: approval.target,
@@ -1647,6 +1695,7 @@ export class BrowserAssistantClient implements AssistantClient {
           conversationId,
           toolName: approval.toolName,
           inputDigest: approval.inputDigest,
+          summary: auditSummaryForTool(approval.toolName),
           status: "error",
           surface: this.surface,
           target: approval.target,
@@ -1729,7 +1778,7 @@ export class BrowserAssistantClient implements AssistantClient {
           ? "approval_required"
           : "error") as AssistantAuditStatus,
       argumentsDigest: entry.inputDigest,
-      argumentsSummary: entry.inputDigest,
+      argumentsSummary: entry.summary ?? auditSummaryForTool(entry.toolName),
       revision: entry.revision ?? undefined,
     }))
   }

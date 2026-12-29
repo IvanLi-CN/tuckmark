@@ -100,6 +100,8 @@ export type BrowserAuditEntry = {
   readonly conversationId: string
   readonly toolName: string
   readonly inputDigest: string
+  /** Safe metadata label; never full tool input or netlist content. */
+  readonly summary?: string
   readonly status: "ok" | "error" | "denied" | "expired"
   readonly surface: AssistantSurface
   readonly target: string

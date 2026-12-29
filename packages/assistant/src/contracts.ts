@@ -274,9 +274,28 @@ export type AssistantNetlistCandidate = {
   readonly deviceDetails: string
   readonly quantity: number
   readonly designators: readonly string[]
+  /** Designator-level instances and their evidence, when the package supplied them. */
+  readonly instances?: readonly AssistantNetlistInstance[]
   readonly needsAttention: readonly string[]
   readonly evidence: readonly string[]
   readonly match: AssistantNetlistMatch
+}
+
+export type AssistantNetlistInstance = {
+  readonly designator: string
+  readonly partName: string
+  readonly value: string
+  readonly packageName: string
+  readonly quantity: number
+  readonly evidence: readonly string[]
+}
+
+export type AssistantNetlistInstanceEdit = {
+  readonly designator?: string
+  readonly partName?: string
+  readonly value?: string
+  readonly packageName?: string
+  readonly quantity?: number
 }
 
 export type AssistantNetlistBatch = {
@@ -319,6 +338,8 @@ export type AssistantNetlistCandidateEdit = {
   readonly deviceDetails?: string
   readonly quantity?: number
   readonly designators?: readonly string[]
+  /** Per-instance edits, including designator-level metadata. */
+  readonly instances?: readonly AssistantNetlistInstanceEdit[] | null
   readonly inboundQuantity?: number | null
 }
 

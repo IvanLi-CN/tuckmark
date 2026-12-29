@@ -5412,3 +5412,21 @@
   margin: 0.35rem 0 0;
   padding-left: 1.1rem;
 }
+
+.tm-netlist-review__instances {
+  margin-top: 0.45rem;
+}
+
+.tm-netlist-review__instance {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+  padding: 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.tm-netlist-review__instance ul {
+  grid-column: 1 / -1;
+}

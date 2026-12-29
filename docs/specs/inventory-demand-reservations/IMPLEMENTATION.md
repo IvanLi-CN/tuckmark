@@ -29,7 +29,7 @@
   - `bun run --filter @tuckmark/cli typecheck` → passed
   - `bun run --filter @tuckmark/mcp typecheck` → passed
   - `bun run --filter @tuckmark/web test -- src/inventory-data-store.test.ts src/workbench-inventory-route.test.tsx src/assistant-approval-card.test.tsx src/assistant-browser/tools.test.ts src/assistant-browser/netlist-approval.test.ts` → 通过
-  - `bun run --filter @tuckmark/web test` → 621 tests passed
+  - `bun run --filter @tuckmark/web test` → 630 tests passed
   - `bun run --filter @tuckmark/server test` → 90 tests passed
   - `cd packages/server && bun x vitest run src/devd-data-service.test.ts` → 33 tests passed
   - `cd packages/cli && bun x vitest run src/cli.test.ts` → 19 tests passed

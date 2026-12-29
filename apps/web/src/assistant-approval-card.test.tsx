@@ -571,6 +571,83 @@ describe("assistant approval card batch triage", () => {
     )
   })
 
+  it("expands designator-level instances and submits instance edits", async () => {
+    const onConfirm = vi.fn()
+    await render(
+      <AssistantApprovalCard
+        approval={netlistApproval()}
+        onConfirm={onConfirm}
+        onCancel={vi.fn()}
+      />
+    )
+    const details = Array.from(document.querySelectorAll("summary")).find((entry) =>
+      entry.textContent?.includes("说明与证据")
+    )
+    if (!details) throw new Error("Missing instance details")
+    await click(details)
+    const valueInput = document.querySelector('input[aria-label="候选 c1 实例 1 值"]')
+    const quantityInput = document.querySelector('input[aria-label="候选 c1 实例 1 数量"]')
+    if (!(valueInput instanceof HTMLInputElement) || !(quantityInput instanceof HTMLInputElement)) {
+      throw new Error("Missing instance inputs")
+    }
+    await typeInto(valueInput, "100k")
+    await typeInto(quantityInput, "2")
+    const demandButton = Array.from(document.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("生成需求草稿")
+    )
+    if (!demandButton) throw new Error("Missing netlist action")
+    await click(demandButton)
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    const verdicts = onConfirm.mock.calls[0]?.[1] ?? []
+    expect(verdicts[0]).toMatchObject({
+      itemId: "c1",
+      edits: {
+        quantity: 3,
+        designators: ["R1", "R2"],
+        instances: [
+          expect.objectContaining({ designator: "R1", value: "100k", quantity: 2 }),
+          expect.objectContaining({ designator: "R2", quantity: 1 }),
+        ],
+      },
+    })
+  })
+
+  it("triages and submits netlist candidates from the keyboard", async () => {
+    const base = netlistApproval()
+    if (!base.batch || base.batch.kind !== "netlist-candidates") {
+      throw new Error("missing netlist batch")
+    }
+    const first = base.batch.items[0]
+    if (!first) throw new Error("missing netlist candidate")
+    const approval: AssistantApproval = {
+      ...base,
+      batch: {
+        ...base.batch,
+        items: [first, { ...first, id: "c2", designators: ["R3"], quantity: 1 }],
+      },
+    }
+    const onConfirm = vi.fn()
+    await render(
+      <AssistantApprovalCard approval={approval} onConfirm={onConfirm} onCancel={vi.fn()} />
+    )
+    const firstRow = document.querySelector('[data-netlist-row="c1"]')
+    const decision = firstRow?.querySelector("button")
+    if (!(decision instanceof HTMLButtonElement)) throw new Error("Missing first row button")
+    decision.focus()
+    await press(decision, { key: "2" })
+    await press(decision, { key: "j" })
+    expect(
+      document.activeElement?.closest("[data-netlist-row]")?.getAttribute("data-netlist-row")
+    ).toBe("c2")
+    await press(decision, { key: "Enter", metaKey: true })
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    expect(onConfirm.mock.calls[0]?.[1]?.[0]).toMatchObject({
+      itemId: "c1",
+      decision: "skip",
+      action: "create-demand",
+    })
+  })
+
   it("retains netlist edits after failure and retries with them", async () => {
     const base = netlistApproval()
     const key = `tuckmark.assistant.netlist-review.${base.id}`

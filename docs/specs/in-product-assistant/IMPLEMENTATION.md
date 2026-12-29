@@ -44,7 +44,7 @@
 | `REQ-ASSISTANT-007` 批量数据 | 通过（沿用） | 现有 `assistant-batch.test.ts` 与面板测试通过；解析仍在浏览器本地。 |
 | `REQ-ASSISTANT-008` 诊断与引用 | 部分 | 只读工具结果携带 `id`/`artifactId`/`link` 等字段并由消息投影原样保留；`templates_list` 读工具 E2E 已过并渲染引用文本；`printers_probe` 的 10 秒最小间隔已实现（`PROBE_INTERVAL_MS`，超频返回可读错误），但该限频没有单测；真实模型引用措辞未跑。 |
 | `REQ-ASSISTANT-009` 工具、注入与浏览器安全 | 部分 | 无 shell/文件/归档工具；key 只在 IndexedDB；未做 CSP/静态包扫描与恶意工具输出 E2E。 |
-| `REQ-ASSISTANT-010` 用量、审计与保留 | 部分 | store 测试覆盖用量合并、审计清理与 prune；`storage-quota` 映射有单测；未跑真实配额耗尽的 UI E2E。 |
+| `REQ-ASSISTANT-010` 用量、审计与保留 | 部分 | store 测试覆盖用量合并、审计清理与 prune；审批/审计输入摘要改为不可逆 `fnv1a` 指纹，审计摘要只保留工具标题，netlist sentinel 测试确认审计与诊断 bundle 不包含输入内容；`storage-quota` 映射有单测；未跑真实配额耗尽的 UI E2E。 |
 | `REQ-ASSISTANT-011` 渲染与可访问性 | 部分 | 面板 Markdown/aria-live；键盘打开/Escape 与 reduced-motion E2E 已过；未做屏幕阅读器人工验证。 |
 | `REQ-ASSISTANT-012` 失败、恢复与幂等 | 部分 | 重复 requestId、停止、interrupted job、审批取消；未跑刷新后重试 E2E。 |
 | `REQ-ASSISTANT-013` 性能与体积 | 部分 | 助手已 lazy-load：`client-*.js` 439.55 kB / gzip 115.72 kB，初始 `workbench-app` 333.21 kB / gzip 102.05 kB；本机面板打开 p50 18.3ms / p95 27.4ms（chunk 已加载）。200 条消息会话的读取 p95 与分页/增量渲染尚未测量与实现，列为缺口。 |

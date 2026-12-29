@@ -14,6 +14,15 @@ import { Badge } from "./components/ui/badge.js"
 import { Button } from "./components/ui/button.js"
 import { Input } from "./components/ui/input.js"
 
+type EditableInstance = {
+  designator: string
+  partName: string
+  value: string
+  packageName: string
+  quantity: string
+  evidence: readonly string[]
+}
+
 type EditableCandidate = {
   readonly id: string
   /** Original batch item id; split rows keep it while id becomes unique. */
@@ -29,6 +38,7 @@ type EditableCandidate = {
   deviceDetails: string
   quantity: string
   designators: string
+  instances: EditableInstance[]
   inboundQuantity: string
   decision: AssistantApprovalItemDecision
   reason: string
@@ -58,6 +68,17 @@ const DECISION_LABELS: Record<AssistantApprovalItemDecision, string> = {
 }
 
 function toEditable(item: AssistantNetlistCandidate): EditableCandidate {
+  const instances =
+    item.instances && item.instances.length > 0
+      ? item.instances.map((instance) => ({
+          designator: instance.designator,
+          partName: instance.partName,
+          value: instance.value,
+          packageName: instance.packageName,
+          quantity: String(instance.quantity),
+          evidence: instance.evidence,
+        }))
+      : createInstances(item.designators, item.quantity, item.packageName, [])
   return {
     id: item.id,
     originId: item.id,
@@ -72,6 +93,7 @@ function toEditable(item: AssistantNetlistCandidate): EditableCandidate {
     deviceDetails: item.deviceDetails,
     quantity: String(item.quantity),
     designators: item.designators.join(", "),
+    instances,
     inboundQuantity: "",
     decision: "add",
     reason: "",
@@ -83,6 +105,58 @@ function splitDesignators(raw: string): string[] {
     .split(/[,\s，、]+/u)
     .map((value) => value.trim())
     .filter((value) => value.length > 0)
+}
+
+function distributeQuantity(total: number, count: number): number[] {
+  if (count <= 0) return []
+  const safeTotal = Number.isSafeInteger(total) && total >= count ? total : count
+  const base = Math.floor(safeTotal / count)
+  const remainder = safeTotal % count
+  return Array.from({ length: count }, (_, index) => base + (index < remainder ? 1 : 0))
+}
+
+function createInstances(
+  designators: readonly string[],
+  total: number,
+  packageName: string,
+  previous: readonly EditableInstance[]
+): EditableInstance[] {
+  const previousByDesignator = new Map(
+    previous.map((instance) => [instance.designator.trim(), instance] as const)
+  )
+  const quantities = distributeQuantity(total, designators.length)
+  return designators.map((designator, index) => {
+    const existing = previousByDesignator.get(designator)
+    return existing
+      ? { ...existing, designator, quantity: String(quantities[index] ?? 1) }
+      : {
+          designator,
+          partName: "",
+          value: "",
+          packageName,
+          quantity: String(quantities[index] ?? 1),
+          evidence: [],
+        }
+  })
+}
+
+function commonInstanceField(
+  instances: readonly EditableInstance[],
+  field: "partName" | "value" | "packageName"
+): string {
+  const values = instances.map((instance) => instance[field].trim())
+  if (values.length === 0 || values.some((entry) => entry.length === 0)) return ""
+  const first = values[0]
+  return values.every((entry) => entry === first) ? (first ?? "") : ""
+}
+
+function deriveInstanceName(instances: readonly EditableInstance[]): string {
+  return (
+    commonInstanceField(instances, "partName") ||
+    [commonInstanceField(instances, "value"), commonInstanceField(instances, "packageName")]
+      .filter((entry) => entry.length > 0)
+      .join("/")
+  )
 }
 
 function validateRows(
@@ -121,6 +195,41 @@ function validateRows(
         errors.push(`位号 ${designator} 被多个候选行重复使用。`)
       }
       seenDesignators.add(designator)
+    }
+    if (row.instances.length > 0) {
+      const instanceDesignators = new Set<string>()
+      let instanceTotal = 0
+      for (const instance of row.instances) {
+        const designator = instance.designator.trim()
+        if (!designator) {
+          errors.push(`候选 ${row.id} 的实例缺少位号。`)
+          continue
+        }
+        if (instanceDesignators.has(designator)) {
+          errors.push(`候选 ${row.id} 的实例位号重复：${designator}。`)
+        }
+        instanceDesignators.add(designator)
+        const instanceQuantity = Number(instance.quantity)
+        if (
+          !instance.quantity.trim() ||
+          !Number.isSafeInteger(instanceQuantity) ||
+          instanceQuantity < 1
+        ) {
+          errors.push(`候选 ${row.id} 的实例 ${designator} 数量必须是正整数。`)
+        } else {
+          instanceTotal += instanceQuantity
+        }
+      }
+      const designatorSet = new Set(designators)
+      if (
+        instanceDesignators.size !== designatorSet.size ||
+        [...instanceDesignators].some((designator) => !designatorSet.has(designator))
+      ) {
+        errors.push(`候选 ${row.id} 的位号与实例明细不一致。`)
+      }
+      if (Number.isSafeInteger(quantity) && quantity !== instanceTotal) {
+        errors.push(`候选 ${row.id} 的数量与实例合计 ${instanceTotal} 不一致。`)
+      }
     }
     if (row.inboundQuantity.trim()) {
       const inbound = Number(row.inboundQuantity)
@@ -173,6 +282,41 @@ function parseStoredReview(
             ? candidate.id
             : null
       if (!originId) return null
+      const parsedInstances = Array.isArray(candidate.instances)
+        ? candidate.instances.map((entry): EditableInstance | null => {
+            if (typeof entry !== "object" || entry === null) return null
+            const instance = entry as Partial<EditableInstance>
+            if (
+              typeof instance.designator !== "string" ||
+              typeof instance.partName !== "string" ||
+              typeof instance.value !== "string" ||
+              typeof instance.packageName !== "string" ||
+              typeof instance.quantity !== "string"
+            ) {
+              return null
+            }
+            return {
+              designator: instance.designator,
+              partName: instance.partName,
+              value: instance.value,
+              packageName: instance.packageName,
+              quantity: instance.quantity,
+              evidence: Array.isArray(instance.evidence)
+                ? instance.evidence.filter((item): item is string => typeof item === "string")
+                : [],
+            }
+          })
+        : null
+      const instances =
+        parsedInstances &&
+        parsedInstances.every((entry): entry is EditableInstance => entry !== null)
+          ? parsedInstances
+          : createInstances(
+              splitDesignators(candidate.designators),
+              Number(candidate.quantity),
+              candidate.packageName,
+              []
+            )
       return {
         id: candidate.id,
         originId,
@@ -198,6 +342,7 @@ function parseStoredReview(
         deviceDetails: candidate.deviceDetails,
         quantity: candidate.quantity,
         designators: candidate.designators,
+        instances,
         inboundQuantity: candidate.inboundQuantity,
         decision: candidate.decision as AssistantApprovalItemDecision,
         reason: candidate.reason,
@@ -263,6 +408,8 @@ export function AssistantNetlistApproval({
     stored?.partialConfirmed ?? !batch.coverage.partial
   )
   const [error, setError] = React.useState<string | null>(null)
+  const [cursor, setCursor] = React.useState(0)
+  const sectionRef = React.useRef<HTMLElement | null>(null)
   const onDraftChangeRef = React.useRef(onDraftChange)
   onDraftChangeRef.current = onDraftChange
   React.useEffect(() => {
@@ -283,7 +430,69 @@ export function AssistantNetlistApproval({
   const visible = rows.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE)
 
   const update = (id: string, patch: Partial<EditableCandidate>) => {
-    setRows((current) => current.map((row) => (row.id === id ? { ...row, ...patch } : row)))
+    setRows((current) =>
+      current.map((row) => {
+        if (row.id !== id) return row
+        const next = { ...row, ...patch }
+        if (patch.designators !== undefined) {
+          const designators = splitDesignators(patch.designators)
+          const quantity = Number(next.quantity)
+          const total =
+            Number.isSafeInteger(quantity) && quantity >= designators.length
+              ? quantity
+              : designators.length
+          next.quantity = String(total)
+          next.instances = createInstances(designators, total, next.packageName, row.instances)
+        } else if (patch.quantity !== undefined) {
+          const quantity = Number(patch.quantity)
+          if (Number.isSafeInteger(quantity) && quantity >= row.instances.length) {
+            next.instances = createInstances(
+              splitDesignators(next.designators),
+              quantity,
+              next.packageName,
+              row.instances
+            )
+          }
+        }
+        return next
+      })
+    )
+    setError(null)
+  }
+
+  const updateInstance = (id: string, index: number, patch: Partial<EditableInstance>) => {
+    setRows((current) =>
+      current.map((row) => {
+        if (row.id !== id) return row
+        const previousName = deriveInstanceName(row.instances)
+        const previousPackage = commonInstanceField(row.instances, "packageName")
+        const instances = row.instances.map((instance, entryIndex) =>
+          entryIndex === index ? { ...instance, ...patch } : instance
+        )
+        const quantities = instances.map((instance) => Number(instance.quantity))
+        const quantityValid =
+          quantities.length > 0 &&
+          quantities.every((quantity) => Number.isSafeInteger(quantity) && quantity >= 1)
+        const nextName = deriveInstanceName(instances)
+        const nextPackage = commonInstanceField(instances, "packageName")
+        return {
+          ...row,
+          instances,
+          designators: instances.map((instance) => instance.designator.trim()).join(", "),
+          fullName:
+            nextName && (!row.fullName.trim() || row.fullName.trim() === previousName)
+              ? nextName
+              : row.fullName,
+          packageName:
+            nextPackage && (!row.packageName.trim() || row.packageName.trim() === previousPackage)
+              ? nextPackage
+              : row.packageName,
+          ...(quantityValid
+            ? { quantity: String(quantities.reduce((sum, quantity) => sum + quantity, 0)) }
+            : {}),
+        }
+      })
+    )
     setError(null)
   }
 
@@ -292,15 +501,31 @@ export function AssistantNetlistApproval({
     const previous = rows[index - 1]
     const row = rows[index]
     if (!previous || !row) return
-    const designators = [
-      ...splitDesignators(previous.designators),
-      ...splitDesignators(row.designators),
-    ]
+    const previousInstances =
+      previous.instances.length > 0
+        ? previous.instances
+        : createInstances(
+            splitDesignators(previous.designators),
+            Number(previous.quantity),
+            previous.packageName,
+            []
+          )
+    const rowInstances =
+      row.instances.length > 0
+        ? row.instances
+        : createInstances(
+            splitDesignators(row.designators),
+            Number(row.quantity),
+            row.packageName,
+            []
+          )
+    const instances = [...previousInstances, ...rowInstances]
+    const designators = instances.map((instance) => instance.designator.trim())
     if (new Set(designators).size !== designators.length) {
       setError("合并失败：两个候选存在重复位号。")
       return
     }
-    const quantity = Number(previous.quantity) + Number(row.quantity)
+    const quantity = instances.reduce((sum, instance) => sum + Number(instance.quantity), 0)
     if (!Number.isSafeInteger(quantity)) {
       setError("合并失败：合并后的数量不是安全整数。")
       return
@@ -312,6 +537,7 @@ export function AssistantNetlistApproval({
             ? {
                 ...entry,
                 designators: designators.join(", "),
+                instances,
                 quantity: String(quantity),
               }
             : entry
@@ -331,8 +557,10 @@ export function AssistantNetlistApproval({
       setError("拆分失败：数量必须不小于位号数，请先调整数量。")
       return
     }
-    const base = Math.floor(total / designators.length)
-    const remainder = total % designators.length
+    const fallbackQuantities = distributeQuantity(total, designators.length)
+    const instanceByDesignator = new Map(
+      row.instances.map((instance) => [instance.designator.trim(), instance] as const)
+    )
     const usedIds = new Set(rows.map((entry) => entry.id))
     const parts = designators.map((designator, partIndex) => {
       let suffix = 1
@@ -342,11 +570,28 @@ export function AssistantNetlistApproval({
         id = `${row.originId}~${suffix}`
       }
       usedIds.add(id)
+      const existing = instanceByDesignator.get(designator)
+      const existingQuantity = Number(existing?.quantity)
+      const quantity =
+        existing && Number.isSafeInteger(existingQuantity) && existingQuantity >= 1
+          ? existingQuantity
+          : (fallbackQuantities[partIndex] ?? 1)
+      const instance: EditableInstance = existing
+        ? { ...existing, designator, quantity: String(quantity) }
+        : {
+            designator,
+            partName: "",
+            value: "",
+            packageName: row.packageName,
+            quantity: String(quantity),
+            evidence: [],
+          }
       return {
         ...row,
         id,
         designators: designator,
-        quantity: String(base + (partIndex < remainder ? 1 : 0)),
+        instances: [instance],
+        quantity: String(quantity),
         inboundQuantity: "",
       }
     })
@@ -377,6 +622,13 @@ export function AssistantNetlistApproval({
               deviceDetails: row.deviceDetails.trim(),
               quantity: Number(row.quantity),
               designators: splitDesignators(row.designators),
+              instances: row.instances.map((instance) => ({
+                designator: instance.designator.trim(),
+                partName: instance.partName.trim(),
+                value: instance.value.trim(),
+                packageName: instance.packageName.trim(),
+                quantity: Number(instance.quantity),
+              })),
               inboundQuantity: row.inboundQuantity.trim() ? Number(row.inboundQuantity) : null,
             }
           : null,
@@ -405,6 +657,72 @@ export function AssistantNetlistApproval({
       }
     }
     onConfirm(verdicts)
+  }
+
+  const [focusRequest, setFocusRequest] = React.useState<string | null>(null)
+  React.useEffect(() => {
+    if (!focusRequest) return
+    const row = Array.from(
+      sectionRef.current?.querySelectorAll<HTMLElement>("[data-netlist-row]") ?? []
+    ).find((entry) => entry.dataset.netlistRow === focusRequest)
+    if (!row) return
+    row.querySelector<HTMLElement>("input, button")?.focus()
+    setFocusRequest(null)
+  }, [focusRequest])
+
+  const focusRow = (index: number) => {
+    const next = Math.max(0, Math.min(rows.length - 1, index))
+    const target = rows[next]
+    if (!target) return
+    setCursor(next)
+    const targetPage = Math.floor(next / PAGE_SIZE)
+    if (targetPage !== safePage) setPage(targetPage)
+    setFocusRequest(target.id)
+  }
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (disabled || event.nativeEvent.isComposing) return
+    if (event.metaKey || event.ctrlKey) {
+      if (event.key === "Enter") {
+        event.preventDefault()
+        submit(event.shiftKey ? "write-materials" : "create-demand")
+      }
+      return
+    }
+    const activeRow =
+      event.target instanceof HTMLElement
+        ? event.target.closest<HTMLElement>("[data-netlist-row]")
+        : null
+    const activeId = activeRow?.dataset.netlistRow
+    const activeIndex = activeId ? rows.findIndex((row) => row.id === activeId) : -1
+    const index = activeIndex >= 0 ? activeIndex : cursor
+    const row = rows[index]
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
+      if (event.key === "Escape") {
+        event.preventDefault()
+        event.target.blur()
+        if (row) setFocusRequest(row.id)
+      }
+      return
+    }
+    if (event.key === "j" || event.key === "ArrowDown") {
+      event.preventDefault()
+      focusRow(index + 1)
+      return
+    }
+    if (event.key === "k" || event.key === "ArrowUp") {
+      event.preventDefault()
+      focusRow(index - 1)
+      return
+    }
+    if (row && (event.key === "1" || event.key === "2" || event.key === "3")) {
+      event.preventDefault()
+      const decision: AssistantApprovalItemDecision =
+        event.key === "1" ? "add" : event.key === "2" ? "skip" : "problem"
+      update(row.id, { decision })
+      setCursor(index)
+      setFocusRequest(row.id)
+    }
   }
 
   return (
@@ -446,7 +764,13 @@ export function AssistantNetlistApproval({
         </Alert>
       ) : null}
 
-      <section className="tm-netlist-review" aria-label="网表候选审核表">
+      <section
+        ref={sectionRef}
+        className="tm-netlist-review"
+        aria-label="网表候选审核表"
+        aria-keyshortcuts="j k 1 2 3 Control+Enter Shift+Control+Enter"
+        onKeyDown={handleKeyDown}
+      >
         <table className="tm-netlist-review__table">
           <thead>
             <tr>
@@ -461,7 +785,7 @@ export function AssistantNetlistApproval({
               const index = rows.findIndex((entry) => entry.id === row.id)
               return (
                 <React.Fragment key={row.id}>
-                  <tr>
+                  <tr data-netlist-row={row.id}>
                     <td data-label="候选 / 位号">
                       <Input
                         aria-label={`候选 ${row.id} fullName`}
@@ -561,11 +885,90 @@ export function AssistantNetlistApproval({
                       ) : null}
                     </td>
                   </tr>
-                  {row.description || row.deviceDetails || row.evidence.length > 0 ? (
+                  {row.description ||
+                  row.deviceDetails ||
+                  row.evidence.length > 0 ||
+                  row.instances.length > 0 ? (
                     <tr className="tm-netlist-review__detail">
                       <td colSpan={4}>
                         <details>
                           <summary>说明与证据</summary>
+                          {row.instances.length > 0 ? (
+                            <div className="tm-netlist-review__instances">
+                              <p>designator 级实例</p>
+                              {row.instances.map((instance, instanceIndex) => (
+                                <div
+                                  key={`${row.id}-${instance.designator}`}
+                                  className="tm-netlist-review__instance"
+                                >
+                                  <Input
+                                    aria-label={`候选 ${row.id} 实例 ${instanceIndex + 1} 位号`}
+                                    value={instance.designator}
+                                    disabled={disabled}
+                                    onChange={(event) =>
+                                      updateInstance(row.id, instanceIndex, {
+                                        designator: event.target.value,
+                                      })
+                                    }
+                                  />
+                                  <Input
+                                    aria-label={`候选 ${row.id} 实例 ${instanceIndex + 1} 型号`}
+                                    placeholder="partName"
+                                    value={instance.partName}
+                                    disabled={disabled}
+                                    onChange={(event) =>
+                                      updateInstance(row.id, instanceIndex, {
+                                        partName: event.target.value,
+                                      })
+                                    }
+                                  />
+                                  <Input
+                                    aria-label={`候选 ${row.id} 实例 ${instanceIndex + 1} 值`}
+                                    placeholder="value"
+                                    value={instance.value}
+                                    disabled={disabled}
+                                    onChange={(event) =>
+                                      updateInstance(row.id, instanceIndex, {
+                                        value: event.target.value,
+                                      })
+                                    }
+                                  />
+                                  <Input
+                                    aria-label={`候选 ${row.id} 实例 ${instanceIndex + 1} 封装`}
+                                    placeholder="packageName"
+                                    value={instance.packageName}
+                                    disabled={disabled}
+                                    onChange={(event) =>
+                                      updateInstance(row.id, instanceIndex, {
+                                        packageName: event.target.value,
+                                      })
+                                    }
+                                  />
+                                  <Input
+                                    aria-label={`候选 ${row.id} 实例 ${instanceIndex + 1} 数量`}
+                                    type="number"
+                                    min={1}
+                                    value={instance.quantity}
+                                    disabled={disabled}
+                                    onChange={(event) =>
+                                      updateInstance(row.id, instanceIndex, {
+                                        quantity: event.target.value,
+                                      })
+                                    }
+                                  />
+                                  {instance.evidence.length > 0 ? (
+                                    <ul>
+                                      {instance.evidence.map((evidence) => (
+                                        <li key={`${row.id}-${instance.designator}-${evidence}`}>
+                                          {evidence}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  ) : null}
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
                           {row.description ? <p>{row.description}</p> : null}
                           {row.deviceDetails ? <p>{row.deviceDetails}</p> : null}
                           {row.evidence.length > 0 ? (
@@ -631,6 +1034,11 @@ export function AssistantNetlistApproval({
           上次提交失败，候选与编辑已保留；修改后可直接重新提交。
         </p>
       ) : null}
+
+      <p className="text-[11px] text-muted-foreground">
+        键盘：j/k 或方向键切换行，1/2/3 设置应用/跳过/有问题，Cmd/Ctrl+Enter
+        生成需求草稿，Shift+Cmd/Ctrl+Enter 写入库存物料。
+      </p>
 
       <div className="flex flex-wrap gap-2">
         <Button type="button" size="sm" disabled={disabled} onClick={() => submit("create-demand")}>

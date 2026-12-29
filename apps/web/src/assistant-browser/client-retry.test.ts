@@ -2,7 +2,8 @@ import "fake-indexeddb/auto"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { ApiClient } from "../api-client.js"
-import { BrowserAssistantClient } from "./client.js"
+import { diagnostics } from "../logging/index.js"
+import { BrowserAssistantClient, inputDigest } from "./client.js"
 import { createBrowserAssistantStore } from "./store.js"
 
 const inventoryMocks = vi.hoisted(() => ({
@@ -138,7 +139,7 @@ describe("browser assistant netlist retry", () => {
       toolName: "inventory_netlist_candidates",
       inputDigest: "sha256:retry",
       title: "网表候选审核",
-      summary: "控制板 · 1 个候选",
+      summary: "SENTINEL-SUMMARY · 1 个候选",
       surface: "browser-static",
       target: "浏览器本地",
       status: "failed",
@@ -209,6 +210,9 @@ describe("browser assistant netlist retry", () => {
     expect(approval.result).toMatchObject({ status: "ok" })
     expect((await store.getApproval("approval-retry"))?.retried).toBe(true)
     expect((await store.listAudit()).some((entry) => entry.status === "ok")).toBe(true)
+    expect(JSON.stringify(await client.getAudit())).not.toContain("SENTINEL-SUMMARY")
+    const bundle = await diagnostics.createBundle()
+    expect(JSON.stringify(bundle.events)).not.toContain("SENTINEL-SUMMARY")
   })
 
   it("projects a retried failed tool part as a successful result in the transcript", async () => {
@@ -364,5 +368,21 @@ describe("browser assistant netlist retry", () => {
     })
     const approval = await client.retryApproval(conversationId, "approval-conflict", verdicts)
     expect(approval.status).toBe("confirmed")
+  })
+
+  it("hashes netlist audit inputs without retaining their content", () => {
+    const sentinel = "SENTINEL-NETLIST-CONTENT"
+    const input = {
+      name: sentinel,
+      package: {
+        instances: [{ designator: "R1", value: sentinel }],
+        components: [{ fullName: sentinel }],
+      },
+    }
+    const digest = inputDigest(input)
+    expect(digest).toMatch(/^fnv1a:[0-9a-f]{8}$/u)
+    expect(digest).not.toContain(sentinel)
+    expect(inputDigest(input)).toBe(digest)
+    expect(inputDigest({ ...input, name: "other" })).not.toBe(digest)
   })
 })

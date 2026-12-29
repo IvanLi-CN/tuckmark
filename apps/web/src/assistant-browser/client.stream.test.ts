@@ -48,7 +48,7 @@ const apiClient = {
 } satisfies ApiClient
 
 /** Per-request reply: a resume needs a different answer than the first call. */
-type FakeProviderKind = "text" | "tool" | ((index: number) => "text" | "tool")
+type FakeProviderKind = "text" | "tool" | "loop" | ((index: number) => "text" | "tool")
 
 function startFakeProvider(
   kind: FakeProviderKind = "text",
@@ -95,7 +95,7 @@ function startFakeProvider(
           {
             index: 0,
             delta:
-              requestKind === "tool"
+              requestKind !== "text"
                 ? {
                     role: "assistant",
                     tool_calls: [
@@ -104,16 +104,19 @@ function startFakeProvider(
                         id: "call-1",
                         type: "function",
                         function: {
-                          name: "templates_save",
-                          arguments: JSON.stringify({
-                            package: {
-                              schema: "tuckmark.user-template-package.v1",
-                              id: "demo",
-                              name: "Demo",
-                              canvas: { width: 400, height: 240 },
-                              fields: [],
-                            },
-                          }),
+                          name: requestKind === "loop" ? "inventory_list" : "templates_save",
+                          arguments:
+                            requestKind === "loop"
+                              ? "{}"
+                              : JSON.stringify({
+                                  package: {
+                                    schema: "tuckmark.user-template-package.v1",
+                                    id: "demo",
+                                    name: "Demo",
+                                    canvas: { width: 400, height: 240 },
+                                    fields: [],
+                                  },
+                                }),
                         },
                       },
                     ],
@@ -126,11 +129,22 @@ function startFakeProvider(
       const finish = {
         ...chunk,
         choices: [
-          { index: 0, delta: {}, finish_reason: requestKind === "tool" ? "tool_calls" : "stop" },
+          {
+            index: 0,
+            delta: {},
+            finish_reason: requestKind === "text" ? "stop" : "tool_calls",
+          },
         ],
       }
       response.write(`data: ${JSON.stringify(chunk)}\n\n`)
       response.write(`data: ${JSON.stringify(finish)}\n\n`)
+      response.write(
+        `data: ${JSON.stringify({
+          ...chunk,
+          choices: [],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        })}\n\n`
+      )
       response.write("data: [DONE]\n\n")
       response.end()
     })
@@ -327,6 +341,168 @@ describe("browser assistant streaming", () => {
     const maxTokens = body.max_tokens ?? body.max_completion_tokens
     expect(typeof maxTokens).toBe("number")
     expect(maxTokens as number).toBeGreaterThanOrEqual(1)
+  })
+
+  it("classifies the step limit as budget-exceeded", async () => {
+    provider = await startFakeProvider("loop")
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-step-budget-test-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    await client.saveConfig({
+      baseUrl: provider.baseUrl,
+      model: "demo",
+      apiKey: "test-key",
+      maxTurnTokens: null,
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    const failed = new Promise<AssistantSnapshot>((resolve, reject) => {
+      client?.subscribeSnapshot?.(
+        conversation.id,
+        (snapshot) => {
+          if (snapshot.turns.some((turn) => turn.status === "failed")) resolve(snapshot)
+        },
+        reject
+      )
+    })
+    await client.submitMessage(conversation.id, {
+      requestId: "request-step-budget",
+      content: "loop",
+    })
+    const snapshot = await failed
+    expect(snapshot.turns.find((turn) => turn.status === "failed")?.error?.code).toBe(
+      "budget-exceeded"
+    )
+    expect(snapshot.turns.find((turn) => turn.status === "failed")?.error?.message).toContain(
+      "模型步上限"
+    )
+  })
+
+  it("classifies the token budget as budget-exceeded", async () => {
+    provider = await startFakeProvider("loop")
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-token-budget-test-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    await client.saveConfig({
+      baseUrl: provider.baseUrl,
+      model: "demo",
+      apiKey: "test-key",
+      maxTurnTokens: 1,
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    const failed = new Promise<AssistantSnapshot>((resolve, reject) => {
+      client?.subscribeSnapshot?.(
+        conversation.id,
+        (snapshot) => {
+          if (snapshot.turns.some((turn) => turn.status === "failed")) resolve(snapshot)
+        },
+        reject
+      )
+    })
+    await client.submitMessage(conversation.id, {
+      requestId: "request-token-budget",
+      content: "loop",
+    })
+    const snapshot = await failed
+    const turn = snapshot.turns.find((entry) => entry.status === "failed")
+    expect(turn?.error?.code).toBe("budget-exceeded")
+    expect(turn?.error?.message).toContain("token 上限")
+  })
+
+  it("classifies a provider image-incompatibility response as invalid-request", async () => {
+    provider = await startFailingProvider(
+      400,
+      JSON.stringify({
+        error: {
+          message: "image_url is not supported by this model",
+          type: "invalid_request_error",
+        },
+      })
+    )
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-image-error-test-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    await client.saveConfig({
+      baseUrl: provider.baseUrl,
+      model: "demo",
+      apiKey: "test-key",
+      maxTurnTokens: null,
+      supportsVision: true,
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64"
+    )
+    const attachments = [await readAttachment(new File([png], "dot.png", { type: "image/png" }))]
+    const failed = new Promise<AssistantSnapshot>((resolve, reject) => {
+      client?.subscribeSnapshot?.(
+        conversation.id,
+        (snapshot) => {
+          if (snapshot.turns.some((turn) => turn.status === "failed")) resolve(snapshot)
+        },
+        reject
+      )
+    })
+    await client.submitMessage(conversation.id, {
+      requestId: "request-image-error",
+      content: "看图片",
+      attachments,
+    })
+    const snapshot = await failed
+    const turn = snapshot.turns.find((entry) => entry.status === "failed")
+    expect(turn?.error?.code).toBe("invalid-request")
+    expect(turn?.error?.message).toContain("不接受图片输入")
   })
 
   it("projects a provider 400 into a failed turn with its message", async () => {

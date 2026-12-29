@@ -1,5 +1,5 @@
 import type { ChatTransport, StepResult, ToolSet, UIMessage, UIMessageChunk } from "ai"
-import { convertToModelMessages, isStepCount, streamText } from "ai"
+import { convertToModelMessages, streamText } from "ai"
 import type { AssistantSurface, BrowserProviderConfig } from "./contracts.js"
 import { getConfiguredProvider } from "./provider.js"
 import { WRITE_TOOL_NAMES } from "./tools.js"
@@ -14,6 +14,16 @@ const MAX_WALL_CLOCK_MS = 5 * 60 * 1000
  * emit the whole turn budget before the stop condition is checked.
  */
 const MAX_OUTPUT_TOKENS_PER_STEP = 8_192
+
+/** A turn stopped by one of the assistant's hard limits. */
+export class AssistantBudgetExceededError extends Error {
+  readonly code = "budget-exceeded"
+
+  constructor(message: string) {
+    super(message)
+    this.name = "AssistantBudgetExceededError"
+  }
+}
 
 /**
  * One approval for every write tool, derived from the catalog's own list.
@@ -72,7 +82,7 @@ export type BrowserChatTransport = ChatTransport<UIMessage>
  * executors makes the cap authoritative; the model sees the refusal as a
  * tool error and can finish its answer.
  */
-function limitToolCalls(tools: ToolSet, maxCalls: number): ToolSet {
+function limitToolCalls(tools: ToolSet, maxCalls: number, onExceeded?: () => void): ToolSet {
   let used = 0
   const limited: ToolSet = {}
   for (const [name, definition] of Object.entries(tools)) {
@@ -85,6 +95,7 @@ function limitToolCalls(tools: ToolSet, maxCalls: number): ToolSet {
             execute: async (...args: Parameters<typeof execute>) => {
               used += 1
               if (used > maxCalls) {
+                onExceeded?.()
                 throw new Error(`本轮工具调用超过 ${maxCalls} 次上限。`)
               }
               return await execute(...args)
@@ -94,16 +105,39 @@ function limitToolCalls(tools: ToolSet, maxCalls: number): ToolSet {
   return limited
 }
 
-function buildStopConditions(startedAt: number, maxTurnTokens: number | null) {
+function buildStopConditions(
+  startedAt: number,
+  maxTurnTokens: number | null,
+  budget: { reason: string | null }
+) {
   // Tool calls are capped at dispatch by `limitToolCalls`; stopping on the same
   // count would end the turn right after the last allowed call, denying the
   // model the step that summarizes what it did.
-  const conditions = [isStepCount(MAX_STEPS), () => Date.now() - startedAt >= MAX_WALL_CLOCK_MS]
+  const conditions = [
+    ({ steps }: { steps: Array<StepResult<ToolSet>> }) => {
+      if (steps.length >= MAX_STEPS) {
+        budget.reason ??= `达到 ${MAX_STEPS} 个模型步上限`
+        return true
+      }
+      return false
+    },
+    () => {
+      if (Date.now() - startedAt >= MAX_WALL_CLOCK_MS) {
+        budget.reason ??= "超过 5 分钟上限"
+        return true
+      }
+      return false
+    },
+  ]
   if (maxTurnTokens !== null && maxTurnTokens > 0) {
-    conditions.push(
-      ({ steps }: { steps: Array<StepResult<ToolSet>> }) =>
-        steps.reduce((count, step) => count + stepTotalTokens(step), 0) >= maxTurnTokens
-    )
+    conditions.push(({ steps }: { steps: Array<StepResult<ToolSet>> }) => {
+      const spent = steps.reduce((count, step) => count + stepTotalTokens(step), 0)
+      if (spent >= maxTurnTokens) {
+        budget.reason ??= `达到本轮 token 上限（${maxTurnTokens}）`
+        return true
+      }
+      return false
+    })
   }
   return conditions
 }
@@ -125,6 +159,7 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
       const modelMessages = await convertToModelMessages(messages)
       const startedAt = Date.now()
       const turnTokens = config.maxTurnTokens
+      const budget = { reason: null as string | null }
       const stepOutputCap =
         // A non-positive budget means "no limit" everywhere else in this file;
         // sending it as `maxOutputTokens` would ask providers for 0 tokens.
@@ -142,7 +177,7 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
       if (abortSignal?.aborted) onCallerAbort()
       else abortSignal?.addEventListener("abort", onCallerAbort, { once: true })
       const wallClock = setTimeout(() => {
-        const timeout = new Error("助手本轮超过了 5 分钟上限。")
+        const timeout = new AssistantBudgetExceededError("助手本轮超过了 5 分钟上限。")
         // `streamText` reports an abort through `onAbort`, not `onError`, and
         // the aborted step never reaches `onStepEnd`: without this the stalled
         // turn would end exactly like a completed one.
@@ -157,9 +192,11 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
         model: provider.chatModel(config.model),
         system: SYSTEM_PROMPT,
         messages: modelMessages,
-        tools: limitToolCalls(options.tools, MAX_TOOL_CALLS),
+        tools: limitToolCalls(options.tools, MAX_TOOL_CALLS, () => {
+          budget.reason ??= `超过 ${MAX_TOOL_CALLS} 次工具调用上限`
+        }),
         toolApproval: WRITE_TOOL_APPROVALS,
-        stopWhen: buildStopConditions(startedAt, config.maxTurnTokens),
+        stopWhen: buildStopConditions(startedAt, config.maxTurnTokens, budget),
         maxOutputTokens: stepOutputCap,
         // A retried step replays its tool calls and spends the turn budget twice.
         maxRetries: 0,
@@ -175,6 +212,14 @@ export function createBrowserChatTransport(options: BrowserTransportOptions): Br
         },
         abortSignal: turnAbort.signal,
         onError: ({ error }) => options.onProviderError?.(error, chatId),
+        onEnd: () => {
+          if (budget.reason) {
+            options.onProviderError?.(
+              new AssistantBudgetExceededError(`助手本轮${budget.reason}。`),
+              chatId
+            )
+          }
+        },
         onStepEnd: (step) => {
           options.onUsage?.({
             input: step.usage.inputTokens ?? 0,

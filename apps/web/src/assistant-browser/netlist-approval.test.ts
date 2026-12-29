@@ -182,6 +182,68 @@ describe("netlist approval helpers", () => {
     ).toThrow(/重复标记/)
   })
 
+  it("applies per-instance edits and rejects inconsistent designator totals", () => {
+    const toolArgs = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue(),
+    })
+    const resolved = resolveNetlistCandidateVerdicts({
+      toolArgs,
+      materials: [material],
+      verdicts: [
+        {
+          itemId: "c1",
+          decision: "add",
+          reason: null,
+          action: "create-demand",
+          edits: {
+            fullName: "100nF/0402",
+            instances: [
+              {
+                designator: "C1",
+                partName: "",
+                value: "100nF",
+                packageName: "0402",
+                quantity: 2,
+              },
+            ],
+          },
+        },
+      ],
+    })
+    expect(resolved.selected[0]).toMatchObject({
+      quantity: 2,
+      designators: ["C1"],
+    })
+    expect(() =>
+      resolveNetlistCandidateVerdicts({
+        toolArgs,
+        materials: [material],
+        verdicts: [
+          {
+            itemId: "c1",
+            decision: "add",
+            reason: null,
+            action: "create-demand",
+            edits: {
+              fullName: "100nF/0402",
+              quantity: 3,
+              instances: [
+                {
+                  designator: "C1",
+                  partName: "",
+                  value: "100nF",
+                  packageName: "0402",
+                  quantity: 2,
+                },
+              ],
+            },
+          },
+        ],
+      })
+    ).toThrow(/数量与实例合计/)
+  })
+
   it("honors merged-away skips and rejects designators shared by two selected rows", () => {
     const components = [
       {

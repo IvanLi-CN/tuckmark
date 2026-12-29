@@ -195,7 +195,7 @@ function createSnapshot(args: {
 }
 
 interface DirectoryEntries {
-  [key: string]: string | DirectoryEntries
+  [key: string]: string | Uint8Array | DirectoryEntries
 }
 
 function createNotFoundError(message: string): Error {
@@ -213,22 +213,32 @@ function createDirectoryHandle(
       name: fileName,
       async getFile() {
         const content = directory[fileName]
-        if (typeof content !== "string") {
+        if (typeof content !== "string" && !(content instanceof Uint8Array)) {
           throw createNotFoundError(`Missing file: ${fileName}`)
         }
+        const bytes = typeof content === "string" ? strToU8(content) : content
         return {
           name: fileName,
-          size: content.length,
+          size: bytes.byteLength,
           lastModified: 0,
           async text() {
-            return content
+            return typeof content === "string" ? content : new TextDecoder().decode(bytes)
+          },
+          async arrayBuffer() {
+            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
           },
         } as File
       },
       async createWritable() {
         return {
-          async write(value: string) {
-            directory[fileName] = value
+          async write(value: string | ArrayBuffer | Uint8Array) {
+            if (typeof value === "string") {
+              directory[fileName] = value
+            } else if (value instanceof Uint8Array) {
+              directory[fileName] = new Uint8Array(value)
+            } else {
+              directory[fileName] = new Uint8Array(value)
+            }
           },
           async close() {},
         } as FileSystemWritableFileStream
@@ -244,7 +254,7 @@ function createDirectoryHandle(
       name: directoryName,
       async *values() {
         for (const [entryName, entryValue] of Object.entries(value)) {
-          if (typeof entryValue === "string") {
+          if (typeof entryValue === "string" || entryValue instanceof Uint8Array) {
             yield createFile(entryName, value)
             continue
           }
@@ -257,7 +267,7 @@ function createDirectoryHandle(
           next = {}
           value[entryName] = next
         }
-        if (!next || typeof next === "string") {
+        if (!next || typeof next === "string" || next instanceof Uint8Array) {
           throw createNotFoundError(`Missing directory: ${entryName}`)
         }
         return createDirectory(entryName, next)
@@ -268,7 +278,7 @@ function createDirectoryHandle(
           next = ""
           value[entryName] = next
         }
-        if (typeof next !== "string") {
+        if (typeof next !== "string" && !(next instanceof Uint8Array)) {
           throw createNotFoundError(`Missing file: ${entryName}`)
         }
         return createFile(entryName, value)
@@ -594,6 +604,96 @@ describe("demo data directory isolation", () => {
     })
     expect(readBrowserLocalInventorySnapshot().demands).toEqual(inventorySnapshot.demands)
   })
+
+  it("round-trips demand records through a configured-directory manual backup", async () => {
+    setDataDirectoryRuntimeMode("runtime")
+    const snapshot = createSnapshot({
+      templateIds: ["template-a"],
+      versionCount: 1,
+      workingCopyCount: 0,
+      updatedAt: "2026-08-09T08:00:00.000Z",
+    })
+    runtimeStoreMocks.exportRuntimeSnapshot.mockResolvedValue(snapshot)
+    const tree = snapshotToDirectoryTree(snapshot)
+    const material = {
+      id: "backup-material",
+      fullName: "BACKUP-PART",
+      baseName: "BACKUP",
+      variantName: "PART",
+      packageName: "0402",
+      description: "",
+      deviceDetails: "",
+      matrixCode: "BACKUP-PART-0402",
+      packagingRemark: "",
+      currentQuantity: 10,
+      createdAt: "2026-08-09T08:00:00.000Z",
+      updatedAt: "2026-08-09T08:00:00.000Z",
+      archivedAt: null,
+      labelBindings: [],
+    }
+    const demand = {
+      id: "backup-demand",
+      name: "备份需求",
+      source: "backup.enet",
+      buildQuantity: 1,
+      status: "active",
+      lines: [
+        {
+          id: "backup-line",
+          demandId: "backup-demand",
+          materialId: "backup-material",
+          fullName: "BACKUP-PART",
+          description: "",
+          deviceDetails: "",
+          baseQuantity: 3,
+          quantityOverridden: false,
+          requiredQuantity: 3,
+          fulfilledQuantity: 0,
+          activeReservedQuantity: 3,
+          releasedQuantity: 0,
+          createdAt: "2026-08-09T08:00:00.000Z",
+          updatedAt: "2026-08-09T08:00:00.000Z",
+        },
+      ],
+      createdAt: "2026-08-09T08:00:00.000Z",
+      updatedAt: "2026-08-09T08:00:00.000Z",
+    }
+    tree.inventory = {
+      materials: { "backup-material.json": JSON.stringify(material) },
+      adjustments: {},
+      demands: { "backup-demand.json": JSON.stringify(demand) },
+    }
+    const handle = createDirectoryHandle("Tuckmark", tree)
+    handleStoreMocks.loadStoredDataDirectoryHandle.mockResolvedValue(handle)
+    const coordinator = {
+      isRuntimeReplacementOwner: () => false,
+      runAsWriter: async <T>(task: () => Promise<T>) => await task(),
+      runExclusiveRuntimeReplacement: async <T>(task: () => Promise<T>) => await task(),
+    }
+
+    const entry = await createManualBackup({ coordinator: coordinator as never })
+    expect(entry.kind).toBe("manual")
+    const inspection = await inspectConfiguredBackup(entry)
+    expect(inspection.inventorySnapshot.demands).toHaveLength(1)
+    expect(inspection.inventorySnapshot.demands[0]?.lines[0]?.activeReservedQuantity).toBe(3)
+
+    tree.inventory = { materials: {}, adjustments: {}, demands: {} }
+    await restoreConfiguredBackup({
+      coordinator: coordinator as never,
+      entry,
+      snapshot: inspection.snapshot,
+      inventorySnapshot: inspection.inventorySnapshot,
+    })
+    expect(runtimeStoreMocks.replaceRuntimeSnapshot).toHaveBeenCalledWith(inspection.snapshot)
+    const restored = await readRuntimeSnapshotFromDirectoryHandle(handle)
+    expect(restored.snapshotUpdatedAt).toBe(snapshot.snapshotUpdatedAt)
+    const inventoryTree = tree.inventory as DirectoryEntries
+    const demandsTree = inventoryTree.demands as DirectoryEntries
+    const restoredDemand = JSON.parse(String(demandsTree["backup-demand.json"])) as {
+      lines: Array<{ activeReservedQuantity: number }>
+    }
+    expect(restoredDemand.lines[0]?.activeReservedQuantity).toBe(3)
+  })
 })
 
 describe("restoreRuntimeFromConfiguredDirectoryIfNeeded", () => {
@@ -771,6 +871,41 @@ describe("browser-local inventory archives", () => {
 
     expect(runtimeStoreMocks.replaceRuntimeSnapshot).toHaveBeenCalledWith(snapshot)
     expect(readBrowserLocalInventorySnapshot()).toMatchObject(localInventorySnapshot)
+  })
+
+  it("restores an inspected archive into a configured directory", async () => {
+    setDataDirectoryRuntimeMode("runtime")
+    const snapshot = createSnapshot({
+      templateIds: ["template-a"],
+      versionCount: 1,
+      workingCopyCount: 0,
+      updatedAt: "2026-07-17T07:00:00.000Z",
+    })
+    const tree = snapshotToDirectoryTree(snapshot)
+    tree.inventory = { materials: {}, adjustments: {}, demands: {} }
+    const handle = createDirectoryHandle("Tuckmark", tree)
+    handleStoreMocks.loadStoredDataDirectoryHandle.mockResolvedValue(handle)
+    runtimeStoreMocks.exportRuntimeSnapshot.mockResolvedValue(snapshot)
+
+    await importRuntimeArchive({
+      coordinator: {
+        isRuntimeReplacementOwner: () => false,
+        runAsWriter: async <T>(task: () => Promise<T>) => await task(),
+        runExclusiveRuntimeReplacement: async <T>(task: () => Promise<T>) => await task(),
+      } as never,
+      snapshot,
+      inventorySnapshot: localInventorySnapshot,
+    })
+
+    expect(runtimeStoreMocks.replaceRuntimeSnapshot).toHaveBeenCalledWith(snapshot)
+    const inventoryTree = tree.inventory as DirectoryEntries
+    const demandsTree = inventoryTree.demands as DirectoryEntries
+    const restoredDemand = JSON.parse(String(demandsTree["demand-local.json"])) as {
+      lines: Array<{ activeReservedQuantity: number }>
+    }
+    expect(restoredDemand.lines[0]?.activeReservedQuantity).toBe(5)
+    const restored = await readRuntimeSnapshotFromDirectoryHandle(handle)
+    expect(restored.templates.map((template) => template.id)).toEqual(["template-a"])
   })
 
   it("discards legacy and immediate canvas drafts during a forced archive replacement", async () => {
