@@ -211,7 +211,7 @@ function approval(
     inputDigest: input.inputDigest,
     status: input.status,
     createdAt: Date.now() - input.ageMs,
-    expiresAt: Date.now() + 9 * 60_000,
+    expiresAt: Date.now() + 2 * 60 * 60_000 - 60_000,
     preview: input.preview,
     ...(input.batch === undefined ? {} : { batch: input.batch }),
     ...(input.result === undefined ? {} : { result: input.result }),

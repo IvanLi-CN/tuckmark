@@ -110,7 +110,7 @@ function batchApproval(count = 3): AssistantApproval {
     inputDigest: "sha256:abc",
     status: "pending",
     createdAt: 1,
-    expiresAt: Date.now() + 600_000,
+    expiresAt: Date.now() + 7_200_000,
     preview: null,
     batch: {
       kind: "inventory-import",
@@ -139,7 +139,7 @@ function netlistApproval(partial = false): AssistantApproval {
     inputDigest: "sha256:netlist",
     status: "pending",
     createdAt: 1,
-    expiresAt: Date.now() + 600_000,
+    expiresAt: Date.now() + 7_200_000,
     preview: null,
     batch: {
       kind: "netlist-candidates",

@@ -104,7 +104,7 @@ export function createPendingApproval(
     inputDigest: "sha256:7f2a9c1d",
     status: "pending",
     createdAt: 2_000,
-    expiresAt: Date.now() + 10 * 60_000,
+    expiresAt: Date.now() + 2 * 60 * 60_000,
     expectedRevision: 0,
     preview: null,
     ...overrides,

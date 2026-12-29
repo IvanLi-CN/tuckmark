@@ -71,7 +71,8 @@ import { createBrowserAssistantStore } from "./store.js"
 import { type AssistantToolRuntime, createAssistantTools } from "./tools.js"
 import { type BrowserChatTransport, createBrowserChatTransport } from "./transport.js"
 
-const APPROVAL_TTL_MS = 10 * 60 * 1000
+// Project-local assistant: keep the pending approval window open for at least two hours.
+const APPROVAL_TTL_MS = 2 * 60 * 60 * 1000
 const WRITE_TOOL_TITLES: Record<string, string> = {
   templates_save: "保存模板候选",
   inventory_save_material: "保存物料",

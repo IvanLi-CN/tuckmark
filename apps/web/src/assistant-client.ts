@@ -691,7 +691,7 @@ export class DemoAssistantClient implements AssistantClient {
       },
       status: "pending",
       createdAt: now,
-      expiresAt: now + 10 * 60_000,
+      expiresAt: now + 2 * 60 * 60_000,
     }
     conversation.messages = [...conversation.messages, message]
     conversation.approvals = [...conversation.approvals, approval]

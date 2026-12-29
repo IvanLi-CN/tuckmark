@@ -426,6 +426,10 @@ describe("browser assistant streaming", () => {
       tool: "templates_save",
       status: "pending",
     })
+    const pendingApproval = snapshot.approvals[0]
+    expect(
+      (pendingApproval?.expiresAt ?? 0) - (pendingApproval?.createdAt ?? 0)
+    ).toBeGreaterThanOrEqual(2 * 60 * 60 * 1000)
   })
 
   it("settles the resumed turn as its own job", async () => {

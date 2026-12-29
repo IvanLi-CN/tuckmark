@@ -86,7 +86,7 @@
 - 候选审核的“生成需求草稿”动作由 `REQ-NETLIST-012` 定义，MUST NOT 通过库存写入工具执行。
 - 默认应用 MUST 只创建或更新物料元数据（`fullName`、`baseName`、`variantName`、`packageName`、`description`、`deviceDetails` 等）；网表 `required quantity` MUST NOT 自动写入 `currentQuantity` 或自动生成入库调整。
 - 只有用户在审核或审批步骤中显式填写正整数 `inbound quantity` 时，才 MAY 在保存物料后经既有库存调整记录一条 `in` 调整；该数量 MUST 与网表数量独立显示与校验，调整备注 MUST 可追溯到来源文件名或会话。
-- 审批卡 MUST 展示目标存储（浏览器本地或 DEVD）、选中行、现有/新建状态、字段摘要、可选入库数量与可用时的修订号；审批 MUST 单次使用、10 分钟过期，取消或过期 MUST 零写入。
+- 审批卡 MUST 展示目标存储（浏览器本地或 DEVD）、选中行、现有/新建状态、字段摘要、可选入库数量与可用时的修订号；审批 MUST 单次使用、至少 2 小时过期，取消或过期 MUST 零写入。
 - `server-http` 写入冲突 MUST 按现有语义返回 409 并保留候选与用户编辑，提供重试或重新审批入口；重复确认 MUST 只写入一次；应用 MUST NOT 自动触发打印。
 
 ### REQ-NETLIST-009 — 隐私、注入与审计
@@ -116,7 +116,7 @@
 - 候选审核 MUST 提供两个独立动作：“写入库存物料”（按 `REQ-NETLIST-008` 的 metadata-only 审批导入）与“生成需求草稿”；两个动作 MUST 分别审批，MUST NOT 因识别、写入库存或生成需求而自动执行另一个动作。
 - “生成需求草稿” MUST 在当前运行时库存中创建 `draft` 需求单：已精确匹配 `fullName` 的候选绑定为需求行，未精确匹配（`new` 或 `ambiguous`）的候选保留为 `unresolved` 行；候选 MUST 具有非空 `fullName` 才能生成需求行，缺少时 MUST 先补全或跳过；默认 `buildQuantity = 1`、`baseQuantity = 候选数量`、`requiredQuantity = 候选数量 × buildQuantity`；用户 MUST 能选择候选行并编辑需求名称、来源与数量。
 - 生成需求草稿 MUST NOT 激活、预留、消耗或取消需求，MUST NOT 自动创建物料；需求与预留的不变量、状态与审批边界由 `../inventory-demand-reservations/SPEC.md` 拥有。
-- 助手 MAY 通过审批门禁工具创建或更新 `draft` 状态需求草稿；审批 MUST 单次使用、10 分钟过期，取消或过期 MUST 零写入；`server-http` 冲突 MUST 返回 409 并保留候选与编辑；MUST NOT 自动重放。
+- 助手 MAY 通过审批门禁工具创建或更新 `draft` 状态需求草稿；审批 MUST 单次使用、至少 2 小时过期，取消或过期 MUST 零写入；`server-http` 冲突 MUST 返回 409 并保留候选与编辑；MUST NOT 自动重放。
 - 需求草稿来源 MAY 记录网表文件名或会话引用，MUST NOT 把完整网表正文复制进需求记录；删除助手会话 MUST NOT 删除已审批创建的需求草稿。
 
 ## Verification
