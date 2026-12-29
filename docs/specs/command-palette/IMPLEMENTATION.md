@@ -51,13 +51,13 @@
 
 - 未运行完整的 `bun run --filter @tuckmark/web test:e2e` 与完整的 `bun run --filter @tuckmark/web test:e2e:assistant-browser` 套件；仅运行了 `tests/command-palette.spec.ts` 与助手浏览器两个定向场景。
 - `server-http` 运行面的命令面板端到端路径尚未单独做浏览器 E2E；当前由共享组件、能力注册表与 `browser-static`/`demo` 测试覆盖，运行时差异通过显式能力可用性表达。
-- 实现截图由会话快照承载，尚未写入 `docs/specs/command-palette/assets/` 或更新 `SPEC.md` 的 Visual Evidence；如需进入 PR 正文，按 `ui-visual-evidence` 的资产持久化与 PR 图片门禁执行。
+- 实现截图已写入 `docs/specs/command-palette/assets/` 并在 `SPEC.md` Visual Evidence 中登记（1440×900 命令模式、390×844 AI 模式），按 `ui-visual-evidence` 的 PR 图片门禁进入 PR 正文。
 - 既有缺口（非本主题引入）：助手会话重命名尚未接入 UI/client；不在本主题范围内补齐。
-- 尚未提交、push 或创建 PR；推送前需将分支 `th/命令面板` 改为 ASCII 名称并按仓库提交规范提交。
+- 实现提交：`c43ad6f303`；分支 `th/command-palette`；PR 与 CI 结果以 GitHub 为准。
 
 ## Related Changes
 
-- 当前工作区实现改动覆盖 `packages/core`、`packages/cli`、`apps/web` 与 `bun.lock`；尚未提交。
+- 实现改动覆盖 `packages/core`、`packages/cli`、`apps/web`、`bun.lock` 与 `docs/specs/command-palette/`。
 
 ## References
 

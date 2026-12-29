@@ -169,6 +169,15 @@
 ## Visual Evidence
 
 - 界面设计提案（非实现截图）：[command-palette.html](../../design/command-palette.html)
+- `browser-static` demo 命令模式（1440×900），展示命令面板覆盖层、搜索/建议/页面分组与运行状态摘要。`source_type=ui_demo`; `capture_scope=browser-viewport`; `requested_viewport=1440x900`; `margin_policy=trim_only`; `evidence_surface=page`; `sensitive_exclusion=real templates, data directories, session keys, and unrelated applications`。
+
+  PR: include
+  ![Command palette command mode at 1440x900](./assets/command-palette-1440-commands.png)
+
+- `browser-static` demo AI 模式（390×844），展示附件入口、上下文快照与启动说明在窄屏下无横向溢出。`source_type=ui_demo`; `capture_scope=browser-viewport`; `requested_viewport=390x844`; `margin_policy=trim_only`; `evidence_surface=page`; `sensitive_exclusion=real templates, data directories, session keys, and unrelated applications`。
+
+  PR: include
+  ![Command palette AI mode at 390x844](./assets/command-palette-390-ai.png)
 
 ## References
 
