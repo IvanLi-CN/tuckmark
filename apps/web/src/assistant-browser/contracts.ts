@@ -149,6 +149,10 @@ export interface BrowserAssistantStore {
   saveApproval(approval: BrowserApproval): Promise<void>
   getApproval(id: string): Promise<BrowserApproval | null>
   listApprovals(conversationId: string): Promise<BrowserApproval[]>
+  saveReviewDraft(approvalId: string, draft: unknown): Promise<void>
+  getReviewDraft(approvalId: string): Promise<unknown | null>
+  deleteReviewDraft(approvalId: string): Promise<void>
+  clearReviewDrafts(): Promise<void>
   updateApproval(
     id: string,
     patch: Partial<Pick<BrowserApproval, "status" | "result" | "retried">>,

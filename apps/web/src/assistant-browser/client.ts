@@ -375,7 +375,10 @@ function targetForTool(tool: string, surface: AssistantSurface): string {
 
 type AnyUIMessagePart = UIMessage["parts"][number]
 
-function mapPart(part: AnyUIMessagePart): AssistantMessagePart | null {
+function mapPart(
+  part: AnyUIMessagePart,
+  retriedToolCalls?: ReadonlyMap<string, string>
+): AssistantMessagePart | null {
   if (part.type === "text") {
     return { type: "text", text: part.text }
   }
@@ -398,6 +401,16 @@ function mapPart(part: AnyUIMessagePart): AssistantMessagePart | null {
       }
     }
     if (part.state === "output-available" || part.state === "output-error") {
+      const retriedResult = retriedToolCalls?.get(part.toolCallId)
+      if (part.state === "output-error" && retriedResult !== undefined) {
+        return {
+          type: "tool-result",
+          toolCallId: part.toolCallId,
+          name: tool,
+          isError: false,
+          text: retriedResult,
+        }
+      }
       return {
         type: "tool-result",
         toolCallId: part.toolCallId,
@@ -428,16 +441,20 @@ function mapMessage(
   message: UIMessage,
   index: number,
   running: boolean,
-  abortedMessageIds: ReadonlySet<string>
+  abortedMessageIds: ReadonlySet<string>,
+  retriedToolCalls?: ReadonlyMap<string, string>
 ): AssistantMessage {
   const parts = message.parts
-    .map(mapPart)
+    .map((part) => mapPart(part, retriedToolCalls))
     .filter((part): part is AssistantMessagePart => part !== null)
   const hasTextStreaming = message.parts.some(
     (part) => part.type === "text" && part.state === "streaming"
   )
   const hasToolError = message.parts.some(
-    (part) => isToolUIPart(part) && part.state === "output-error"
+    (part) =>
+      isToolUIPart(part) &&
+      part.state === "output-error" &&
+      retriedToolCalls?.get(part.toolCallId) === undefined
   )
   return {
     id: message.id,
@@ -647,6 +664,8 @@ export class BrowserAssistantClient implements AssistantClient {
   private readonly transport: BrowserChatTransport
   /** Approvals this page is executing, so a double click cannot run one twice. */
   private readonly confirming = new Set<string>()
+  /** Serializes draft writes per approval so an older keystroke cannot win. */
+  private readonly reviewDraftWrites = new Map<string, Promise<void>>()
 
   private async ensureRuntime(conversationId: string): Promise<Runtime> {
     const existing = this.runtimes.get(conversationId)
@@ -952,13 +971,21 @@ export class BrowserAssistantClient implements AssistantClient {
           ...(retried ? { retried: true } : {}),
           batch: await batchForTool(tool, part.input),
         })
+        if (
+          status === "cancelled" ||
+          status === "expired" ||
+          (status === "confirmed" && result !== null)
+        ) {
+          await this.store.deleteReviewDraft(approvalId).catch(() => undefined)
+        }
       }
     }
   }
 
   private collectApprovals(
     conversationId: string,
-    stored: Awaited<ReturnType<BrowserAssistantStore["listApprovals"]>>
+    stored: Awaited<ReturnType<BrowserAssistantStore["listApprovals"]>>,
+    reviewDrafts: ReadonlyMap<string, unknown> = new Map()
   ) {
     const now = Date.now()
     return stored.map(
@@ -976,6 +1003,7 @@ export class BrowserAssistantClient implements AssistantClient {
         expiresAt: approval.expiresAt,
         preview: this.approvalPreviews.get(approval.id) ?? null,
         batch: approval.batch ?? null,
+        reviewDraft: reviewDrafts.get(approval.id) ?? null,
         // Only a confirmed write produced anything. A cancelled or expired one
         // must not read as an ok receipt.
         ...(approval.result === null
@@ -999,11 +1027,28 @@ export class BrowserAssistantClient implements AssistantClient {
     const runtime = await this.ensureRuntime(conversationId)
     const running = runtime.chat.status === "streaming" || runtime.chat.status === "submitted"
     const abortedMessageIds = new Set(runtime.abortedMessageIds)
-    const messages = runtime.chat.messages.map((message, index) =>
-      mapMessage(message, index, running, abortedMessageIds)
-    )
     await this.syncApprovals(conversationId, runtime.chat.messages)
     const approvals = await this.store.listApprovals(conversationId)
+    const retriedToolCalls = new Map(
+      approvals
+        .filter(
+          (approval) =>
+            approval.retried === true && approval.status === "confirmed" && approval.result !== null
+        )
+        .map((approval) => [approval.toolCallId, approval.result ?? ""] as const)
+    )
+    const messages = runtime.chat.messages.map((message, index) =>
+      mapMessage(message, index, running, abortedMessageIds, retriedToolCalls)
+    )
+    const reviewDrafts = new Map(
+      await Promise.all(
+        approvals
+          .filter((approval) => approval.status === "pending" || approval.status === "failed")
+          .map(
+            async (approval) => [approval.id, await this.store.getReviewDraft(approval.id)] as const
+          )
+      )
+    )
     const usage = await this.store.getUsage()
     runtime.sequence += 1
     return {
@@ -1013,7 +1058,7 @@ export class BrowserAssistantClient implements AssistantClient {
       title: runtime.conversation.title,
       turns: mapTurns(messages, this.providerErrors.get(conversationId) ?? runtime.chat.error),
       messages,
-      approvals: this.collectApprovals(conversationId, approvals),
+      approvals: this.collectApprovals(conversationId, approvals, reviewDrafts),
       usage: toAssistantUsage(usage),
       updatedAt: Date.now(),
     }
@@ -1391,6 +1436,7 @@ export class BrowserAssistantClient implements AssistantClient {
     // a write or print whose window closed must not run on a late click.
     if (approval.expiresAt <= Date.now()) {
       await this.store.updateApproval(approvalId, { status: "expired" })
+      await this.store.deleteReviewDraft(approvalId).catch(() => undefined)
       this.notify(conversationId)
       throw new AssistantClientError(
         "approval-expired",
@@ -1427,6 +1473,9 @@ export class BrowserAssistantClient implements AssistantClient {
         // Another page claimed it first: report its outcome instead of running
         // the write a second time.
         return this.collectApprovals(conversationId, [current])[0]
+      }
+      if (!approved) {
+        await this.store.deleteReviewDraft(approvalId).catch(() => undefined)
       }
       diagnostics.info("assistant", DIAGNOSTIC_CODES.assistantApproval, {
         message: approved ? "助手审批已确认。" : "助手审批已取消。",
@@ -1574,6 +1623,7 @@ export class BrowserAssistantClient implements AssistantClient {
           result: digest(output),
           retried: true,
         })
+        await this.store.deleteReviewDraft(approvalId).catch(() => undefined)
         await this.store.addAudit({
           id: createId(),
           conversationId,
@@ -1611,6 +1661,26 @@ export class BrowserAssistantClient implements AssistantClient {
       return this.collectApprovals(conversationId, [current ?? approval])[0]
     } finally {
       this.confirming.delete(approvalId)
+    }
+  }
+
+  async saveReviewDraft(conversationId: string, approvalId: string, draft: unknown): Promise<void> {
+    const previous = this.reviewDraftWrites.get(approvalId) ?? Promise.resolve()
+    const next = previous
+      .catch(() => undefined)
+      .then(async () => {
+        const approval = await this.store.getApproval(approvalId)
+        if (!approval || approval.conversationId !== conversationId) return
+        if (approval.status !== "pending" && approval.status !== "failed") return
+        await this.store.saveReviewDraft(approvalId, draft)
+      })
+    this.reviewDraftWrites.set(approvalId, next)
+    try {
+      await next
+    } finally {
+      if (this.reviewDraftWrites.get(approvalId) === next) {
+        this.reviewDraftWrites.delete(approvalId)
+      }
     }
   }
 

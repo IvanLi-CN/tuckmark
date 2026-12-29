@@ -71,17 +71,38 @@ export function validateNetlistCandidatePackage(input: unknown): NetlistCandidat
   const parsed = netlistCandidatePackageSchema.parse(input)
   const errors: string[] = []
   const warnings = new Set(parsed.warnings)
+  const unprocessed = [...parsed.coverage.unprocessed]
+  let partial = parsed.coverage.partial
+  if (
+    parsed.coverage.declaredCount !== null &&
+    parsed.instances.length < parsed.coverage.declaredCount
+  ) {
+    partial = true
+    const gap = `声明 ${parsed.coverage.declaredCount} 个实例，实际识别 ${parsed.instances.length} 个`
+    if (!unprocessed.includes(gap)) unprocessed.push(gap)
+  }
+  if (unprocessed.length > 0 && !partial) {
+    partial = true
+    warnings.add("coverage.unprocessed 非空，已自动标记为部分覆盖。")
+  }
+  if (partial && unprocessed.length === 0) {
+    unprocessed.push("模型未说明未处理范围")
+  }
+  const normalized = {
+    ...parsed,
+    coverage: { ...parsed.coverage, partial, unprocessed },
+  }
   const componentIds = new Set<string>()
   const designators = new Map<string, number>()
 
-  for (const instance of parsed.instances) {
+  for (const instance of normalized.instances) {
     if (designators.has(instance.designator)) {
       warnings.add(`实例位号重复：${instance.designator}，请核对冲突。`)
     }
     designators.set(instance.designator, instance.quantity)
   }
 
-  for (const component of parsed.components) {
+  for (const component of normalized.components) {
     if (componentIds.has(component.id)) {
       errors.push(`候选 ID 重复：${component.id}。`)
     }
@@ -115,7 +136,7 @@ export function validateNetlistCandidatePackage(input: unknown): NetlistCandidat
   }
 
   const claimed = new Map<string, string[]>()
-  for (const component of parsed.components) {
+  for (const component of normalized.components) {
     for (const designator of component.designators) {
       const list = claimed.get(designator) ?? []
       list.push(component.id)
@@ -128,29 +149,29 @@ export function validateNetlistCandidatePackage(input: unknown): NetlistCandidat
     }
   }
 
-  if (parsed.coverage.instanceCount !== parsed.instances.length) {
+  if (normalized.coverage.instanceCount !== normalized.instances.length) {
     errors.push(
-      `coverage.instanceCount=${parsed.coverage.instanceCount} 与实际实例数 ${parsed.instances.length} 不一致。`
+      `coverage.instanceCount=${normalized.coverage.instanceCount} 与实际实例数 ${normalized.instances.length} 不一致。`
     )
   }
-  if (parsed.coverage.componentCount !== parsed.components.length) {
+  if (normalized.coverage.componentCount !== normalized.components.length) {
     errors.push(
-      `coverage.componentCount=${parsed.coverage.componentCount} 与实际候选数 ${parsed.components.length} 不一致。`
+      `coverage.componentCount=${normalized.coverage.componentCount} 与实际候选数 ${normalized.components.length} 不一致。`
     )
   }
   if (
-    parsed.coverage.declaredCount !== null &&
-    parsed.coverage.declaredCount !== parsed.instances.length
+    normalized.coverage.declaredCount !== null &&
+    normalized.coverage.declaredCount !== normalized.instances.length
   ) {
     warnings.add(
-      `源文件声明 ${parsed.coverage.declaredCount} 个器件，实际识别 ${parsed.instances.length} 个实例。`
+      `源文件声明 ${normalized.coverage.declaredCount} 个器件，实际识别 ${normalized.instances.length} 个实例。`
     )
   }
   if (parsed.coverage.partial && parsed.coverage.unprocessed.length === 0) {
     warnings.add("识别结果标记为部分覆盖，但未列出未处理内容。")
   }
 
-  return { package: parsed, errors, warnings: [...warnings] }
+  return { package: normalized, errors, warnings: [...warnings] }
 }
 
 /** Apply the package's skipped flags and return only rows that would be applied. */

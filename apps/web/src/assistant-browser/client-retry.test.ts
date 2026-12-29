@@ -7,16 +7,20 @@ import { createBrowserAssistantStore } from "./store.js"
 
 const inventoryMocks = vi.hoisted(() => ({
   listInventoryMaterials: vi.fn(),
+  listInventoryDemands: vi.fn(),
   saveInventoryDemandDraft: vi.fn(),
   saveInventoryMaterial: vi.fn(),
+  applyInventoryMaterialBatch: vi.fn(),
   applyInventoryMaterialAdjustment: vi.fn(),
   readInventoryMaterial: vi.fn(),
 }))
 
 vi.mock("../inventory-data-store.js", () => ({
   listInventoryMaterials: inventoryMocks.listInventoryMaterials,
+  listInventoryDemands: inventoryMocks.listInventoryDemands,
   saveInventoryDemandDraft: inventoryMocks.saveInventoryDemandDraft,
   saveInventoryMaterial: inventoryMocks.saveInventoryMaterial,
+  applyInventoryMaterialBatch: inventoryMocks.applyInventoryMaterialBatch,
   applyInventoryMaterialAdjustment: inventoryMocks.applyInventoryMaterialAdjustment,
   readInventoryMaterial: inventoryMocks.readInventoryMaterial,
 }))
@@ -104,8 +108,10 @@ describe("browser assistant netlist retry", () => {
     client?.close()
     client = null
     inventoryMocks.listInventoryMaterials.mockReset()
+    inventoryMocks.listInventoryDemands.mockReset()
     inventoryMocks.saveInventoryDemandDraft.mockReset()
     inventoryMocks.saveInventoryMaterial.mockReset()
+    inventoryMocks.applyInventoryMaterialBatch.mockReset()
     inventoryMocks.applyInventoryMaterialAdjustment.mockReset()
     inventoryMocks.readInventoryMaterial.mockReset()
   })
@@ -159,6 +165,7 @@ describe("browser assistant netlist retry", () => {
       },
     })
     inventoryMocks.listInventoryMaterials.mockResolvedValue([])
+    inventoryMocks.listInventoryDemands.mockResolvedValue([])
     inventoryMocks.saveInventoryDemandDraft.mockResolvedValue({
       id: "demand-retry",
       name: "控制板",
@@ -204,6 +211,71 @@ describe("browser assistant netlist retry", () => {
     expect((await store.listAudit()).some((entry) => entry.status === "ok")).toBe(true)
   })
 
+  it("projects a retried failed tool part as a successful result in the transcript", async () => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-retry-projection-${crypto.randomUUID()}`,
+    })
+    const conversationId = "conversation-retry-projection"
+    await store.createConversation({
+      id: conversationId,
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    await store.saveApproval({
+      id: "approval-projection",
+      conversationId,
+      toolCallId: "call-projection",
+      toolName: "inventory_netlist_candidates",
+      inputDigest: "sha256:projection",
+      title: "网表候选审核",
+      summary: "控制板 · 1 个候选",
+      surface: "browser-static",
+      target: "浏览器本地",
+      status: "confirmed",
+      createdAt: 1,
+      expiresAt: Date.now() + 7_200_000,
+      result: '{"action":"create-demand"}',
+      retried: true,
+      batch: null,
+    })
+    await store.saveMessages(conversationId, [
+      { id: "user-projection", role: "user", parts: [{ type: "text", text: "生成需求" }] },
+      {
+        id: "assistant-projection",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-inventory_netlist_candidates",
+            toolCallId: "call-projection",
+            state: "output-error",
+            errorText: "Data revision changed",
+            input: { name: "控制板" },
+            approval: { id: "approval-projection", approved: true },
+          },
+        ],
+      },
+    ])
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    const snapshot = await client.getSnapshot(conversationId)
+    expect(snapshot.messages[1]?.status).toBe("complete")
+    expect(snapshot.turns[0]?.status).toBe("completed")
+    const resultPart = snapshot.messages[1]?.parts.find((part) => part.type === "tool-result")
+    expect(resultPart).toMatchObject({ isError: false })
+  })
+
   it("keeps a failed approval retryable after another conflict", async () => {
     const store = createBrowserAssistantStore({
       databaseName: `tuckmark-assistant-retry-conflict-${crypto.randomUUID()}`,
@@ -247,6 +319,7 @@ describe("browser assistant netlist retry", () => {
       },
     })
     inventoryMocks.listInventoryMaterials.mockResolvedValue([])
+    inventoryMocks.listInventoryDemands.mockResolvedValue([])
     inventoryMocks.saveInventoryDemandDraft.mockRejectedValueOnce(
       new Error("Data revision changed from 2 to 3.")
     )

@@ -4,6 +4,7 @@ import {
   AssistantAttachmentError,
   ATTACHMENT_LIMITS,
   attachmentCharCount,
+  composeAttachmentFailureNotice,
   composeMessageText,
   readAttachment,
   splitMessageText,
@@ -30,6 +31,15 @@ describe("assistant attachments", () => {
     expect(attachment.text).toContain("# 标题")
     expect(attachment.dataUrl).toBeNull()
     expect(attachment.truncated).toBe(false)
+  })
+
+  it("tells the model when some picked attachments failed to parse", () => {
+    expect(composeAttachmentFailureNotice(null, 2)).toBeNull()
+    expect(composeAttachmentFailureNotice("bad.pdf 解析失败", 0)).toBeNull()
+    expect(composeAttachmentFailureNotice("bad.pdf 解析失败", 2)).toContain(
+      "本次仅处理 2 个成功附件"
+    )
+    expect(composeAttachmentFailureNotice("bad.pdf 解析失败", 2)).toContain("coverage.partial=true")
   })
 
   it("reads csv as text and keeps the delimiter", async () => {

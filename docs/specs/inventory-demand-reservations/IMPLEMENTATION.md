@@ -19,7 +19,7 @@
   - `REQ-DEMAND-006`：部分覆盖。关联出库记录可选 `demandId`/`demandLineId`，需求行保存有效预留、已消耗、已释放数量、最近预留变化时间与操作者并保留终态历史；完整追溯展示仍有限。
   - `REQ-DEMAND-007`：部分覆盖。助手经审批创建或更新 draft，精确匹配 active 物料 `fullName`，未匹配保留 unresolved，不激活/不预留/不创建物料；结构化网表候选审核由 netlist 主题实现并共用需求草稿语义。
   - `REQ-DEMAND-008`：部分覆盖。已实现 `/inventory/demands`、`/inventory/demands/:id` 路由与列表/草稿/执行界面、确认弹窗、物料列表/详情预留与可用量、物料调整表单关联需求行、物料归档/删除需求引用检查、列表与需求行分页；完整键盘与减少动效验收仍未覆盖。
-  - `REQ-DEMAND-009`：部分覆盖。`browser-static` 本地快照、浏览器数据目录、DEVD `inventory/demands/<id>.json`、manifest 计数、DEVD 归档/备份/导入与 CLI 数据目录事务均包含需求；已覆盖 `tuckmark.runtime-export-archive.v1` ZIP 导出/导入、`tuckmark.data-archive.v1` 兼容、旧归档空需求与 DEVD replace/legacy；手动备份恢复全链路仍有限。
+  - `REQ-DEMAND-009`：部分覆盖。`browser-static` 本地快照、浏览器数据目录、DEVD `inventory/demands/<id>.json`、manifest 计数、DEVD 归档/备份/导入与 CLI 数据目录事务均包含需求；已覆盖 `tuckmark.runtime-export-archive.v1` ZIP 导出/导入、`tuckmark.data-archive.v1` 兼容、旧归档空需求、DEVD replace/legacy 与演示数据目录手动备份恢复需求往返；非 demo 数据目录手动备份恢复仍有限。
   - `REQ-DEMAND-010`：部分覆盖。领域错误、确认释放流程、DEVD 409 修订冲突、并发激活与关联出库串行化测试已覆盖；审批过期/配额/重复确认测试仍有限。
   - `REQ-DEMAND-011`：部分覆盖。需求写入复用现有存储边界，助手工具经审批执行，审计仅记录摘要；日志/诊断事件/诊断文件/错误响应 sentinel 测试已覆盖，助手审计与诊断导出完整 sentinel 仍有限。
 - Verification commands:
@@ -29,9 +29,9 @@
   - `bun run --filter @tuckmark/cli typecheck` → passed
   - `bun run --filter @tuckmark/mcp typecheck` → passed
   - `bun run --filter @tuckmark/web test -- src/inventory-data-store.test.ts src/workbench-inventory-route.test.tsx src/assistant-approval-card.test.tsx src/assistant-browser/tools.test.ts src/assistant-browser/netlist-approval.test.ts` → 通过
-  - `bun run --filter @tuckmark/web test` → 605 tests passed
-  - `bun run --filter @tuckmark/server test` → 89 tests passed
-  - `cd packages/server && bun x vitest run src/devd-data-service.test.ts` → 32 tests passed
+  - `bun run --filter @tuckmark/web test` → 621 tests passed
+  - `bun run --filter @tuckmark/server test` → 90 tests passed
+  - `cd packages/server && bun x vitest run src/devd-data-service.test.ts` → 33 tests passed
   - `cd packages/cli && bun x vitest run src/cli.test.ts` → 19 tests passed
   - `cd packages/mcp && bun x vitest run src/mcp.test.ts` → 3 tests passed
   - `bun run --filter @tuckmark/web build:storybook` → 构建成功（故事覆盖 DemandList、DemandDraftDetail、DemandActiveDetail、DemandActiveEdit）
@@ -49,7 +49,7 @@
 
 ## Remaining Gaps
 
-- 手动备份/恢复、runtime ZIP 备份与恢复的完整需求全链路验证。
+- 非 demo 数据目录手动备份/恢复与 runtime ZIP 备份恢复的完整需求全链路验证。
 - 幂等、审批过期与存储配额测试；跨标签页需求并发冲突的浏览器端到端验收。
 - 诊断导出与助手审计的完整隐私 sentinel 测试。
 - 需求行完整追溯展示与更完整的需求列表筛选/排序。

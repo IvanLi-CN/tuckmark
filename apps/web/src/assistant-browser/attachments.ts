@@ -826,3 +826,12 @@ export function splitMessageText(text: string): AssistantMessageSegment[] {
 export function attachmentCharCount(attachments: readonly AssistantAttachment[]): number {
   return attachments.reduce((total, attachment) => total + (attachment.text?.length ?? 0), 0)
 }
+
+/** Tell the model which picked files failed so a partial result is marked partial. */
+export function composeAttachmentFailureNotice(
+  failures: string | null,
+  acceptedCount: number
+): string | null {
+  if (!failures || acceptedCount === 0) return null
+  return `附件部分失败：${failures}。本次仅处理 ${acceptedCount} 个成功附件；请将识别结果标记为部分覆盖（coverage.partial=true）并在 coverage.unprocessed 中列出未处理文件。`
+}

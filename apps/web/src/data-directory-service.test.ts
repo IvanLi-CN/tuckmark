@@ -40,11 +40,13 @@ import {
   exportRuntimeArchive,
   getDataDirectoryStatus,
   importRuntimeArchive,
+  inspectConfiguredBackup,
   inspectImportArchiveFile,
   listBackupEntries,
   loadConfiguredDataDirectoryHandle,
   pickDataDirectory,
   readRuntimeSnapshotFromDirectoryHandle,
+  restoreConfiguredBackup,
   restoreRuntimeFromConfiguredDirectoryIfNeeded,
   setDataDirectoryRuntimeMode,
   syncConfiguredDataDirectory,
@@ -504,6 +506,93 @@ describe("demo data directory isolation", () => {
     expect(window.localStorage.getItem("tuckmark.inventory-snapshot.v1")).toBe(
       persistentInventoryBefore
     )
+  })
+
+  it("round-trips demand records through a manual backup and restore", async () => {
+    setDataDirectoryRuntimeMode("demo")
+    window.history.replaceState({}, "", "/system?demo=true")
+    await detachDataDirectory()
+    const snapshot = createSnapshot({
+      templateIds: ["demo-template"],
+      versionCount: 1,
+      workingCopyCount: 0,
+      updatedAt: "2026-08-09T08:00:00.000Z",
+    })
+    runtimeStoreMocks.exportRuntimeSnapshot.mockResolvedValue(snapshot)
+    const inventorySnapshot: InventoryDirectorySnapshot = {
+      materials: [
+        {
+          id: "backup-material",
+          fullName: "BACKUP-PART",
+          baseName: "BACKUP",
+          variantName: "PART",
+          packageName: "0402",
+          description: "",
+          deviceDetails: "",
+          matrixCode: "BACKUP-PART-0402",
+          packagingRemark: "",
+          currentQuantity: 10,
+          createdAt: "2026-08-09T08:00:00.000Z",
+          updatedAt: "2026-08-09T08:00:00.000Z",
+          archivedAt: null,
+          labelBindings: [],
+        },
+      ],
+      adjustments: [],
+      demands: [
+        {
+          id: "backup-demand",
+          name: "备份需求",
+          source: "backup.enet",
+          buildQuantity: 1,
+          status: "active",
+          lines: [
+            {
+              id: "backup-line",
+              demandId: "backup-demand",
+              materialId: "backup-material",
+              fullName: "BACKUP-PART",
+              description: "",
+              deviceDetails: "",
+              baseQuantity: 3,
+              quantityOverridden: false,
+              requiredQuantity: 3,
+              fulfilledQuantity: 0,
+              activeReservedQuantity: 3,
+              releasedQuantity: 0,
+              createdAt: "2026-08-09T08:00:00.000Z",
+              updatedAt: "2026-08-09T08:00:00.000Z",
+            },
+          ],
+          createdAt: "2026-08-09T08:00:00.000Z",
+          updatedAt: "2026-08-09T08:00:00.000Z",
+        },
+      ],
+    }
+    writeBrowserLocalInventorySnapshot(inventorySnapshot)
+    const coordinator = {
+      isRuntimeReplacementOwner: () => false,
+      runAsWriter: async <T>(task: () => Promise<T>) => await task(),
+      runExclusiveRuntimeReplacement: async <T>(task: () => Promise<T>) => await task(),
+    }
+    await attachDataDirectory({
+      coordinator: coordinator as never,
+      handle: {} as FileSystemDirectoryHandle,
+      mode: "import-existing",
+    })
+    const entry = await createManualBackup({ coordinator: coordinator as never })
+    writeBrowserLocalInventorySnapshot({ materials: [], adjustments: [], demands: [] })
+
+    const inspection = await inspectConfiguredBackup(entry)
+    expect(inspection.inventorySnapshot.demands).toHaveLength(1)
+    expect(inspection.inventorySnapshot.demands[0]?.lines[0]?.activeReservedQuantity).toBe(3)
+    await restoreConfiguredBackup({
+      coordinator: coordinator as never,
+      entry,
+      snapshot: inspection.snapshot,
+      inventorySnapshot: inspection.inventorySnapshot,
+    })
+    expect(readBrowserLocalInventorySnapshot().demands).toEqual(inventorySnapshot.demands)
   })
 })
 

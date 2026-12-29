@@ -360,6 +360,8 @@ export type AssistantApproval = {
   readonly preview?: AssistantJsonObject | null
   /** Rows the user triages one by one; null for single-value writes. */
   readonly batch?: AssistantApprovalBatch | null
+  /** Retained netlist review edits, scoped to this approval. */
+  readonly reviewDraft?: unknown | null
 }
 
 // ---------------------------------------------------------------------------

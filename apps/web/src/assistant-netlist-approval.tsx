@@ -137,15 +137,15 @@ type StoredNetlistReview = {
   readonly partialConfirmed: boolean
 }
 
-function readStoredReview(
-  approvalId: string | undefined,
+function parseStoredReview(
+  value: unknown,
   batch: AssistantNetlistBatch
 ): StoredNetlistReview | null {
-  if (!approvalId || typeof localStorage === "undefined") return null
   try {
-    const raw = localStorage.getItem(netlistReviewStorageKey(approvalId))
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<StoredNetlistReview>
+    const parsed = (
+      typeof value === "string" ? JSON.parse(value) : value
+    ) as Partial<StoredNetlistReview> | null
+    if (!parsed || typeof parsed !== "object") return null
     if (!Array.isArray(parsed.rows)) return null
     const expected = new Set(batch.items.map((item) => item.id))
     const rows = parsed.rows.map((row): EditableCandidate | null => {
@@ -215,22 +215,46 @@ function readStoredReview(
   }
 }
 
+function readStoredReview(
+  approvalId: string | undefined,
+  batch: AssistantNetlistBatch,
+  initialDraft: unknown
+): StoredNetlistReview | null {
+  if (initialDraft !== undefined && initialDraft !== null) {
+    return parseStoredReview(initialDraft, batch)
+  }
+  if (!approvalId || typeof localStorage === "undefined") return null
+  try {
+    const raw = localStorage.getItem(netlistReviewStorageKey(approvalId))
+    return raw ? parseStoredReview(raw, batch) : null
+  } catch {
+    return null
+  }
+}
+
 export function AssistantNetlistApproval({
   batch,
   approvalId,
+  initialDraft = null,
   disabled = false,
   retry = false,
+  onDraftChange,
   onConfirm,
   onCancel,
 }: {
   batch: AssistantNetlistBatch
   approvalId?: string
+  initialDraft?: unknown
   disabled?: boolean
   retry?: boolean
+  onDraftChange?: (draft: StoredNetlistReview) => void
   onConfirm: (verdicts: readonly AssistantApprovalItemVerdict[]) => void
   onCancel?: () => void
 }) {
-  const stored = React.useMemo(() => readStoredReview(approvalId, batch), [approvalId, batch])
+  const stored = React.useMemo(
+    () => readStoredReview(approvalId, batch, initialDraft),
+    [approvalId, batch, initialDraft]
+  )
   const [rows, setRows] = React.useState<EditableCandidate[]>(
     () => stored?.rows ?? batch.items.map((item) => toEditable(item))
   )
@@ -239,13 +263,17 @@ export function AssistantNetlistApproval({
     stored?.partialConfirmed ?? !batch.coverage.partial
   )
   const [error, setError] = React.useState<string | null>(null)
+  const onDraftChangeRef = React.useRef(onDraftChange)
+  onDraftChangeRef.current = onDraftChange
   React.useEffect(() => {
+    const draft = { rows, partialConfirmed } satisfies StoredNetlistReview
+    if (onDraftChangeRef.current) {
+      onDraftChangeRef.current(draft)
+      return
+    }
     if (!approvalId || typeof localStorage === "undefined") return
     try {
-      localStorage.setItem(
-        netlistReviewStorageKey(approvalId),
-        JSON.stringify({ rows, partialConfirmed } satisfies StoredNetlistReview)
-      )
+      localStorage.setItem(netlistReviewStorageKey(approvalId), JSON.stringify(draft))
     } catch {
       // Storage quota is not a reason to block review; the approval still works in memory.
     }
@@ -366,12 +394,12 @@ export function AssistantNetlistApproval({
         edits: null,
       })
     }
-    if (approvalId && typeof localStorage !== "undefined") {
+    const draft = { rows, partialConfirmed } satisfies StoredNetlistReview
+    if (onDraftChange) {
+      onDraftChange(draft)
+    } else if (approvalId && typeof localStorage !== "undefined") {
       try {
-        localStorage.setItem(
-          netlistReviewStorageKey(approvalId),
-          JSON.stringify({ rows, partialConfirmed } satisfies StoredNetlistReview)
-        )
+        localStorage.setItem(netlistReviewStorageKey(approvalId), JSON.stringify(draft))
       } catch {
         // Keep the in-memory review usable even if storage is full.
       }

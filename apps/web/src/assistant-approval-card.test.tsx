@@ -653,6 +653,59 @@ describe("assistant approval card batch triage", () => {
     expect(localStorage.getItem(key)).toBeNull()
   })
 
+  it("loads and reports netlist drafts through the assistant store callback", async () => {
+    const base = netlistApproval()
+    const reviewDraft = {
+      rows: [
+        {
+          id: "c1",
+          originId: "c1",
+          baseName: "",
+          variantName: "",
+          match: {
+            status: "existing",
+            materialId: "material-1",
+            currentQuantity: 10,
+            packageName: "0402",
+            note: null,
+          },
+          needsAttention: [],
+          evidence: [],
+          fullName: "STORE-DRAFT/0402",
+          packageName: "0402",
+          description: "",
+          deviceDetails: "",
+          quantity: "2",
+          designators: "R1, R2",
+          inboundQuantity: "",
+          decision: "add",
+          reason: "",
+        },
+      ],
+      partialConfirmed: true,
+    }
+    const onReviewDraftChange = vi.fn()
+    await render(
+      <AssistantApprovalCard
+        approval={{ ...base, reviewDraft }}
+        onConfirm={vi.fn()}
+        onReviewDraftChange={onReviewDraftChange}
+        onCancel={vi.fn()}
+      />
+    )
+    const input = document.querySelector('input[aria-label="候选 c1 fullName"]')
+    if (!(input instanceof HTMLInputElement)) throw new Error("Missing name input")
+    expect(input.value).toBe("STORE-DRAFT/0402")
+    await typeInto(input, "STORE-EDITED/0402")
+    expect(onReviewDraftChange).toHaveBeenCalled()
+    const lastCall = onReviewDraftChange.mock.calls[onReviewDraftChange.mock.calls.length - 1]
+    expect(lastCall?.[1]).toMatchObject({
+      partialConfirmed: true,
+      rows: [expect.objectContaining({ fullName: "STORE-EDITED/0402" })],
+    })
+    expect(localStorage.getItem(`tuckmark.assistant.netlist-review.${base.id}`)).toBeNull()
+  })
+
   it("renders malicious netlist candidate content as inert text", async () => {
     const base = netlistApproval()
     if (!base.batch || base.batch.kind !== "netlist-candidates") {

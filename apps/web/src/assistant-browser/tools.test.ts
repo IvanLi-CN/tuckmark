@@ -36,6 +36,22 @@ const inventoryStore = vi.hoisted(() => ({
     },
     adjustment: { id: "adjustment-1" },
   })),
+  batch: vi.fn(
+    async (
+      items: Array<{
+        material: { id?: string; fullName: string }
+        inboundQuantity?: number | null
+      }>
+    ) =>
+      items.map((item) => ({
+        id: item.material.id ?? `material-${item.material.fullName}`,
+        fullName: item.material.fullName,
+        currentQuantity: item.inboundQuantity ?? 0,
+      }))
+  ),
+  listDemands: vi.fn(
+    async () => [] as Array<{ id: string; name: string; status: string; source: string | null }>
+  ),
   list: vi.fn(
     async (): Promise<
       Array<{
@@ -53,6 +69,8 @@ vi.mock("../inventory-data-store.js", () => ({
   saveInventoryMaterial: inventoryStore.save,
   saveInventoryDemandDraft: inventoryStore.saveDemand,
   applyInventoryMaterialAdjustment: inventoryStore.adjust,
+  applyInventoryMaterialBatch: inventoryStore.batch,
+  listInventoryDemands: inventoryStore.listDemands,
   listInventoryMaterials: inventoryStore.list,
   readInventoryMaterial: vi.fn(async () => null),
 }))
@@ -206,11 +224,14 @@ describe("browser assistant tools", () => {
       { source: "订单数据 (3).xlsx", items: [{ fullName: "TPS62933DRLR", quantity: 39 }] },
       { toolCallId: "call-import" }
     )
-    expect(inventoryStore.save).toHaveBeenCalledWith({ fullName: "TPS62933DRLR" })
-    expect(inventoryStore.adjust).toHaveBeenCalledWith({
-      materialId: "material-TPS62933DRLR",
-      input: { kind: "in", quantity: 39, note: "订单数据 (3).xlsx", actor: "assistant" },
-    })
+    expect(inventoryStore.batch).toHaveBeenCalledWith([
+      {
+        material: { fullName: "TPS62933DRLR" },
+        inboundQuantity: 39,
+        note: "订单数据 (3).xlsx",
+        actor: "assistant",
+      },
+    ])
     expect(result).toMatchObject({
       saved: [{ id: "material-TPS62933DRLR", fullName: "TPS62933DRLR", quantity: 39 }],
       counts: { saved: 1 },
@@ -419,10 +440,79 @@ describe("browser assistant tools", () => {
       { name: "控制板", package: packageValue },
       { toolCallId: "call-netlist-materials" }
     )
-    expect(inventoryStore.save).toHaveBeenCalledWith(
-      expect.objectContaining({ fullName: "10kΩ/0402", packageName: "0402" })
-    )
+    expect(inventoryStore.batch).toHaveBeenCalledWith([
+      expect.objectContaining({
+        material: expect.objectContaining({ fullName: "10kΩ/0402", packageName: "0402" }),
+        inboundQuantity: null,
+      }),
+    ])
     expect(inventoryStore.adjust).not.toHaveBeenCalled()
     expect(result).toMatchObject({ action: "write-materials" })
+  })
+
+  it("reuses an existing draft with the same source and name", async () => {
+    inventoryStore.list.mockResolvedValueOnce([])
+    inventoryStore.listDemands.mockResolvedValueOnce([
+      { id: "existing-draft", name: "控制板", status: "draft", source: "board.enet" },
+    ])
+    inventoryStore.saveDemand.mockClear()
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+    })
+    setApprovalVerdicts("call-netlist-reuse", [
+      { itemId: "c1", decision: "add", reason: null, action: "create-demand" },
+    ])
+    const execute = tools.inventory_netlist_candidates?.execute as
+      | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
+      | undefined
+    const packageValue = {
+      schema: "tuckmark.netlist-components.v1",
+      source: { name: "board.enet", inputType: "text", format: "enet" },
+      instances: [
+        {
+          designator: "R1",
+          partName: "",
+          value: "10k",
+          packageName: "0402",
+          quantity: 1,
+          evidence: { sourceName: "board.enet", locator: null, excerpt: "R1" },
+        },
+      ],
+      components: [
+        {
+          id: "c1",
+          fullName: "10kΩ/0402",
+          packageName: "0402",
+          quantity: 1,
+          designators: ["R1"],
+          evidence: [],
+          needsAttention: [],
+        },
+      ],
+      coverage: {
+        format: "enet",
+        formatConfidence: 1,
+        instanceCount: 1,
+        componentCount: 1,
+        declaredCount: 1,
+        partial: false,
+        unprocessed: [],
+      },
+      warnings: [],
+    }
+    const result = await execute?.(
+      { name: "控制板", source: "board.enet", package: packageValue },
+      { toolCallId: "call-netlist-reuse" }
+    )
+    expect(inventoryStore.saveDemand).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "existing-draft" })
+    )
+    expect(result).toMatchObject({ reused: true })
   })
 })

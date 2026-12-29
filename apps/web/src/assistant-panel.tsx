@@ -40,6 +40,7 @@ import {
   ATTACHMENT_LIMITS,
   attachmentCharCount,
   attachmentKindLabel,
+  composeAttachmentFailureNotice,
   composeMessageText,
   formatAttachmentSize,
   isNetlistAttachmentName,
@@ -487,6 +488,7 @@ function AssistantPanelBody({
     requestId: string
     content: string
     attachments: readonly AssistantAttachment[]
+    failureNotice: string | null
   } | null>(null)
   const [refreshNonce, setRefreshNonce] = React.useState(0)
   const [creatingConversation, setCreatingConversation] = React.useState(false)
@@ -823,16 +825,29 @@ function AssistantPanelBody({
       content: string,
       requestId?: string,
       pending: readonly AssistantAttachment[] = attachments,
-      clearDraft = true
+      clearDraft = true,
+      failureNoticeOverride?: string | null
     ) => {
       const trimmed = content.trim()
       if (!client || !activeId || (!trimmed && pending.length === 0) || !status?.configured) {
         return
       }
       const nextRequestId = requestId ?? createRequestId()
+      const failureNotice =
+        failureNoticeOverride === undefined
+          ? composeAttachmentFailureNotice(attachmentError, pending.length)
+          : failureNoticeOverride
+      const contentToSend = failureNotice
+        ? `${trimmed}${trimmed ? "\n\n" : ""}${failureNotice}`
+        : trimmed
       setSubmitting(true)
       setActionError(null)
-      setLastSubmission({ requestId: nextRequestId, content: trimmed, attachments: pending })
+      setLastSubmission({
+        requestId: nextRequestId,
+        content: trimmed,
+        attachments: pending,
+        failureNotice,
+      })
       // Clear the composer immediately so the sent text leaves the input even
       // when the provider call fails; the failed turn keeps its own banner and
       // a retry path so nothing is lost. A retry of an earlier turn passes
@@ -845,7 +860,7 @@ function AssistantPanelBody({
       try {
         await client.submitMessage(activeId, {
           requestId: nextRequestId,
-          content: trimmed,
+          content: contentToSend,
           attachments: pending,
         })
         setAwaitingTurn(true)
@@ -865,7 +880,15 @@ function AssistantPanelBody({
         setSubmitting(false)
       }
     },
-    [activeId, attachments, client, refresh, status?.configured, replaceAttachments]
+    [
+      activeId,
+      attachmentError,
+      attachments,
+      client,
+      refresh,
+      status?.configured,
+      replaceAttachments,
+    ]
   )
 
   const stop = React.useCallback(async () => {
@@ -929,6 +952,18 @@ function AssistantPanelBody({
       }
     },
     [activeId, client, refresh]
+  )
+
+  const saveReviewDraft = React.useCallback(
+    async (approval: AssistantApproval, draft: unknown) => {
+      if (!client?.saveReviewDraft || !activeId) return
+      try {
+        await client.saveReviewDraft(activeId, approval.id, draft)
+      } catch {
+        // A full or unavailable store must not block the in-memory review.
+      }
+    },
+    [activeId, client]
   )
 
   const createConversation = React.useCallback(async () => {
@@ -1014,7 +1049,13 @@ function AssistantPanelBody({
     if (!lastSubmission) {
       return
     }
-    void submit(lastSubmission.content, lastSubmission.requestId, lastSubmission.attachments, false)
+    void submit(
+      lastSubmission.content,
+      lastSubmission.requestId,
+      lastSubmission.attachments,
+      false,
+      lastSubmission.failureNotice
+    )
   }, [lastSubmission, submit])
 
   const failedTurn = [...(snapshot?.turns ?? [])].reverse().find((turn) => turn.error)
@@ -1270,6 +1311,11 @@ function AssistantPanelBody({
                   onRetry={
                     client?.retryApproval
                       ? (entry, verdicts) => void retryApproval(entry, verdicts)
+                      : undefined
+                  }
+                  onReviewDraftChange={
+                    client?.saveReviewDraft
+                      ? (entry, draft) => void saveReviewDraft(entry, draft)
                       : undefined
                   }
                   onCancel={(entry) => void decideApproval(entry, "cancel")}

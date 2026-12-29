@@ -153,6 +153,28 @@ describe("browser assistant store", () => {
     expect(merged.tools).toEqual({ templates_list: 1, inventory_list: 2 })
   })
 
+  it("stores and clears review drafts with their conversation", async () => {
+    await store.createConversation({
+      id: "c1",
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    await store.saveApproval(approval("approval-draft", "c1"))
+    await store.saveReviewDraft("approval-draft", {
+      rows: [{ id: "c1" }],
+      partialConfirmed: true,
+    })
+    expect(await store.getReviewDraft("approval-draft")).toEqual({
+      rows: [{ id: "c1" }],
+      partialConfirmed: true,
+    })
+    await store.deleteReviewDraft("approval-draft")
+    expect(await store.getReviewDraft("approval-draft")).toBeNull()
+
+    await store.saveReviewDraft("approval-draft", { rows: [] })
+    await store.deleteConversation("c1")
+    expect(await store.getReviewDraft("approval-draft")).toBeNull()
+  })
+
   it("rejects jobs and approvals that point at a missing conversation", async () => {
     // Such rows are unreachable for clear/prune and would bring deleted history
     // back into getTasks, so they never reach the store.

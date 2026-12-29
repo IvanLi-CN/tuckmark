@@ -88,6 +88,8 @@ export interface AssistantClient {
     approvalId: string,
     verdicts?: readonly AssistantApprovalItemVerdict[]
   ): Promise<AssistantApproval>
+  /** Persist netlist review edits scoped to one approval. */
+  saveReviewDraft?(conversationId: string, approvalId: string, draft: unknown): Promise<void>
   getUsage(): Promise<AssistantUsage>
   getTasks(): Promise<AssistantTaskSummary[]>
   getAudit(): Promise<AssistantAuditEntry[]>

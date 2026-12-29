@@ -16,6 +16,7 @@ import {
   activateInventoryDemandById,
   adjustInventoryDemandReservation,
   applyInventoryMaterialAdjustment,
+  applyInventoryMaterialBatch,
   cancelInventoryDemandById,
   listInventoryAdjustments,
   listInventoryDemands,
@@ -472,5 +473,28 @@ describe("inventory-data-store", () => {
       releasedQuantity: 0,
     })
     expect((await listInventoryMaterials())[0]?.currentQuantity).toBe(6)
+  })
+
+  it("commits a material batch atomically and rolls back on a duplicate name", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    await expect(
+      applyInventoryMaterialBatch([
+        { material: { fullName: "BATCH-A" }, inboundQuantity: 4, note: "网表", actor: "assistant" },
+        { material: { fullName: "BATCH-A" } },
+      ])
+    ).rejects.toThrow(/已存在/)
+    expect(await listInventoryMaterials()).toEqual([])
+    expect(await listInventoryAdjustments()).toEqual([])
+
+    const results = await applyInventoryMaterialBatch([
+      { material: { fullName: "BATCH-A" }, inboundQuantity: 4, note: "网表", actor: "assistant" },
+      { material: { fullName: "BATCH-B" }, inboundQuantity: null },
+    ])
+    expect(results).toEqual([
+      { id: expect.any(String), fullName: "BATCH-A", currentQuantity: 4 },
+      { id: expect.any(String), fullName: "BATCH-B", currentQuantity: 0 },
+    ])
+    expect(await listInventoryMaterials()).toHaveLength(2)
+    expect(await listInventoryAdjustments()).toHaveLength(1)
   })
 })

@@ -24,6 +24,8 @@ type AssistantApprovalCardProps = {
   /** Retry a failed netlist review with the retained edits. */
   onRetry?: (approval: AssistantApproval, verdicts: readonly AssistantApprovalItemVerdict[]) => void
   onCancel: (approval: AssistantApproval) => void
+  /** Persist netlist review edits in the assistant store. */
+  onReviewDraftChange?: (approval: AssistantApproval, draft: unknown) => void
   /** API mount point of the local service; used to resolve artifact URLs. */
   apiBasePath?: string
 }
@@ -124,6 +126,7 @@ export function AssistantApprovalCard({
   onConfirm,
   onRetry,
   onCancel,
+  onReviewDraftChange,
   apiBasePath = "/api",
 }: AssistantApprovalCardProps) {
   const isPending = approval.status === "pending"
@@ -251,8 +254,12 @@ export function AssistantApprovalCard({
             <AssistantNetlistApproval
               batch={batch}
               approvalId={approval.id}
+              initialDraft={approval.reviewDraft ?? null}
               disabled={busy}
               retry={canRetryNetlist}
+              onDraftChange={
+                onReviewDraftChange ? (draft) => onReviewDraftChange(approval, draft) : undefined
+              }
               onConfirm={(verdicts) =>
                 canRetryNetlist ? onRetry?.(approval, verdicts) : onConfirm(approval, verdicts)
               }

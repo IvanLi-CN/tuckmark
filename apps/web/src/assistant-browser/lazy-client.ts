@@ -156,6 +156,11 @@ export class LazyBrowserAssistantClient implements AssistantClient {
     return await client.retryApproval(conversationId, approvalId, verdicts)
   }
 
+  async saveReviewDraft(conversationId: string, approvalId: string, draft: unknown): Promise<void> {
+    const client = await this.getClient()
+    await client.saveReviewDraft?.(conversationId, approvalId, draft)
+  }
+
   async getUsage(): Promise<AssistantUsage> {
     return await (await this.getClient()).getUsage()
   }

@@ -764,6 +764,42 @@ describe("DevdDataService", () => {
     })
   })
 
+  it("applies a material batch atomically and rejects a duplicate inside it", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-batch-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    await expect(
+      service.mutateInventory({
+        command: "apply-material-batch",
+        expectedRevision: 0,
+        args: {
+          items: [
+            { material: { fullName: "BATCH-A" }, inboundQuantity: 4 },
+            { material: { fullName: "BATCH-A" } },
+          ],
+        },
+      })
+    ).rejects.toThrow(/already exists|已存在/)
+    expect(await service.listMaterials("", true)).toEqual([])
+
+    const saved = await service.mutateInventory({
+      command: "apply-material-batch",
+      expectedRevision: 0,
+      args: {
+        items: [
+          { material: { fullName: "BATCH-A" }, inboundQuantity: 4 },
+          { material: { fullName: "BATCH-B" } },
+        ],
+      },
+    })
+    expect(saved.data).toEqual([
+      { id: expect.any(String), fullName: "BATCH-A", currentQuantity: 4 },
+      { id: expect.any(String), fullName: "BATCH-B", currentQuantity: 0 },
+    ])
+    expect(await service.listMaterials("", true)).toHaveLength(2)
+    expect(await service.listAdjustments()).toHaveLength(1)
+  })
+
   it("rejects purging a template referenced by an inventory label", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-data-"))
     cleanupPaths.push(root)

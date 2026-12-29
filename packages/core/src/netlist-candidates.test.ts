@@ -125,5 +125,44 @@ describe("netlist candidate contract", () => {
       })
     )
     expect(result.warnings.some((warning) => warning.includes("部分覆盖"))).toBe(true)
+    expect(result.package.coverage.partial).toBe(true)
+    expect(result.package.coverage.unprocessed).toEqual(["模型未说明未处理范围"])
+  })
+
+  it("auto-marks partial coverage when declared and actual counts differ", () => {
+    const result = validateNetlistCandidatePackage(
+      packageWith({
+        coverage: {
+          format: "enet",
+          formatConfidence: 1,
+          instanceCount: 2,
+          componentCount: 1,
+          declaredCount: 4,
+          partial: false,
+          unprocessed: [],
+        },
+      })
+    )
+    expect(result.errors).toEqual([])
+    expect(result.package.coverage.partial).toBe(true)
+    expect(result.package.coverage.unprocessed).toContain("声明 4 个实例，实际识别 2 个")
+  })
+
+  it("auto-marks partial coverage when unprocessed ranges are present", () => {
+    const result = validateNetlistCandidatePackage(
+      packageWith({
+        coverage: {
+          format: "pdf",
+          formatConfidence: 0.9,
+          instanceCount: 2,
+          componentCount: 1,
+          declaredCount: 2,
+          partial: false,
+          unprocessed: ["第 41-45 页"],
+        },
+      })
+    )
+    expect(result.package.coverage.partial).toBe(true)
+    expect(result.warnings.some((warning) => warning.includes("自动标记为部分覆盖"))).toBe(true)
   })
 })
