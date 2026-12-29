@@ -193,8 +193,12 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/(\/\/)[^/@\s]+@/g, "$1[redacted]@"],
 ]
 
-const ABSOLUTE_PATH_PATTERN =
-  /(^|[\s"'(=:,;[])(?:\/(?:Users|home|root|private|tmp|var|etc|opt|usr|mnt|Volumes)\/[^\s"'()[\]:,;]+)/gu
+const ABSOLUTE_PATH_ROOTS =
+  "Users|home|root|private|tmp|var|etc|opt|usr|mnt|Volumes|srv|data|workspace|workspaces|app|run|proc|sys|dev|bin|sbin|lib|lib64|boot|media|snap|Library|Applications|System|code|repo|repos|project|projects|build|github|runner|nix"
+const ABSOLUTE_PATH_PATTERN = new RegExp(
+  `(^|[\\s"'(=:,;\\[])(?:\\/(?:${ABSOLUTE_PATH_ROOTS})\\/[^\\s"'()\\[\\]:,;]+)`,
+  "gu"
+)
 const WINDOWS_PATH_PATTERN = /(^|[\s"'(=:,;[])[A-Za-z]:\\[^\s"'()[\]:,;]+/gu
 const URL_IN_TEXT_PATTERN = /\bhttps?:\/\/[^\s"'<>]+/gi
 

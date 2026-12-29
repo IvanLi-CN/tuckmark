@@ -1,9 +1,11 @@
 import { readFile } from "node:fs/promises"
+import { strToU8, zipSync } from "fflate"
 import { describe, expect, it } from "vitest"
 import {
   AssistantAttachmentError,
   ATTACHMENT_LIMITS,
   attachmentCharCount,
+  attachmentTextLimit,
   composeAttachmentFailureNotice,
   composeMessageText,
   readAttachment,
@@ -292,6 +294,7 @@ describe("assistant attachments", () => {
     const end = new Uint8Array(22)
     const endView = new DataView(end.buffer)
     endView.setUint32(0, 0x06054b50, true)
+    endView.setUint16(8, 1, true)
     endView.setUint16(10, 1, true)
     endView.setUint32(16, 0, true)
     const file = new File([directory, end], "huge.xlsx", {
@@ -314,6 +317,7 @@ describe("assistant attachments", () => {
     const end = new Uint8Array(22)
     const endView = new DataView(end.buffer)
     endView.setUint32(0, 0x06054b50, true)
+    endView.setUint16(8, 1, true)
     endView.setUint16(10, 1, true)
     endView.setUint32(16, 0, true)
     const file = new File([directory, end], "hidden.xlsx", {
@@ -389,6 +393,211 @@ describe("assistant attachments", () => {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     })
     await expect(readAttachment(file)).rejects.toThrow(/zip 目录/)
+  })
+
+  it("refuses a forged EOCD comment that hides the real directory", async () => {
+    const name = new TextEncoder().encode("xl/worksheets/sheet1.xml")
+    const entry = new Uint8Array(46 + name.length)
+    const entryView = new DataView(entry.buffer)
+    entryView.setUint32(0, 0x02014b50, true)
+    entryView.setUint32(20, 32, true)
+    entryView.setUint32(24, 0x10000000, true)
+    entryView.setUint16(28, name.length, true)
+    entry.set(name, 46)
+    const realEnd = new Uint8Array(22)
+    const realView = new DataView(realEnd.buffer)
+    realView.setUint32(0, 0x06054b50, true)
+    realView.setUint16(8, 1, true)
+    realView.setUint16(10, 1, true)
+    realView.setUint32(12, entry.length, true)
+    realView.setUint32(16, 44, true)
+    const fakeEnd = new Uint8Array(22)
+    const fakeView = new DataView(fakeEnd.buffer)
+    fakeView.setUint32(0, 0x06054b50, true)
+    fakeView.setUint16(20, 22 + realEnd.length + entry.length, true)
+    const file = new File([fakeEnd, realEnd, entry], "forged.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    })
+    await expect(readAttachment(file)).rejects.toThrow(/解析上限/)
+  })
+
+  it("rejects an EOCD whose entry counts disagree with each other", async () => {
+    const name = new TextEncoder().encode("xl/worksheets/sheet1.xml")
+    const directory = new Uint8Array(46 + name.length)
+    const entryView = new DataView(directory.buffer)
+    entryView.setUint32(0, 0x02014b50, true)
+    entryView.setUint32(20, 32, true)
+    entryView.setUint32(24, 0x10000000, true)
+    entryView.setUint16(28, name.length, true)
+    directory.set(name, 46)
+    const end = new Uint8Array(22)
+    const endView = new DataView(end.buffer)
+    endView.setUint32(0, 0x06054b50, true)
+    endView.setUint16(8, 1, true)
+    endView.setUint16(10, 0, true)
+    endView.setUint32(12, directory.length, true)
+    endView.setUint32(16, 0, true)
+    const file = new File([directory, end], "mismatch.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    })
+    await expect(readAttachment(file)).rejects.toThrow(/zip 目录/)
+  })
+
+  it("reports unprocessed spreadsheet rows and sheets when truncated", async () => {
+    const longText = "x".repeat(1200)
+    const rows = Array.from(
+      { length: 200 },
+      (_, index) => `<row r="${index + 1}"><c r="A${index + 1}" t="s"><v>0</v></c></row>`
+    ).join("")
+    const secondRows =
+      '<row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>0</v></c></row>'
+    const xlsx = zipSync({
+      "[Content_Types].xml": strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>'
+      ),
+      "_rels/.rels": strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'
+      ),
+      "xl/workbook.xml": strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="物料" sheetId="1" r:id="rId1"/><sheet name="备用" sheetId="2" r:id="rId2"/></sheets></workbook>'
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>'
+      ),
+      "xl/sharedStrings.xml": strToU8(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1"><si><t>${longText}</t></si></sst>`
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows}</sheetData></worksheet>`
+      ),
+      "xl/worksheets/sheet2.xml": strToU8(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${secondRows}</sheetData></worksheet>`
+      ),
+    })
+    const attachment = await readAttachment(
+      new File([xlsx], "large.xlsx", {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      })
+    )
+    expect(attachment.truncated).toBe(true)
+    expect(attachment.unprocessed).toEqual(
+      expect.arrayContaining([expect.stringContaining("工作表“物料”第"), "工作表“备用”第 1-2 行"])
+    )
+  })
+
+  it("aborts oversized EasyEDA netlists at component, group and character budgets", async () => {
+    const manyComponents = Object.fromEntries(
+      Array.from({ length: 2001 }, (_, index) => [
+        `c${index}`,
+        {
+          props: {
+            Designator: `R${index + 1}`,
+            Value: "10k",
+            FootprintName: "0402",
+            Description: "电阻",
+          },
+        },
+      ])
+    )
+    await expect(
+      readAttachment(
+        new File([JSON.stringify({ components: manyComponents })], "many.enet", { type: "" })
+      )
+    ).rejects.toMatchObject({
+      code: "netlist-limit",
+      message: expect.stringContaining("2000"),
+    })
+
+    const manyGroups = Object.fromEntries(
+      Array.from({ length: 1001 }, (_, index) => [
+        `c${index}`,
+        {
+          props: {
+            Designator: `R${index + 1}`,
+            Value: `v${index}`,
+            FootprintName: "0402",
+            Description: "电阻",
+          },
+        },
+      ])
+    )
+    await expect(
+      readAttachment(
+        new File([JSON.stringify({ components: manyGroups })], "groups.enet", { type: "" })
+      )
+    ).rejects.toMatchObject({
+      code: "netlist-limit",
+      message: expect.stringContaining("1000"),
+    })
+
+    const longValues = Object.fromEntries(
+      Array.from({ length: 100 }, (_, index) => [
+        `c${index}`,
+        {
+          props: {
+            Designator: `R${index + 1}`,
+            Value: `${index}-${"x".repeat(3000)}`,
+            FootprintName: "0402",
+            Description: "电阻",
+          },
+        },
+      ])
+    )
+    await expect(
+      readAttachment(
+        new File([JSON.stringify({ components: longValues })], "long.enet", { type: "" })
+      )
+    ).rejects.toMatchObject({
+      code: "netlist-limit",
+      message: expect.stringContaining("200000"),
+    })
+  })
+
+  it("classifies netlist limit errors and shares the type-aware total limit", async () => {
+    const text = "R1 10k 0603\n".repeat(20_000)
+    await expect(
+      readAttachment(new File([text], "board.net", { type: "text/plain" }))
+    ).rejects.toMatchObject({
+      name: "AssistantAttachmentError",
+      code: "netlist-limit",
+      message: expect.stringMatching(/240000.*200000/),
+    })
+    const netlistAttachment = await readAttachment(
+      new File(["R1 10k 0603"], "board.net", { type: "" })
+    )
+    const ordinary = await readAttachment(
+      new File(["# 备注"], "note.md", { type: "text/markdown" })
+    )
+    expect(attachmentTextLimit([ordinary])).toBe(ATTACHMENT_LIMITS.maxTextCharsTotal)
+    expect(attachmentTextLimit([ordinary, netlistAttachment])).toBe(
+      ATTACHMENT_LIMITS.maxNetlistCharsTotal
+    )
+    const overNetlist = [1, 2, 3].map((index) => ({
+      ...netlistAttachment,
+      id: `netlist-${index}`,
+      name: `board-${index}.net`,
+      text: "x".repeat(150_000),
+    }))
+    expect(() => composeMessageText("", overNetlist)).toThrow(/450000.*400000/)
+    let caught: unknown
+    try {
+      composeMessageText("", overNetlist)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toMatchObject({ code: "netlist-limit" })
+    const overOrdinary = [1, 2, 3, 4].map((index) => ({
+      ...ordinary,
+      id: `note-${index}`,
+      name: `note-${index}.md`,
+      text: "x".repeat(40_000),
+    }))
+    expect(() => composeMessageText("", overOrdinary)).toThrow(/160000.*120000/)
+    try {
+      composeMessageText("", overOrdinary)
+    } catch (error) {
+      expect(error).not.toMatchObject({ code: "netlist-limit" })
+    }
   })
 
   it("leaves plain prose untouched", () => {

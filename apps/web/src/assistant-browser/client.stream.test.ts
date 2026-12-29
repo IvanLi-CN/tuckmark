@@ -666,6 +666,70 @@ describe("browser assistant streaming", () => {
     expect(jobs?.map((job) => job.status)).toEqual(["completed", "completed"])
   })
 
+  it("tracks the resumed turn when an approval is denied", async () => {
+    provider = await startFakeProvider((index) => (index === 0 ? "tool" : "text"))
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-deny-resume-test-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    await client.saveConfig({
+      baseUrl: provider.baseUrl,
+      model: "demo",
+      apiKey: "test-key",
+      maxTurnTokens: null,
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
+    const approval = Promise.withResolvers<AssistantSnapshot>()
+    client.subscribeSnapshot(
+      conversation.id,
+      (snapshot) => {
+        if (snapshot.approvals.length > 0) approval.resolve(snapshot)
+      },
+      approval.reject
+    )
+    await client.submitMessage(conversation.id, { requestId: "request-deny", content: "保存" })
+    const pending = await approval.promise
+    const approvalId = pending.approvals[0]?.id
+    expect(approvalId).toBeTruthy()
+    const resumed = Promise.withResolvers<AssistantSnapshot>()
+    client.subscribeSnapshot(
+      conversation.id,
+      (snapshot) => {
+        const assistantText = snapshot.messages
+          .filter((message) => message.role === "assistant")
+          .flatMap((message) => message.parts)
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("")
+        if (snapshot.status === "idle" && assistantText.includes("pong")) resumed.resolve(snapshot)
+      },
+      resumed.reject
+    )
+    await client.confirmApproval(conversation.id, approvalId ?? "", "cancel")
+    await resumed.promise
+    const jobs = await store.listJobs(conversation.id)
+    // Denial resumes the model loop too, so it needs its own job row that is
+    // settled when that stream ends instead of leaking a running task.
+    expect(jobs.map((job) => job.status)).toEqual(["completed", "completed"])
+    expect((await store.getApproval(approvalId ?? ""))?.status).toBe("cancelled")
+  })
+
   it("sends parsed documents and images with the turn", async () => {
     const bodies: Array<{
       messages?: Array<{ role?: string; content?: unknown }>

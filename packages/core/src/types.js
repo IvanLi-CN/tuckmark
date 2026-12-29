@@ -116,6 +116,96 @@ export const textElementSchema = z.object({
     rotation: z.number().default(0),
     resolvedLayout: resolvedTextLayoutSchema.optional(),
 });
+const CSS_NAMED_COLORS = new Set(("aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue " +
+    "blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk " +
+    "crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki " +
+    "darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen " +
+    "darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue " +
+    "dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite " +
+    "gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki " +
+    "lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan " +
+    "lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen " +
+    "lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen " +
+    "magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen " +
+    "mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream " +
+    "mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid " +
+    "palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum " +
+    "powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown " +
+    "seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen " +
+    "steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen " +
+    "none transparent currentcolor").split(" "));
+const HEX_COLOR_PATTERN = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/iu;
+function isRgbComponent(value) {
+    const match = /^(\d{1,3})(%)?$/u.exec(value);
+    if (!match)
+        return false;
+    const numeric = Number(match[1]);
+    return match[2] ? numeric <= 100 : numeric <= 255;
+}
+function isHueComponent(value) {
+    return /^-?\d+(?:\.\d+)?(?:deg)?$/iu.test(value);
+}
+function isPercentageComponent(value) {
+    const match = /^(\d{1,3})%$/u.exec(value);
+    return match !== null && Number(match[1]) <= 100;
+}
+function isAlphaComponent(value) {
+    if (isPercentageComponent(value))
+        return true;
+    if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/u.test(value))
+        return false;
+    const numeric = Number(value);
+    return Number.isFinite(numeric) && numeric >= 0 && numeric <= 1;
+}
+function isSafeColorFunction(value) {
+    const match = /^(rgba?|hsla?)\(([^()]*)\)$/iu.exec(value);
+    if (!match)
+        return false;
+    const fn = (match[1] ?? "").toLowerCase();
+    const body = (match[2] ?? "").trim();
+    if (body.length === 0)
+        return false;
+    const checkColorComponents = (parts) => parts.length === 3 &&
+        (fn.startsWith("rgb")
+            ? parts.every(isRgbComponent)
+            : isHueComponent(parts[0] ?? "") &&
+                isPercentageComponent(parts[1] ?? "") &&
+                isPercentageComponent(parts[2] ?? ""));
+    if (body.includes("/")) {
+        const segments = body.split("/");
+        if (segments.length !== 2)
+            return false;
+        const components = (segments[0] ?? "").trim().split(/\s+/u);
+        return checkColorComponents(components) && isAlphaComponent((segments[1] ?? "").trim());
+    }
+    const parts = body.split(",").map((part) => part.trim());
+    if (parts.length === 3)
+        return checkColorComponents(parts);
+    if (parts.length === 4) {
+        return checkColorComponents(parts.slice(0, 3)) && isAlphaComponent(parts[3] ?? "");
+    }
+    const spaced = body.split(/\s+/u);
+    if (spaced.length === 3)
+        return checkColorComponents(spaced);
+    if (spaced.length === 4) {
+        return checkColorComponents(spaced.slice(0, 3)) && isAlphaComponent(spaced[3] ?? "");
+    }
+    return false;
+}
+/** Allowlist of color values safe to interpolate into SVG paint attributes. */
+export function isSafeColor(value) {
+    const normalized = value.trim().toLowerCase();
+    if (normalized.length === 0 || normalized.length > 64)
+        return false;
+    if (CSS_NAMED_COLORS.has(normalized))
+        return true;
+    if (HEX_COLOR_PATTERN.test(normalized))
+        return true;
+    return isSafeColorFunction(normalized);
+}
+export const colorSchema = z.string().trim().min(1).max(64).refine(isSafeColor, {
+    message: "Unsafe color value: use hex, rgb()/hsl(), a named color, or none.",
+});
 export const rectElementSchema = z.object({
     kind: z.literal("rect"),
     x: z.number(),
@@ -123,8 +213,8 @@ export const rectElementSchema = z.object({
     width: z.number().positive(),
     height: z.number().positive(),
     strokeWidth: z.number().nonnegative().default(1),
-    fill: z.string().default("none"),
-    stroke: z.string().default("#111111"),
+    fill: colorSchema.default("none"),
+    stroke: colorSchema.default("#111111"),
     radius: z.number().nonnegative().default(0),
     rotation: z.number().default(0),
 });
@@ -134,8 +224,8 @@ export const circleElementSchema = z.object({
     y: z.number(),
     size: z.number().positive(),
     strokeWidth: z.number().nonnegative().default(1),
-    fill: z.string().default("none"),
-    stroke: z.string().default("#111111"),
+    fill: colorSchema.default("none"),
+    stroke: colorSchema.default("#111111"),
 });
 export const triangleElementSchema = z.object({
     kind: z.literal("triangle"),
@@ -144,8 +234,8 @@ export const triangleElementSchema = z.object({
     width: z.number().positive(),
     height: z.number().positive(),
     strokeWidth: z.number().nonnegative().default(1),
-    fill: z.string().default("none"),
-    stroke: z.string().default("#111111"),
+    fill: colorSchema.default("none"),
+    stroke: colorSchema.default("#111111"),
     rotation: z.number().default(0),
 });
 export const lineElementSchema = z.object({
@@ -155,7 +245,7 @@ export const lineElementSchema = z.object({
     x2: z.number(),
     y2: z.number(),
     strokeWidth: z.number().positive().default(1),
-    stroke: z.string().default("#111111"),
+    stroke: colorSchema.default("#111111"),
 });
 export const barcodeElementSchema = z.object({
     kind: z.literal("barcode"),

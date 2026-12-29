@@ -527,4 +527,76 @@ describe("inventory plugin", () => {
       })
     ).toThrow(/只有出库可以关联需求行/)
   })
+
+  it("preserves omitted demand line metadata on update while allowing explicit clearing", () => {
+    const draft = createInventoryDemandDraft({
+      id: "demand-metadata",
+      name: "保留元数据",
+      source: "board.net",
+      buildQuantity: 2,
+      lines: [
+        {
+          id: "demand-metadata-line",
+          materialId: material.id,
+          fullName: material.fullName,
+          packageName: "SOT-583",
+          description: "同步降压",
+          deviceDetails: "- 输入 28V",
+          baseQuantity: 2,
+          quantityOverridden: true,
+          requiredQuantity: 5,
+        },
+      ],
+      createdAt: "2026-07-20T06:00:00.000Z",
+    })
+    const preserved = updateInventoryDemand({
+      demand: draft,
+      lines: [
+        {
+          id: "demand-metadata-line",
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 2,
+        },
+      ],
+      materials: [material],
+      demands: [draft],
+      actor: "web",
+      now: "2026-07-20T06:01:00.000Z",
+    })
+    expect(preserved.createdAt).toBe(draft.createdAt)
+    expect(preserved.source).toBe("board.net")
+    expect(preserved.lines[0]).toMatchObject({
+      packageName: "SOT-583",
+      description: "同步降压",
+      deviceDetails: "- 输入 28V",
+      quantityOverridden: true,
+      requiredQuantity: 5,
+      createdAt: draft.lines[0]?.createdAt,
+    })
+
+    const cleared = updateInventoryDemand({
+      demand: preserved,
+      source: null,
+      lines: [
+        {
+          id: "demand-metadata-line",
+          materialId: material.id,
+          fullName: material.fullName,
+          packageName: "",
+          description: "",
+          deviceDetails: "",
+          baseQuantity: 2,
+        },
+      ],
+      materials: [material],
+      demands: [preserved],
+      actor: "web",
+      now: "2026-07-20T06:02:00.000Z",
+    })
+    expect(cleared.source).toBeNull()
+    expect(cleared.lines[0]?.packageName).toBeUndefined()
+    expect(cleared.lines[0]?.description).toBe("")
+    expect(cleared.lines[0]?.deviceDetails).toBe("")
+  })
 })

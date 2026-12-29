@@ -13,6 +13,7 @@ const inventoryMocks = vi.hoisted(() => ({
   saveInventoryDemandDraft: vi.fn(),
   saveInventoryMaterial: vi.fn(),
   applyInventoryMaterialAdjustment: vi.fn(),
+  readInventoryDemand: vi.fn(),
   readInventoryMaterial: vi.fn(),
 }))
 
@@ -23,6 +24,7 @@ vi.mock("../inventory-data-store.js", () => ({
   saveInventoryDemandDraft: inventoryMocks.saveInventoryDemandDraft,
   saveInventoryMaterial: inventoryMocks.saveInventoryMaterial,
   applyInventoryMaterialAdjustment: inventoryMocks.applyInventoryMaterialAdjustment,
+  readInventoryDemand: inventoryMocks.readInventoryDemand,
   readInventoryMaterial: inventoryMocks.readInventoryMaterial,
 }))
 
@@ -384,5 +386,63 @@ describe("browser assistant netlist retry", () => {
     expect(digest).not.toContain(sentinel)
     expect(inputDigest(input)).toBe(digest)
     expect(inputDigest({ ...input, name: "other" })).not.toBe(digest)
+  })
+
+  it("does not overwrite a concurrently confirmed approval when retry expiry fires", async () => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-retry-expiry-race-${crypto.randomUUID()}`,
+    })
+    const conversationId = "conversation-retry-expiry"
+    await store.createConversation({
+      id: conversationId,
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    await store.saveApproval({
+      id: "approval-retry-expired",
+      conversationId,
+      toolCallId: "call-retry-expired",
+      toolName: "inventory_netlist_candidates",
+      inputDigest: "sha256:expired",
+      title: "网表候选审核",
+      summary: "控制板",
+      surface: "browser-static",
+      target: "浏览器本地",
+      status: "failed",
+      createdAt: 1,
+      expiresAt: Date.now() - 1,
+      result: "failed earlier",
+      batch: null,
+    })
+    const original = store.updateApproval.bind(store)
+    let raced = false
+    store.updateApproval = async (id, patch, expectedStatus) => {
+      if (!raced && patch.status === "expired") {
+        raced = true
+        await original(id, { status: "confirmed", result: "raced" }, "failed")
+      }
+      return await original(id, patch, expectedStatus)
+    }
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+
+    const approval = await client.retryApproval(conversationId, "approval-retry-expired", [])
+    expect(approval.status).toBe("confirmed")
+    expect(await store.getApproval("approval-retry-expired")).toMatchObject({
+      status: "confirmed",
+      result: "raced",
+    })
   })
 })

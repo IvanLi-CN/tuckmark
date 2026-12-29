@@ -154,7 +154,7 @@ describe("netlist approval helpers", () => {
           decision: "add",
           reason: null,
           action: "create-demand",
-          edits: { fullName: "100nF/0402", quantity: 1, designators: ["C1"] },
+          edits: { fullName: "100nF/0402-A", quantity: 1, designators: ["C1"] },
         },
         {
           itemId: "c1",
@@ -162,7 +162,7 @@ describe("netlist approval helpers", () => {
           decision: "add",
           reason: null,
           action: "create-demand",
-          edits: { fullName: "100nF/0402", quantity: 1, designators: ["C2"] },
+          edits: { fullName: "100nF/0402-B", quantity: 1, designators: ["C2"] },
         },
       ],
     })
@@ -317,6 +317,7 @@ describe("netlist approval helpers", () => {
 
     const duplicated = components.map((component) => ({
       ...component,
+      fullName: `${component.fullName}-${component.id}`,
       quantity: 2,
       designators: ["R1", "R2"],
     }))
@@ -408,5 +409,110 @@ describe("netlist approval helpers", () => {
       designators: ["C1"],
       quantity: 1,
     })
+  })
+
+  it("rejects missing fullName instead of deriving one from instance values", () => {
+    const toolArgs = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue({
+        components: [
+          {
+            id: "c1",
+            fullName: "",
+            packageName: "0402",
+            quantity: 1,
+            designators: ["C1"],
+            evidence: [{ sourceName: "board.enet", locator: "line 1", excerpt: "C1 100nF" }],
+            needsAttention: [],
+          },
+        ],
+      }),
+    })
+    expect(() =>
+      resolveNetlistCandidateVerdicts({
+        toolArgs,
+        materials: [],
+        verdicts: [
+          {
+            itemId: "c1",
+            decision: "add",
+            reason: null,
+            action: "create-demand",
+            edits: {
+              fullName: "",
+              instances: [{ designator: "C1", value: "100nF", packageName: "0402" }],
+            },
+          },
+        ],
+      })
+    ).toThrow(/缺少 fullName/)
+  })
+
+  it("rejects duplicate fullName for both create-demand and write-materials", () => {
+    const components = [
+      {
+        id: "c1",
+        fullName: "10kΩ/0402",
+        packageName: "0402",
+        quantity: 1,
+        designators: ["R1"],
+        evidence: [{ sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" }],
+        needsAttention: [],
+      },
+      {
+        id: "c2",
+        fullName: "10kΩ/0402",
+        packageName: "0402",
+        quantity: 1,
+        designators: ["R2"],
+        evidence: [{ sourceName: "board.enet", locator: "line 2", excerpt: "R2 10k" }],
+        needsAttention: [],
+      },
+    ]
+    const toolArgs = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue({
+        instances: [
+          {
+            designator: "R1",
+            partName: "",
+            value: "10k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" },
+          },
+          {
+            designator: "R2",
+            partName: "",
+            value: "10k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 2", excerpt: "R2 10k" },
+          },
+        ],
+        components,
+        coverage: {
+          format: "enet",
+          formatConfidence: 1,
+          instanceCount: 2,
+          componentCount: 2,
+          declaredCount: 2,
+          partial: false,
+          unprocessed: [],
+        },
+      }),
+    })
+    for (const action of ["create-demand", "write-materials"] as const) {
+      expect(() =>
+        resolveNetlistCandidateVerdicts({
+          toolArgs,
+          materials: [],
+          verdicts: [
+            { itemId: "c1", decision: "add", reason: null, action },
+            { itemId: "c2", decision: "add", reason: null, action },
+          ],
+        })
+      ).toThrow(/fullName 重复：10kΩ\/0402/)
+    }
   })
 })

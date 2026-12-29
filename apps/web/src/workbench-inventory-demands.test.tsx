@@ -1,0 +1,223 @@
+// @vitest-environment jsdom
+
+import type { InventoryDemand, InventoryDemandLine, InventoryMaterial } from "@tuckmark/inventory"
+import { act } from "react"
+import ReactDOM from "react-dom/client"
+import { afterEach, describe, expect, it, vi } from "vitest"
+
+const inventoryStoreMocks = vi.hoisted(() => ({
+  activateInventoryDemandById: vi.fn(),
+  adjustInventoryDemandReservation: vi.fn(),
+  applyInventoryMaterialAdjustment: vi.fn(),
+  cancelInventoryDemandById: vi.fn(),
+  completeInventoryDemandById: vi.fn(),
+  deleteInventoryDemand: vi.fn(),
+  listInventoryDemands: vi.fn(),
+  listInventoryMaterials: vi.fn(),
+  saveInventoryDemandDraft: vi.fn(),
+}))
+
+vi.mock("./inventory-data-store.js", () => inventoryStoreMocks)
+
+vi.mock("./workbench-navigation.js", () => ({
+  useWorkbenchNavigate: () => vi.fn(),
+}))
+
+import WorkbenchInventoryDemands from "./workbench-inventory-demands.js"
+
+let mountedRoot: ReturnType<typeof ReactDOM.createRoot> | null = null
+
+async function flush(times = 2): Promise<void> {
+  for (let index = 0; index < times; index += 1) {
+    await Promise.resolve()
+  }
+}
+
+function createFixtures(): {
+  material: InventoryMaterial
+  line: InventoryDemandLine
+  demand: InventoryDemand
+} {
+  const material: InventoryMaterial = {
+    id: "inventory-material-1",
+    fullName: "TPS62933DRLR",
+    packageName: "SOT-583",
+    description: "同步降压 28V",
+    deviceDetails: "",
+    packagingRemark: "",
+    currentQuantity: 10,
+    createdAt: "2026-07-20T09:00:00.000Z",
+    updatedAt: "2026-07-20T10:30:00.000Z",
+    archivedAt: null,
+    labelBindings: [],
+  }
+  const line: InventoryDemandLine = {
+    id: "demand-line-1",
+    demandId: "demand-1",
+    materialId: material.id,
+    fullName: material.fullName,
+    packageName: material.packageName,
+    description: "",
+    deviceDetails: "",
+    baseQuantity: 5,
+    quantityOverridden: false,
+    requiredQuantity: 10,
+    fulfilledQuantity: 0,
+    activeReservedQuantity: 5,
+    releasedQuantity: 0,
+    createdAt: "2026-07-20T09:00:00.000Z",
+    updatedAt: "2026-07-20T09:00:00.000Z",
+  }
+  const demand: InventoryDemand = {
+    id: "demand-1",
+    name: "控制板打样",
+    source: "board.net",
+    buildQuantity: 1,
+    status: "active",
+    lines: [line],
+    createdAt: "2026-07-20T09:00:00.000Z",
+    updatedAt: "2026-07-20T09:00:00.000Z",
+  }
+  return { material, line, demand }
+}
+
+async function renderDemand(demand: InventoryDemand, material: InventoryMaterial) {
+  document.body.innerHTML = '<div id="root"></div>'
+  const rootElement = document.getElementById("root")
+  if (!rootElement) {
+    throw new Error("Missing root element")
+  }
+  await act(async () => {
+    mountedRoot = ReactDOM.createRoot(rootElement)
+    mountedRoot.render(
+      <WorkbenchInventoryDemands
+        controller={
+          {
+            inventoryStoryState: {
+              materials: [material],
+              adjustments: [],
+              demands: [demand],
+            },
+          } as never
+        }
+        demandId={demand.id}
+      />
+    )
+    await flush(6)
+  })
+}
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set
+  setValue?.call(input, value)
+}
+
+function findButton(label: string): HTMLButtonElement {
+  const button = Array.from(document.querySelectorAll("button")).find((entry) =>
+    entry.textContent?.includes(label)
+  )
+  if (!button) {
+    throw new Error(`Missing button: ${label}`)
+  }
+  return button
+}
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+afterEach(async () => {
+  if (mountedRoot) {
+    await act(async () => {
+      mountedRoot?.unmount()
+      await flush()
+    })
+  }
+  mountedRoot = null
+  document.body.innerHTML = ""
+  vi.clearAllMocks()
+})
+
+describe("WorkbenchInventoryDemands", () => {
+  it("resets the line quantity input after a successful linked outbound", async () => {
+    const { demand, material, line } = createFixtures()
+    inventoryStoreMocks.applyInventoryMaterialAdjustment.mockResolvedValue({
+      material: { ...material, currentQuantity: 9 },
+      adjustment: { id: "adjustment-1" },
+      demand: {
+        ...demand,
+        lines: [{ ...line, fulfilledQuantity: 1, activeReservedQuantity: 4 }],
+      },
+    })
+
+    await renderDemand(demand, material)
+    const input = document.querySelector<HTMLInputElement>(`#demand-line-value-${line.id}`)
+    if (!input) {
+      throw new Error("Missing demand line quantity input")
+    }
+    expect(input.value).toBe("1")
+
+    await act(async () => {
+      setInputValue(input, "3")
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+      await flush()
+    })
+    expect(input.value).toBe("3")
+
+    await act(async () => {
+      findButton("关联出库").click()
+      await flush()
+    })
+
+    expect(inventoryStoreMocks.applyInventoryMaterialAdjustment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        materialId: material.id,
+        input: expect.objectContaining({
+          kind: "out",
+          quantity: 3,
+          demandId: demand.id,
+          demandLineId: line.id,
+        }),
+      })
+    )
+    expect(document.querySelector<HTMLInputElement>(`#demand-line-value-${line.id}`)?.value).toBe(
+      "1"
+    )
+  })
+
+  it("resets the line quantity input after a successful reservation adjustment", async () => {
+    const { demand, material, line } = createFixtures()
+    inventoryStoreMocks.adjustInventoryDemandReservation.mockResolvedValue({
+      ...demand,
+      lines: [{ ...line, activeReservedQuantity: 7 }],
+    })
+
+    await renderDemand(demand, material)
+    const input = document.querySelector<HTMLInputElement>(`#demand-line-value-${line.id}`)
+    if (!input) {
+      throw new Error("Missing demand line quantity input")
+    }
+
+    await act(async () => {
+      setInputValue(input, "2")
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+      await flush()
+    })
+    expect(input.value).toBe("2")
+
+    await act(async () => {
+      findButton("增加预留").click()
+      await flush()
+    })
+
+    expect(inventoryStoreMocks.adjustInventoryDemandReservation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        demandId: demand.id,
+        lineId: line.id,
+        delta: 2,
+        actor: "web",
+      })
+    )
+    expect(document.querySelector<HTMLInputElement>(`#demand-line-value-${line.id}`)?.value).toBe(
+      "1"
+    )
+  })
+})

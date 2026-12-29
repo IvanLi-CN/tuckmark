@@ -324,4 +324,34 @@ describe("netlist candidate contract", () => {
       expect.arrayContaining([expect.stringContaining("需要关注")])
     )
   })
+
+  it("flags conflicting instance values within one candidate", () => {
+    const result = validateNetlistCandidatePackage(
+      packageWith({
+        instances: [
+          {
+            designator: "R1",
+            partName: "",
+            value: "10k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" },
+          },
+          {
+            designator: "R2",
+            partName: "",
+            value: "20k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 2", excerpt: "R2 20k" },
+          },
+        ],
+      })
+    )
+    expect(result.errors).toEqual([])
+    expect(result.package.components[0]?.needsAttention).toEqual(
+      expect.arrayContaining([expect.stringContaining("实例值冲突：10k、20k")])
+    )
+    expect(result.warnings).toEqual(expect.arrayContaining([expect.stringContaining("实例值冲突")]))
+  })
 })

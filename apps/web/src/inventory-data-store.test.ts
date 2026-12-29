@@ -413,6 +413,280 @@ describe("inventory-data-store", () => {
     })
   })
 
+  it("preserves omitted demand metadata, source, createdAt, and overrides on browser-local update", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    const draft = await saveInventoryDemandDraft({
+      name: "元数据需求",
+      source: "board.net",
+      buildQuantity: 2,
+      lines: [
+        {
+          fullName: "TPS62933DRLR",
+          packageName: "SOT-583",
+          description: "同步降压",
+          deviceDetails: "- 输入 28V",
+          baseQuantity: 2,
+          quantityOverridden: true,
+          requiredQuantity: 5,
+        },
+      ],
+    })
+    const line = draft.lines[0]
+    if (!line) throw new Error("missing demand line")
+
+    const preserved = await saveInventoryDemandDraft({
+      id: draft.id,
+      name: draft.name,
+      buildQuantity: 2,
+      lines: [{ id: line.id, fullName: line.fullName, baseQuantity: 2 }],
+    })
+    expect(preserved.createdAt).toBe(draft.createdAt)
+    expect(preserved.source).toBe("board.net")
+    expect(preserved.lines[0]).toMatchObject({
+      packageName: "SOT-583",
+      description: "同步降压",
+      deviceDetails: "- 输入 28V",
+      quantityOverridden: true,
+      requiredQuantity: 5,
+      createdAt: line.createdAt,
+    })
+
+    const cleared = await saveInventoryDemandDraft({
+      id: draft.id,
+      name: draft.name,
+      source: null,
+      buildQuantity: 2,
+      lines: [
+        {
+          id: line.id,
+          fullName: line.fullName,
+          packageName: "",
+          description: "",
+          deviceDetails: "",
+          baseQuantity: 2,
+        },
+      ],
+    })
+    expect(cleared.source).toBeNull()
+    expect(cleared.lines[0]?.packageName).toBeUndefined()
+    expect(cleared.lines[0]?.description).toBe("")
+    expect(cleared.lines[0]?.deviceDetails).toBe("")
+  })
+
+  it("preserves demand metadata and source when updating a data-directory draft", async () => {
+    const handle = {
+      queryPermission: vi.fn().mockResolvedValue("granted"),
+    } as unknown as FileSystemDirectoryHandle
+    const material = {
+      id: "inventory-material-directory",
+      fullName: "DIRECTORY-PART",
+      description: "",
+      deviceDetails: "",
+      packagingRemark: "",
+      currentQuantity: 0,
+      createdAt: "2026-07-20T09:00:00.000Z",
+      updatedAt: "2026-07-20T09:00:00.000Z",
+      archivedAt: null,
+      labelBindings: [],
+    }
+    const demand = {
+      id: "inventory-demand-directory",
+      name: "目录需求",
+      source: "directory.net",
+      buildQuantity: 2,
+      status: "draft" as const,
+      lines: [
+        {
+          id: "inventory-demand-line-directory",
+          demandId: "inventory-demand-directory",
+          materialId: material.id,
+          fullName: material.fullName,
+          packageName: "SOT-583",
+          description: "目录说明",
+          deviceDetails: "目录详情",
+          baseQuantity: 2,
+          quantityOverridden: true,
+          requiredQuantity: 5,
+          fulfilledQuantity: 0,
+          activeReservedQuantity: 0,
+          releasedQuantity: 0,
+          createdAt: "2026-07-20T09:00:00.000Z",
+          updatedAt: "2026-07-20T09:00:00.000Z",
+        },
+      ],
+      createdAt: "2026-07-20T09:00:00.000Z",
+      updatedAt: "2026-07-20T09:00:00.000Z",
+    }
+    const demandLine = demand.lines[0]
+    if (!demandLine) throw new Error("missing demand line")
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(handle)
+    dataDirectoryServiceMocks.resolveDirectoryHandleFromDirectoryHandle.mockImplementation(
+      async (_handle: FileSystemDirectoryHandle, root: string) => {
+        if (root === "inventory/agent-import-transactions" || root === "inventory/transactions") {
+          throw Object.assign(new Error("missing"), { name: "NotFoundError" })
+        }
+        return {} as FileSystemDirectoryHandle
+      }
+    )
+    dataDirectoryServiceMocks.collectDirectoryFilesFromDirectoryHandle.mockImplementation(
+      async (_directory: FileSystemDirectoryHandle, root: string) => {
+        if (root === "inventory/materials") {
+          return new Map([[`inventory/materials/${material.id}.json`, JSON.stringify(material)]])
+        }
+        if (root === "inventory/demands") {
+          return new Map([[`inventory/demands/${demand.id}.json`, JSON.stringify(demand)]])
+        }
+        return new Map()
+      }
+    )
+
+    const preserved = await saveInventoryDemandDraft({
+      id: demand.id,
+      name: demand.name,
+      buildQuantity: demand.buildQuantity,
+      lines: [
+        {
+          id: demandLine.id,
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 2,
+        },
+      ],
+    })
+    expect(preserved.createdAt).toBe(demand.createdAt)
+    expect(preserved.source).toBe("directory.net")
+    expect(preserved.lines[0]).toMatchObject({
+      packageName: "SOT-583",
+      description: "目录说明",
+      deviceDetails: "目录详情",
+      quantityOverridden: true,
+      requiredQuantity: 5,
+      createdAt: demandLine.createdAt,
+    })
+    const firstWrite = dataDirectoryServiceMocks.writeTextFileToDirectoryHandle.mock.calls.find(
+      ([, filePath]) => filePath === `inventory/demands/${demand.id}.json`
+    )
+    expect(firstWrite).toBeDefined()
+    expect(JSON.parse(String(firstWrite?.[2]))).toMatchObject({
+      source: "directory.net",
+      createdAt: demand.createdAt,
+      lines: [
+        {
+          packageName: "SOT-583",
+          description: "目录说明",
+          deviceDetails: "目录详情",
+          quantityOverridden: true,
+          requiredQuantity: 5,
+        },
+      ],
+    })
+
+    const cleared = await saveInventoryDemandDraft({
+      id: demand.id,
+      name: demand.name,
+      source: null,
+      buildQuantity: demand.buildQuantity,
+      lines: [
+        {
+          id: demandLine.id,
+          materialId: material.id,
+          fullName: material.fullName,
+          packageName: "",
+          description: "",
+          deviceDetails: "",
+          baseQuantity: 2,
+        },
+      ],
+    })
+    expect(cleared.source).toBeNull()
+    expect(cleared.lines[0]?.packageName).toBeUndefined()
+    expect(cleared.lines[0]?.description).toBe("")
+    expect(cleared.lines[0]?.deviceDetails).toBe("")
+  })
+
+  it("auto-completes an active demand after an edit leaves every line fulfilled", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    const material = await saveInventoryMaterial({
+      fullName: "AUTO-COMPLETE-PART",
+      labelBindings: [],
+    })
+    await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input: { kind: "in", quantity: 10, note: "补货", actor: "web" },
+    })
+    const draft = await saveInventoryDemandDraft({
+      name: "自动完成需求",
+      buildQuantity: 1,
+      lines: [{ materialId: material.id, fullName: material.fullName, baseQuantity: 6 }],
+    })
+    const active = await activateInventoryDemandById(draft.id, "web")
+    const line = active.lines[0]
+    if (!line) throw new Error("missing active demand line")
+    await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input: {
+        kind: "out",
+        quantity: 2,
+        note: "领料",
+        actor: "web",
+        demandId: active.id,
+        demandLineId: line.id,
+      },
+    })
+    const completed = await saveInventoryDemandDraft({
+      id: active.id,
+      name: active.name,
+      buildQuantity: 1,
+      lines: [
+        {
+          id: line.id,
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 6,
+          quantityOverridden: true,
+          requiredQuantity: 2,
+        },
+      ],
+      actor: "web",
+      confirmReservationRelease: true,
+    })
+    expect(completed.status).toBe("completed")
+    expect(completed.lines[0]).toMatchObject({
+      fulfilledQuantity: 2,
+      activeReservedQuantity: 0,
+      releasedQuantity: 4,
+    })
+  })
+
+  it("rejects demand links on non-out adjustments without writing inventory", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    const material = await saveInventoryMaterial({
+      fullName: "LINK-VALIDATION-PART",
+      labelBindings: [],
+    })
+    const draft = await saveInventoryDemandDraft({
+      name: "链接校验需求",
+      lines: [{ materialId: material.id, fullName: material.fullName, baseQuantity: 1 }],
+    })
+    const line = draft.lines[0]
+    if (!line) throw new Error("missing demand line")
+    await expect(
+      applyInventoryMaterialAdjustment({
+        materialId: material.id,
+        input: {
+          kind: "in",
+          quantity: 1,
+          note: "",
+          actor: "web",
+          demandId: draft.id,
+          demandLineId: line.id,
+        } as unknown as Parameters<typeof applyInventoryMaterialAdjustment>[0]["input"],
+      })
+    ).rejects.toThrow(/只有出库可以关联需求行/)
+    expect(await listInventoryAdjustments(material.id)).toHaveLength(0)
+    expect((await listInventoryMaterials())[0]?.currentQuantity).toBe(0)
+  })
+
   it("serializes concurrent demand activation and linked outbound consumption", async () => {
     dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
     const material = await saveInventoryMaterial({

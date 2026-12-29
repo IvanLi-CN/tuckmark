@@ -15,6 +15,10 @@ import {
   templateRecommendedUseSchema,
 } from "./types.js"
 
+/** Upper bounds for a candidate template canvas; keeps previews and saves bounded. */
+export const MAX_USER_TEMPLATE_CANVAS_DIMENSION = 4096
+export const MAX_USER_TEMPLATE_CANVAS_AREA = 16_000_000
+
 export const userTemplatePackageFieldSchema = z.object({
   key: z
     .string()
@@ -35,10 +39,14 @@ export const userTemplatePackageSchema = z
       .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/),
     name: z.string().min(1),
     description: z.string().default(""),
-    canvas: z.object({
-      width: z.number().int().positive(),
-      height: z.number().int().positive(),
-    }),
+    canvas: z
+      .object({
+        width: z.number().int().positive().max(MAX_USER_TEMPLATE_CANVAS_DIMENSION),
+        height: z.number().int().positive().max(MAX_USER_TEMPLATE_CANVAS_DIMENSION),
+      })
+      .refine((canvas) => canvas.width * canvas.height <= MAX_USER_TEMPLATE_CANVAS_AREA, {
+        message: `Canvas area must not exceed ${MAX_USER_TEMPLATE_CANVAS_AREA} square units.`,
+      }),
     fields: z.array(userTemplatePackageFieldSchema).default([]),
     elements: z.array(templateElementSchema).min(1),
     sampleInput: z.record(z.string(), z.string()).default({}),

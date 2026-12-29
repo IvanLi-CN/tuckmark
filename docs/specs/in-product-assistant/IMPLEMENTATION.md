@@ -15,7 +15,7 @@
   - `store.ts`：原生 IndexedDB；provider 配置、会话、消息、任务、审批、用量、审计；30 天/200 会话与 90 天审计保留；`clearConversations` 保留用量/审计。
   - `provider.ts`：OpenAI-compatible BYOK provider、连接测试与认证/CORS/超时/模型错误分类。
   - `transport.ts`：AI SDK `streamText` + `stepCountIs`/工具调用/墙钟/token 预算 + `toolApproval`；`toUIMessageStream()` 输出。
-  - `tools.ts`：模板列表/详情/预览/保存、库存列表/详情/保存/批量导入/调整、需求草稿、网表候选审核、打印机列表/探测、运行时状态、artifact 详情与打印执行；批量导入与网表写入的每行可带入库数量，保存物料后按该数量写入入库调整，未带数量的行只写物料元数据；写工具只通过现有 runtime store，不注册 shell/文件/归档工具。
+  - `tools.ts`：模板列表/详情/预览/保存、库存列表/详情/保存/批量导入/调整、需求草稿、网表候选审核、打印机列表/探测、运行时状态、artifact 详情与打印执行；批量导入与网表写入的每行可带入库数量，保存物料后按该数量写入入库调整，未带数量的行只写物料元数据；入库重试按审批/行标记跳过已应用行，网表数量变更只补差额，导入行标记随来源/物料/数量变化；需求草稿更新只提交显式字段且只允许 draft，网表 create-demand 始终新建草稿；写工具只通过现有 runtime store，不注册 shell/文件/归档工具。
   - `client.ts`：`Chat` + 浏览器 transport + IndexedDB 持久化；`sendAutomaticallyWhen` 让审批响应自动回到模型并执行工具；模板审批在确认前生成 preview artifact；会话、流式快照、审批、停止、用量、任务与审计。
   - `lazy-client.ts`：首次打开助手时才动态 import AI SDK/client，初始 bundle 不包含助手 runtime。
   - `template-draft.ts`：把候选包转换为 runtime store 接受的 canvas draft。
@@ -36,17 +36,17 @@
 | Requirement | Status | Evidence |
 | --- | --- | --- |
 | `REQ-ASSISTANT-001` 运行面与降级 | 部分 | `browser-static`、`server-http` 均通过显式 browser client 进入面板；server runtime 已删除；本地 CORS 浏览器 E2E 已过；真实用户 provider 未跑。`/inspector?demo=true&preset=<id>` 与 `?demo=true&preset=<id>`（header 场景选择器）提供 11 个可切换场景，覆盖就绪/生成中/中断/provider 400/状态失败/待审批/无预览/已确认/未配置/用量/批量，与 Storybook 共用 `assistant-demo-presets.ts` 注册表。 |
-| `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、错误分类、`/system` 表单与浏览器 E2E 已过；模型字段支持上游 `/models` 选项和手动输入；E2E 断言 key 只在 IndexedDB、请求带 Bearer、页面/已加载 bundle 不含 key；有清除配置按钮与单测。 |
+| `REQ-ASSISTANT-002` 配置与密钥 | 部分 | IndexedDB provider store、错误分类、`/system` 表单与浏览器 E2E 已过；模型字段支持上游 `/models` 选项和手动输入；E2E 断言 key 只在 IndexedDB、请求带 Bearer、页面/已加载 bundle 不含 key；有清除配置按钮与单测；baseUrl 变更时保存/测试/读取模型要求重新输入 API Key（`client.test.ts`）。 |
 | `REQ-ASSISTANT-003` 会话、流式与恢复 | 部分 | `Chat` + AI SDK 流式、IndexedDB 消息、停止、预算；刷新与多标签 E2E 已过，job 按 tab/page 作用域标记 interrupted。 |
 | `REQ-ASSISTANT-004` 上下文与隐私 | 部分 | 沿用现有 context chip 与本地批量解析；浏览器 client 未新增完整草稿外发。 |
-| `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates_preview`/`templates_save` 走 parse + preview + runtime store；浏览器 E2E 已确认审批卡在确认前显示 preview、保存后出现在 `/templates`；未跑真实模型生成候选。 |
-| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` + `sendAutomaticallyWhen`；审批绑定会话、工具、输入摘要、目标存储与预览 artifact（无预览时显式回退），`APPROVAL_TTL_MS` 为 2 小时且过期请求被拒（`client.stream.test.ts` 的“refuses an approval whose window closed”）；store 的 compare-and-set 让重复确认只生效一次（`store.test.ts`）；审批持久化在 IndexedDB，刷新后仍可见但只有显式确认才会发送响应，不自动执行。浏览器 E2E 已覆盖模板保存、库存保存与打印审批门禁；`inventory_import_materials` 的逐项裁决、未标行按 add 写入与拒绝外来裁决集合有单测；`print_execute` 成功委派有单测；真实…
+| `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates_preview`/`templates_save` 走 parse + preview + runtime store；浏览器 E2E 已确认审批卡在确认前显示 preview、保存后出现在 `/templates`；候选画布单边 ≤4096 且面积 ≤16,000,000，颜色 allowlist 与 SVG 属性转义有单测；未跑真实模型生成候选。 |
+| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` + `sendAutomaticallyWhen`；审批绑定会话、工具、输入摘要、目标存储与预览 artifact（无预览时显式回退），摘要披露模板/需求更新目标；`APPROVAL_TTL_MS` 为 2 小时且过期请求被拒（`client.stream.test.ts` 的“refuses an approval whose window closed”）；store 的 compare-and-set 让重复确认只生效一次，过期与失败回滚不覆盖并发确认，过期 review draft 会被清理（`client.test.ts`/`client-retry.test.ts`）；确认与拒绝都会创建并结算 resumed job；审批持久化在 IndexedDB，刷新后仍可见但只有显式确认才会发送响应，不自动执行。浏览器 E2E 已覆盖模板保存、库存保存与打印审批门禁；`inventory_import_materials` 的逐项裁决、未标行按 add 写入、拒绝外来裁决集合与失败重试幂等有单测；需求草稿更新保留省略字段并拒绝 active/terminal；`inventory_netlist_candidates` 入库重试按差额补齐；`print_execute` 成功委派有单测；真实… |
 | `REQ-ASSISTANT-007` 批量数据 | 通过（沿用） | 现有 `assistant-batch.test.ts` 与面板测试通过；解析仍在浏览器本地。 |
 | `REQ-ASSISTANT-008` 诊断与引用 | 部分 | 只读工具结果携带 `id`/`artifactId`/`link` 等字段并由消息投影原样保留；`templates_list` 读工具 E2E 已过并渲染引用文本；`printers_probe` 的 10 秒最小间隔已实现（`PROBE_INTERVAL_MS`，超频返回可读错误），但该限频没有单测；真实模型引用措辞未跑。 |
 | `REQ-ASSISTANT-009` 工具、注入与浏览器安全 | 部分 | 无 shell/文件/归档工具；key 只在 IndexedDB；未做 CSP/静态包扫描与恶意工具输出 E2E。 |
 | `REQ-ASSISTANT-010` 用量、审计与保留 | 部分 | store 测试覆盖用量合并、审计清理与 prune；审批/审计输入摘要改为不可逆 `fnv1a` 指纹，审计摘要只保留工具标题，netlist sentinel 测试确认审计与诊断 bundle 不包含输入内容；`storage-quota` 映射有单测；未跑真实配额耗尽的 UI E2E。 |
 | `REQ-ASSISTANT-011` 渲染与可访问性 | 部分 | 面板 Markdown/aria-live；键盘打开/Escape 与 reduced-motion E2E 已过；未做屏幕阅读器人工验证。 |
-| `REQ-ASSISTANT-012` 失败、恢复与幂等 | 部分 | 重复 requestId、停止、interrupted job、审批取消；未跑刷新后重试 E2E。 |
+| `REQ-ASSISTANT-012` 失败、恢复与幂等 | 部分 | 重复 requestId、停止、interrupted job、审批取消与拒绝后的 job 结算；批量导入与网表入库重试幂等（`tools.test.ts`）；未跑刷新后重试 E2E。 |
 | `REQ-ASSISTANT-013` 性能与体积 | 部分 | 助手已 lazy-load：`client-*.js` 439.55 kB / gzip 115.72 kB，初始 `workbench-app` 333.21 kB / gzip 102.05 kB；本机面板打开 p50 18.3ms / p95 27.4ms（chunk 已加载）。200 条消息会话的读取 p95 与分页/增量渲染尚未测量与实现，列为缺口。 |
 
 ## Verification
@@ -55,19 +55,19 @@ Commands run in this worktree:
 
 ```sh
 cd apps/web && bunx vitest run
-# 55 files, 461 tests passed
+# 73 files, 671 tests passed
 
 cd apps/web && bunx vitest run src/assistant-browser/store.test.ts
 # 6 tests passed
 
 cd apps/web && bunx vitest run src/assistant-browser/client.test.ts
-# 4 tests passed; tab-scoped interruption + storage-quota mapping
+# 通过；tab-scoped interruption、审批竞态、baseUrl key 复用保护与过期草稿清理
 
 cd apps/web && bunx vitest run src/assistant-browser/client.stream.test.ts
-# 2 tests passed; SSE text stream + templates_save tool call paused at approval
+# 通过；SSE text stream + templates_save tool call paused at approval
 
 cd apps/web && bunx vitest run src/assistant-browser/tools.test.ts
-# 1 test passed; print_execute delegates to the active runtime print path
+# 通过；打印委派、批量导入/网表入库幂等、需求草稿更新与目标披露
 
 cd apps/web && TUCKMARK_E2E_BROWSER_CHANNEL=chrome bunx playwright test -c playwright.config.assistant-browser.ts
 # 9 passed, 1 skipped; BYOK/CORS/model options, preview, writes, recovery, read tool, a11y
@@ -76,7 +76,7 @@ cd apps/web && bunx tsc --noEmit -p tsconfig.json
 # passed (with generated detonger-wasm status stub in this worktree)
 
 bun run --filter @tuckmark/server test
-# 7 files, 71 tests passed
+# 9 files, 95 tests passed
 
 bun run --filter @tuckmark/server typecheck
 # passed

@@ -274,15 +274,6 @@ function commonInstanceField(
   return values.every((entry) => entry === first) ? (first ?? "") : ""
 }
 
-function deriveInstanceName(instances: readonly ParsedInstanceEdit[]): string {
-  return (
-    commonInstanceField(instances, "partName") ||
-    [commonInstanceField(instances, "value"), commonInstanceField(instances, "packageName")]
-      .filter((entry) => entry.length > 0)
-      .join("/")
-  )
-}
-
 function instanceEditsFrom(
   value: unknown,
   rowId: string,
@@ -392,8 +383,7 @@ export function resolveNetlistCandidateVerdicts(args: {
       }
       const edits = verdict.edits ?? null
       const instanceEdits = instanceEditsFrom(edits?.instances, rowId, item.instances ?? [])
-      const fullName =
-        (edits?.fullName ?? item.fullName).trim() || deriveInstanceName(instanceEdits ?? [])
+      const fullName = (edits?.fullName ?? item.fullName).trim()
       if (!fullName) {
         throw new Error(`候选 ${rowId} 缺少 fullName，不能应用。`)
       }
@@ -461,6 +451,14 @@ export function resolveNetlistCandidateVerdicts(args: {
   }
   if (selected.length === 0) {
     throw new Error("没有选中任何候选行。")
+  }
+  const usedFullNames = new Map<string, string>()
+  for (const row of selected) {
+    const previous = usedFullNames.get(row.fullName)
+    if (previous !== undefined) {
+      throw new Error(`候选 ${row.id} 与候选 ${previous} 的 fullName 重复：${row.fullName}。`)
+    }
+    usedFullNames.set(row.fullName, row.id)
   }
   const usedDesignators = new Map<string, string>()
   for (const row of selected) {

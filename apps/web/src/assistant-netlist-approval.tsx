@@ -68,6 +68,85 @@ const DECISION_LABELS: Record<AssistantApprovalItemDecision, string> = {
   problem: "有问题",
 }
 
+const DEFAULT_MATCH: AssistantNetlistCandidate["match"] = {
+  status: "new",
+  materialId: null,
+  currentQuantity: null,
+  packageName: null,
+  note: null,
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function parseMatch(value: unknown): AssistantNetlistCandidate["match"] | null {
+  const record = asRecord(value)
+  if (!record) return null
+  const status = record.status
+  if (status !== "existing" && status !== "new" && status !== "ambiguous") return null
+  const materialId = record.materialId ?? null
+  if (materialId !== null && typeof materialId !== "string") return null
+  const currentQuantity = record.currentQuantity ?? null
+  if (
+    currentQuantity !== null &&
+    (typeof currentQuantity !== "number" || !Number.isFinite(currentQuantity))
+  ) {
+    return null
+  }
+  const packageName = record.packageName ?? null
+  if (packageName !== null && typeof packageName !== "string") return null
+  const note = record.note ?? null
+  if (note !== null && typeof note !== "string") return null
+  return { status, materialId, currentQuantity, packageName, note }
+}
+
+function normalizeNameForComparison(value: string): string {
+  return value
+    .trim()
+    .replace(/µ|μ/gu, "u")
+    .replace(/\s+/gu, "")
+    .replace(/Ω|ω/gu, "")
+    .replace(/ohms?/giu, "")
+    .replace(/[()（）]/gu, "")
+}
+
+function namesMatch(left: string, right: string): boolean {
+  const normalizedLeft = normalizeNameForComparison(left)
+  const normalizedRight = normalizeNameForComparison(right)
+  return normalizedLeft.length > 0 && normalizedLeft === normalizedRight
+}
+
+function mergeText(left: string, right: string): string {
+  const a = left.trim()
+  const b = right.trim()
+  if (!a) return b
+  if (!b || a === b || a.includes(b)) return a
+  if (b.includes(a)) return b
+  return `${a}\n${b}`
+}
+
+function mergeMatch(
+  left: AssistantNetlistCandidate["match"],
+  right: AssistantNetlistCandidate["match"]
+): AssistantNetlistCandidate["match"] {
+  const notes = [
+    ...new Set([left.note, right.note].filter((note): note is string => Boolean(note))),
+  ]
+  const note = notes.length > 0 ? notes.join("；") : null
+  const base =
+    left.status === "new" && right.status !== "new"
+      ? right
+      : left.status !== "new" && right.status === "new"
+        ? left
+        : left.materialId === null && right.materialId !== null
+          ? right
+          : left
+  return { ...base, note: note ?? base.note }
+}
+
 function isDecision(value: unknown): value is AssistantApprovalItemDecision {
   return value === "add" || value === "skip" || value === "problem"
 }
@@ -382,29 +461,23 @@ function parseStoredReview(
             }
           })
         : null
-      const instances =
-        parsedInstances &&
-        parsedInstances.every((entry): entry is EditableInstance => entry !== null)
-          ? parsedInstances
-          : createInstances(
-              splitDesignators(candidate.designators),
-              Number(candidate.quantity),
-              candidate.packageName,
-              []
-            )
+      const instances = parsedInstances?.every((entry): entry is EditableInstance => entry !== null)
+        ? parsedInstances
+        : createInstances(
+            splitDesignators(candidate.designators),
+            Number(candidate.quantity),
+            candidate.packageName,
+            []
+          )
       return {
         id: candidate.id,
         originId,
         baseName: typeof candidate.baseName === "string" ? candidate.baseName : "",
         variantName: typeof candidate.variantName === "string" ? candidate.variantName : "",
-        match: candidate.match ??
-          batch.items.find((item) => item.id === originId)?.match ?? {
-            status: "new",
-            materialId: null,
-            currentQuantity: null,
-            packageName: null,
-            note: null,
-          },
+        match:
+          parseMatch(candidate.match) ??
+          parseMatch(batch.items.find((item) => item.id === originId)?.match) ??
+          DEFAULT_MATCH,
         needsAttention: Array.isArray(candidate.needsAttention)
           ? candidate.needsAttention.filter((entry): entry is string => typeof entry === "string")
           : [],
@@ -505,6 +578,10 @@ export function AssistantNetlistApproval({
   const pageCount = Math.max(1, Math.ceil(rows.length / PAGE_SIZE))
   const safePage = Math.min(page, pageCount - 1)
   const visible = rows.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE)
+  const reviewedInstanceCount = batch.items.reduce(
+    (sum, item) => sum + (item.instances?.length || item.designators.length),
+    0
+  )
 
   const update = (id: string, patch: Partial<EditableCandidate>) => {
     setRows((current) =>
@@ -551,7 +628,8 @@ export function AssistantNetlistApproval({
     setRows((current) =>
       current.map((row) => {
         if (row.id !== id) return row
-        const previousName = deriveInstanceName(row.instances)
+        const previousDerivedName = deriveInstanceName(row.instances)
+        const previousFullName = row.fullName.trim()
         const previousPackage = commonInstanceField(row.instances, "packageName")
         const instances = row.instances.map((instance, entryIndex) =>
           entryIndex === index ? { ...instance, ...patch } : instance
@@ -560,18 +638,22 @@ export function AssistantNetlistApproval({
         const quantityValid =
           quantities.length > 0 &&
           quantities.every((quantity) => Number.isSafeInteger(quantity) && quantity >= 1)
-        const nextName = deriveInstanceName(instances)
+        const nextDerivedName = deriveInstanceName(instances)
         const nextPackage = commonInstanceField(instances, "packageName")
+        const fullNameShouldSync =
+          !previousFullName ||
+          previousFullName === previousDerivedName ||
+          namesMatch(previousFullName, previousDerivedName)
         return {
           ...row,
           instances,
           designators: instances.map((instance) => instance.designator.trim()).join(", "),
-          fullName:
-            nextName && (!row.fullName.trim() || row.fullName.trim() === previousName)
-              ? nextName
-              : row.fullName,
+          fullName: nextDerivedName && fullNameShouldSync ? nextDerivedName : row.fullName,
           packageName:
-            nextPackage && (!row.packageName.trim() || row.packageName.trim() === previousPackage)
+            nextPackage &&
+            (!row.packageName.trim() ||
+              row.packageName.trim() === previousPackage ||
+              namesMatch(row.packageName, previousPackage))
               ? nextPackage
               : row.packageName,
           ...(quantityValid
@@ -623,6 +705,32 @@ export function AssistantNetlistApproval({
       setError("合并失败：两个候选的入库数量不同，请先统一后再合并。")
       return
     }
+    const previousFullName = previous.fullName.trim()
+    const rowFullName = row.fullName.trim()
+    if (
+      previousFullName &&
+      rowFullName &&
+      previousFullName !== rowFullName &&
+      !namesMatch(previousFullName, rowFullName)
+    ) {
+      setError(
+        `合并失败：两个候选的 fullName 不同（${previousFullName} / ${rowFullName}），请先统一后再合并。`
+      )
+      return
+    }
+    const previousPackage = previous.packageName.trim()
+    const rowPackage = row.packageName.trim()
+    if (
+      previousPackage &&
+      rowPackage &&
+      previousPackage !== rowPackage &&
+      !namesMatch(previousPackage, rowPackage)
+    ) {
+      setError(
+        `合并失败：两个候选的封装不同（${previousPackage} / ${rowPackage}），请先统一后再合并。`
+      )
+      return
+    }
     const decision = previous.decision === "add" ? row.decision : previous.decision
     const reasons = [previous.reason.trim(), row.reason.trim()].filter(
       (reason) => reason.length > 0
@@ -634,6 +742,13 @@ export function AssistantNetlistApproval({
           entryIndex === index - 1
             ? {
                 ...entry,
+                fullName: previousFullName || rowFullName,
+                packageName: previousPackage || rowPackage,
+                description: mergeText(previous.description, row.description),
+                deviceDetails: mergeText(previous.deviceDetails, row.deviceDetails),
+                evidence: [...new Set([...previous.evidence, ...row.evidence])],
+                needsAttention: [...new Set([...previous.needsAttention, ...row.needsAttention])],
+                match: mergeMatch(previous.match, row.match),
                 designators: designators.join(", "),
                 instances,
                 quantity: String(quantity),
@@ -653,6 +768,10 @@ export function AssistantNetlistApproval({
     if (!row) return
     const designators = splitDesignators(row.designators)
     if (designators.length <= 1) return
+    if (row.inboundQuantity.trim()) {
+      setError("拆分失败：请先清空入库数量后再拆分。")
+      return
+    }
     const total = Number(row.quantity)
     if (!Number.isSafeInteger(total) || total < designators.length) {
       setError("拆分失败：数量必须不小于位号数，请先调整数量。")
@@ -835,8 +954,9 @@ export function AssistantNetlistApproval({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-xs font-medium">
           <ListChecks className="size-3.5 text-primary" />
-          {batch.name} · {batch.coverage.componentCount} 个候选 / {batch.coverage.instanceCount}{" "}
-          个实例 · build × {batch.buildQuantity}
+          {batch.name} · 审核 {batch.items.length} 个候选 / {reviewedInstanceCount} 个实例 · 覆盖{" "}
+          {batch.coverage.componentCount} 个候选 / {batch.coverage.instanceCount} 个实例 · build ×{" "}
+          {batch.buildQuantity}
         </span>
         <Badge variant={batch.coverage.partial ? "destructive" : "secondary"}>
           {batch.coverage.format} · {Math.round(batch.coverage.formatConfidence * 100)}%
@@ -873,7 +993,7 @@ export function AssistantNetlistApproval({
         ref={sectionRef}
         className="tm-netlist-review"
         aria-label="网表候选审核表"
-        aria-keyshortcuts="j k 1 2 3 Control+Enter Shift+Control+Enter"
+        aria-keyshortcuts="j k 1 2 3 Control+Enter Meta+Enter Shift+Control+Enter Shift+Meta+Enter"
         onKeyDown={handleKeyDown}
       >
         <table className="tm-netlist-review__table">

@@ -154,6 +154,65 @@ describe("UserTemplatePackage", () => {
     ).toEqual({ width: 512, height: 768 })
   })
 
+  it("rejects canvases beyond the maximum dimension or area", () => {
+    expect(() =>
+      parseUserTemplatePackage({
+        ...componentPackage,
+        canvas: { width: 4097, height: 96 },
+        elements: [],
+      })
+    ).toThrow(/too big|maximum|4096/u)
+    expect(() =>
+      parseUserTemplatePackage({
+        ...componentPackage,
+        canvas: { width: 4096, height: 4096 },
+        elements: [],
+      })
+    ).toThrow(/Canvas area must not exceed/u)
+    expect(
+      parseUserTemplatePackage({
+        ...componentPackage,
+        canvas: { width: 4000, height: 4000 },
+      }).canvas
+    ).toEqual({ width: 4000, height: 4000 })
+  })
+
+  it("rejects unsafe SVG paint values and accepts safe color syntax", () => {
+    const rect = {
+      kind: "rect" as const,
+      x: 2,
+      y: 2,
+      width: 188,
+      height: 92,
+      strokeWidth: 2,
+      fill: '"><script>alert(1)</script>',
+      stroke: "#111111",
+      radius: 0,
+      rotation: 0,
+    }
+    expect(() =>
+      parseUserTemplatePackage({
+        ...componentPackage,
+        elements: [rect],
+      })
+    ).toThrow(/Unsafe color value/u)
+    for (const fill of [
+      "#0af",
+      "#11223344",
+      "rgb(17, 17, 17)",
+      "hsl(210 50% 40%)",
+      "red",
+      "none",
+    ]) {
+      expect(
+        parseUserTemplatePackage({
+          ...componentPackage,
+          elements: [{ ...rect, fill }],
+        }).elements[0]
+      ).toMatchObject({ fill })
+    }
+  })
+
   it("excludes hidden editor layers from rendered canvases", () => {
     const parsed = parseUserTemplatePackage({
       ...componentPackage,

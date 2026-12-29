@@ -37,6 +37,7 @@
 ### REQ-DEMAND-002 — build 倍数、数量推导与编辑规则
 
 - 每个需求行 MUST 保存每 build 基础数量 `baseQuantity` 与 `quantityOverridden` 标记；未覆盖行默认 `requiredQuantity = baseQuantity × buildQuantity`（网表生成行 `baseQuantity = 网表候选数量`），手动行以用户输入的每 build 数量作为 `baseQuantity`；用户 MUST 能逐行覆盖 `requiredQuantity` 并记录 `quantityOverridden = true`，也 MUST 能清除覆盖并恢复按公式重算。
+- 编辑需求单或需求行时，未提供的 `source`、`packageName`、`description`、`deviceDetails` MUST 保留既有值；显式 `null` 或空字符串 MUST 清除来源，显式空字符串 MUST 清除行元数据字段。
 - 修改 `buildQuantity` MUST 只重算未被逐行覆盖的需求行；增加 `requiredQuantity` MUST NOT 自动增加预留；减少导致有效预留超过新上限时 MUST 在确认后释放超出部分；若重算结果低于 `fulfilledQuantity`，MUST 拒绝该修改并说明需先处理已消耗行。
 - `draft` 可任意编辑、增删行与删除；`active` 可新增行并调整未完成行的 `requiredQuantity`；减少 `requiredQuantity` MUST NOT 低于 `fulfilledQuantity`，减少前 MUST 释放超出部分的预留并确认。
 - `active` 需求行只有在 `fulfilledQuantity = 0` 时 MAY 改绑物料，且 MUST 先释放该行全部有效预留；已有消耗的行 MUST NOT 改绑物料，需要改绑时只能新增需求行或拆分行。
@@ -70,6 +71,7 @@
 ### REQ-DEMAND-006 — 预留记录与历史
 
 - 每个需求行 MUST 保存当前有效预留、已消耗与已释放数量；每次消耗 MUST 通过关联需求行的 `out` 调整留痕，调整记录 MUST 保存可选的 `demandId` 与 `demandLineId`，二者 MUST 同时存在或同时为空；创建时必须引用同一 active 需求单的已绑定需求行且该行 `materialId` 与调整 `materialId` 一致，持久化与归档校验只要求引用存在且一致（需求单可已终态）；无关联的既有调整保持兼容。
+- 非 `out` 调整 MUST NOT 携带 `demandId`/`demandLineId`，所有运行时输入边界 MUST 拒绝而不是静默忽略。
 - 需求行 MUST 保存最近一次预留变化的时间与操作者；每次消耗 MUST 由关联 `out` 调整记录时间与操作者；需求行 MUST 能追溯关联出库调整及其时间；v1 MUST NOT 建立独立 reservation event 账本或第二套消耗历史。
 - 已完成或已取消需求单的需求行、预留与消耗记录 MUST 保留为只读历史；归档导入/替换与备份 MUST 保留这些记录及其关联。
 
@@ -121,9 +123,9 @@
 
 ### VER-DEMAND-002 — build 倍数、数量推导与编辑规则
 
-- Method: 用 buildQuantity 1 与多倍夹具、逐行覆盖、激活后改数量/改绑、已有消耗行改绑、含 unresolved 行完成与显式完成场景验证。
+- Method: 用 buildQuantity 1 与多倍夹具、逐行覆盖、更新时省略/显式清空需求行元数据与来源、激活后改数量/改绑、已有消耗行改绑、含 unresolved 行完成与显式完成场景验证。
 - covers: `REQ-DEMAND-002`
-- Pass condition: 每行保存 `baseQuantity` 与 `quantityOverridden`；默认数量等于 baseQuantity×buildQuantity；覆盖行不被重算；提高数量不自动加预留；减少导致超额预留时确认后释放超出部分且不低于已消耗；改绑仅限未消耗且先释放预留；全部满足自动完成；含 unresolved 不自动完成；显式完成/取消释放剩余预留且不回滚已消耗。
+- Pass condition: 每行保存 `baseQuantity` 与 `quantityOverridden`；默认数量等于 baseQuantity×buildQuantity；覆盖行不被重算；提高数量不自动加预留；减少导致超额预留时确认后释放超出部分且不低于已消耗；改绑仅限未消耗且先释放预留；更新省略元数据保留既有值且显式空值可清除；全部满足自动完成；含 unresolved 不自动完成；显式完成/取消释放剩余预留且不回滚已消耗。
 
 ### VER-DEMAND-003 — 激活、自动预留与手动调整
 
@@ -139,9 +141,9 @@
 
 ### VER-DEMAND-005 — 预留与库存调整的交互
 
-- Method: 对无关联 out、关联需求行 out、超额 out、低于预留的 correction、合法 correction 与 in 逐一测试，并覆盖 Web/助手/CLI/Agent 导入路径。
+- Method: 对无关联 out、关联需求行 out、超额 out、低于预留的 correction、合法 correction、in 与非 out 关联拒绝逐一测试，并覆盖 Web/助手/CLI/Agent 导入路径。
 - covers: `REQ-DEMAND-005`
-- Pass condition: 无关联 out 只能用可用量；关联 out 只消耗该行预留并同步更新 currentQuantity/fulfilled；超额或超预留被拒绝；correction 低于有效预留被拒绝；in 不自动补预留；所有路径执行同一不变量。
+- Pass condition: 无关联 out 只能用可用量；关联 out 只消耗该行预留并同步更新 currentQuantity/fulfilled；超额或超预留被拒绝；correction 低于有效预留被拒绝；in 不自动补预留；非 out 调整携带需求关联被拒绝且零写入；所有路径执行同一不变量。
 
 ### VER-DEMAND-006 — 预留记录与历史
 

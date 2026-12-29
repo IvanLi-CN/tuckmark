@@ -512,15 +512,25 @@ export function updateInventoryDemand(args: {
       throw new Error(`第 ${index + 1} 个需求行的需求数量必须是正整数。`)
     }
     const materialId = input.materialId?.trim() || null
+    const packageName =
+      input.packageName === undefined
+        ? existing?.packageName
+        : input.packageName.trim() || undefined
+    const description =
+      input.description === undefined ? (existing?.description ?? "") : input.description.trim()
+    const deviceDetails =
+      input.deviceDetails === undefined
+        ? (existing?.deviceDetails ?? "")
+        : input.deviceDetails.trim()
     if (!existing) {
       return inventoryDemandLineSchema.parse({
         id,
         demandId: demand.id,
         materialId,
         fullName,
-        packageName: input.packageName?.trim() || undefined,
-        description: input.description?.trim() ?? "",
-        deviceDetails: input.deviceDetails?.trim() ?? "",
+        packageName,
+        description,
+        deviceDetails,
         baseQuantity: input.baseQuantity,
         quantityOverridden,
         requiredQuantity,
@@ -563,9 +573,9 @@ export function updateInventoryDemand(args: {
       ...existing,
       materialId,
       fullName,
-      packageName: input.packageName?.trim() || undefined,
-      description: input.description?.trim() ?? "",
-      deviceDetails: input.deviceDetails?.trim() ?? "",
+      packageName,
+      description,
+      deviceDetails,
       baseQuantity: input.baseQuantity,
       quantityOverridden,
       requiredQuantity,

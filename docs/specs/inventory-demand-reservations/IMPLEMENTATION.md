@@ -6,16 +6,16 @@
 
 - Implementation: 核心闭环与活跃需求编辑已实现（部分覆盖）
 - Lifecycle: active
-- Catalog note: 已实现需求单/需求行领域模型、草稿与活跃需求编辑（数量覆盖/清除、build 差额确认、改绑未消耗行）、激活自动预留、可用量与缺料、预留感知出库/纠正、关联需求行出库与自动完成、确认弹窗、物料调整表单关联需求行、需求行最近预留变化元数据、列表/需求行分页、`/inventory/demands` 列表/草稿/执行 UI、`browser-static` 与 `server-http` DEVD 持久化、数据目录 manifest 计数、`tuckmark.runtime-export-archive.v1`/`tuckmark.data-archive.v1`/旧归档兼容、DEVD 归档/备份/导入需求集合、并发写入串行化。CLI/MCP 需求命令按 SPEC 明确保持 out of scope。
+- Catalog note: 已实现需求单/需求行领域模型、草稿与活跃需求编辑（数量覆盖/清除、build 差额确认、改绑未消耗行）、激活自动预留、可用量与缺料、预留感知出库/纠正、关联需求行出库与自动完成、确认弹窗、物料调整表单关联需求行、需求行最近预留变化元数据、列表/需求行分页、`/inventory/demands` 列表/草稿/执行 UI、`browser-static` 与 `server-http` DEVD 持久化、数据目录 manifest 计数、`tuckmark.runtime-export-archive.v1`/`tuckmark.data-archive.v1`/旧归档兼容、DEVD 归档/备份/导入需求集合、并发写入串行化；需求更新保留未提供元数据并支持显式空值清除，DEVD 输入边界拒绝非出库需求关联。CLI/MCP 需求命令按 SPEC 明确保持 out of scope。
 
 ## Implementation Coverage
 
 - Requirement coverage:
   - `REQ-DEMAND-001`：部分覆盖。已实现需求单/需求行 schema、`draft`/`active`/`completed`/`cancelled` 生命周期、draft 编辑/删除、active 激活与编辑、终态只读；活跃需求不能移除已有行。
-  - `REQ-DEMAND-002`：部分覆盖。已实现 `baseQuantity × buildQuantity` 默认推导、逐行 `requiredQuantity` 覆盖/清除、草稿与活跃需求增改行、未消耗行改绑、`buildQuantity`/数量减少时确认释放超出预留、已消耗行禁止改绑、全部满足自动完成、显式完成/取消释放预留；浏览器端完整键盘/减少动效验收仍未覆盖。
+  - `REQ-DEMAND-002`：部分覆盖。已实现 `baseQuantity × buildQuantity` 默认推导、逐行 `requiredQuantity` 覆盖/清除、草稿与活跃需求增改行、未消耗行改绑、`buildQuantity`/数量减少时确认释放超出预留、已消耗行禁止改绑、更新需求行保留未提供的 `packageName`/`description`/`deviceDetails` 并允许显式空字符串清除、来源未提供保留且显式 `null` 清除、全部满足自动完成、显式完成/取消释放预留；浏览器端完整键盘/减少动效验收仍未覆盖。
   - `REQ-DEMAND-003`：部分覆盖。激活时按可用量自动部分预留，支持逐行增加/释放预留与原子持久化；活跃需求新增/改绑/提高数量不自动补预留；并发激活与关联出库串行化测试已覆盖，跨标签页人工冲突验收仍有限。
   - `REQ-DEMAND-004`：部分覆盖。`currentQuantity` 保持物理库存，可用量按有效预留派生，缺料按需求行派生，物料列表/详情与需求列表/详情展示在库/预留/可用/缺料；归档负可用量错误详情测试仍不完整。
-  - `REQ-DEMAND-005`：部分覆盖。无关联 `out` 受可用量限制，关联需求行 `out` 消耗预留并增加已消耗，`correction` 不得低于有效预留；Web、DEVD、CLI 数据目录与助手路径共享领域校验；物料调整表单已可选择关联需求行。
+  - `REQ-DEMAND-005`：部分覆盖。无关联 `out` 受可用量限制，关联需求行 `out` 消耗预留并增加已消耗，`correction` 不得低于有效预留；非出库调整携带需求关联在领域与 DEVD 输入边界被拒绝且零写入；Web、DEVD、CLI 数据目录与助手路径共享领域校验；物料调整表单已可选择关联需求行。
   - `REQ-DEMAND-006`：部分覆盖。关联出库记录可选 `demandId`/`demandLineId`，需求行保存有效预留、已消耗、已释放数量、最近预留变化时间与操作者并保留终态历史；完整追溯展示仍有限。
   - `REQ-DEMAND-007`：部分覆盖。助手经审批创建或更新 draft，精确匹配 active 物料 `fullName`，未匹配保留 unresolved，不激活/不预留/不创建物料；结构化网表候选审核由 netlist 主题实现并共用需求草稿语义。
   - `REQ-DEMAND-008`：部分覆盖。已实现 `/inventory/demands`、`/inventory/demands/:id` 路由与列表/草稿/执行界面、确认弹窗、物料列表/详情预留与可用量、物料调整表单关联需求行、物料归档/删除需求引用检查、列表与需求行分页；完整键盘与减少动效验收仍未覆盖。
@@ -23,16 +23,16 @@
   - `REQ-DEMAND-010`：部分覆盖。领域错误、确认释放流程、DEVD 409 修订冲突、并发激活与关联出库串行化测试已覆盖；审批过期/配额/重复确认测试仍有限。
   - `REQ-DEMAND-011`：部分覆盖。需求写入复用现有存储边界，助手工具经审批执行，审计仅记录摘要；日志/诊断事件/诊断文件/错误响应 sentinel 测试已覆盖，助手审计与诊断导出完整 sentinel 仍有限。
 - Verification commands:
-  - `bun run --filter @tuckmark/inventory typecheck && bun run --filter @tuckmark/inventory test` → 13 tests passed
+  - `bun run --filter @tuckmark/inventory typecheck && bun run --filter @tuckmark/inventory test` → 14 tests passed
   - `bun run --filter @tuckmark/web typecheck` → passed
   - `bun run --filter @tuckmark/server typecheck` → passed
   - `bun run --filter @tuckmark/cli typecheck` → passed
   - `bun run --filter @tuckmark/mcp typecheck` → passed
-  - `bun run --filter @tuckmark/web test -- src/inventory-data-store.test.ts src/workbench-inventory-route.test.tsx src/assistant-approval-card.test.tsx src/assistant-browser/tools.test.ts src/assistant-browser/netlist-approval.test.ts` → 通过
-  - `bun run --filter @tuckmark/web test` → 633 tests passed
-  - `bun run --filter @tuckmark/server test` → 89 tests passed
-  - `cd packages/server && bun x vitest run src/devd-data-service.test.ts` → 32 tests passed
-  - `cd packages/cli && bun x vitest run src/cli.test.ts` → 18 tests passed
+  - `bun run --filter @tuckmark/web test -- src/inventory-data-store.test.ts src/workbench-inventory-demands.test.tsx` → 15 tests passed
+  - `bun run --filter @tuckmark/web test -- src/workbench-inventory-route.test.tsx` → 8 tests passed
+  - `cd packages/server && bun x vitest run src/devd-data-service.test.ts` → 35 tests passed
+  - `cd packages/server && bun x vitest run src/devd-data-routes.test.ts` → 2 tests passed
+  - `cd packages/cli && bun x vitest run src/cli.test.ts` → 19 tests passed
   - `cd packages/mcp && bun x vitest run src/mcp.test.ts` → 2 tests passed
   - `bun run --filter @tuckmark/web build:storybook` → 构建成功（故事覆盖 DemandList、DemandDraftDetail、DemandActiveDetail、DemandActiveEdit）
 - Rollout facts:

@@ -532,6 +532,22 @@ const runtimeMutationArgsSchemas = {
     }),
   }),
 } satisfies Record<RuntimeMutation["command"], z.ZodType>
+const inventoryAdjustmentInputArgsSchema = z
+  .unknown()
+  .superRefine((value, context) => {
+    if (!value || typeof value !== "object") return
+    const kind = "kind" in value ? value.kind : undefined
+    const hasDemandLink =
+      ("demandId" in value && value.demandId !== undefined) ||
+      ("demandLineId" in value && value.demandLineId !== undefined)
+    if (kind !== "out" && hasDemandLink) {
+      context.addIssue({
+        code: "custom",
+        message: "只有出库可以关联需求行。",
+      })
+    }
+  })
+  .pipe(inventoryAdjustmentInputSchema)
 const inventoryMutationArgsSchemas = {
   "save-material": z.object({
     id: dataIdentifierSchema.optional(),
@@ -550,7 +566,7 @@ const inventoryMutationArgsSchemas = {
   "delete-material": materialReferenceArgsSchema,
   "apply-adjustment": z.object({
     materialId: dataIdentifierSchema,
-    input: inventoryAdjustmentInputSchema,
+    input: inventoryAdjustmentInputArgsSchema,
   }),
   "save-demand": z.object({
     id: dataIdentifierSchema.optional(),

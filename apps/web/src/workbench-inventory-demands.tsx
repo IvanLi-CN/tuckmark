@@ -291,6 +291,15 @@ export default function WorkbenchInventoryDemands({
     )
   }
 
+  const resetLineValue = (lineId: string) => {
+    setLineValues((current) => {
+      if (!(lineId in current)) return current
+      const next = { ...current }
+      delete next[lineId]
+      return next
+    })
+  }
+
   const updateDraftLine = (index: number, patch: Partial<DemandLineDraft>) => {
     setDraft((current) => ({
       ...current,
@@ -453,6 +462,7 @@ export default function WorkbenchInventoryDemands({
         actor: "web",
       })
       replaceDemand(next)
+      resetLineValue(line.id)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -483,6 +493,7 @@ export default function WorkbenchInventoryDemands({
       if (result.demand) {
         replaceDemand(result.demand)
       }
+      resetLineValue(line.id)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {

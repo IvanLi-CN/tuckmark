@@ -172,6 +172,8 @@ export declare const textElementSchema: z.ZodObject<{
     maxLines: z.ZodOptional<z.ZodNumber>;
     rotation: z.ZodDefault<z.ZodNumber>;
 }, z.core.$strip>;
+export declare function isSafeColor(value: string): boolean;
+export declare const colorSchema: z.ZodEffects<z.ZodString, string, string>;
 export declare const rectElementSchema: z.ZodObject<{
     kind: z.ZodLiteral<"rect">;
     x: z.ZodNumber;

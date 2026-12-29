@@ -67,11 +67,11 @@ run_deploy() {
   local tee_status
 
   set +e
-  "${bunx_bin}" "edgeone@${cli_version}" makers deploy \
+  EDGEONE_PAGES_API_TOKEN="${EDGEONE_API_TOKEN}" \
+    "${bunx_bin}" "edgeone@${cli_version}" makers deploy \
     "${deploy_directory}" \
     -n "${project_name}" \
-    -e production \
-    -t "${EDGEONE_API_TOKEN}" 2>&1 | "${tee_bin}" "${output_file}"
+    -e production 2>&1 | "${tee_bin}" "${output_file}"
   pipeline_status=("${PIPESTATUS[@]}")
   status="${pipeline_status[0]}"
   tee_status="${pipeline_status[1]}"

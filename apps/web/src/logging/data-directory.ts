@@ -169,6 +169,10 @@ export class DiagnosticsDataDirectoryPersistence {
     if (this.surface === "server-http") {
       this.available = true
       this.unavailableReason = null
+      if (this.enabled && this.mode === "degraded" && !this.demo) {
+        this.mode = "remote"
+        this.reason = null
+      }
       this.notify()
       return
     }

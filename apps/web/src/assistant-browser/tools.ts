@@ -1,4 +1,4 @@
-import { inventoryAdjustmentInputSchema } from "@tuckmark/inventory"
+import { type InventoryAdjustment, inventoryAdjustmentInputSchema } from "@tuckmark/inventory"
 import { jsonSchema, type ToolSet, tool } from "ai"
 
 import { parseUserTemplatePackage } from "../../../../packages/core/src/web.js"
@@ -7,8 +7,8 @@ import {
   applyInventoryMaterialAdjustment,
   type InventoryMaterialSaveArgs,
   listInventoryAdjustments,
-  listInventoryDemands,
   listInventoryMaterials,
+  readInventoryDemand,
   readInventoryMaterial,
   saveInventoryDemandDraft,
   saveInventoryMaterial,
@@ -138,6 +138,17 @@ function optionalText(input: unknown, key: string): string | undefined {
   return value
 }
 
+/** Distinguish an omitted field (keep existing) from an explicit null (clear). */
+function optionalNullableText(input: unknown, key: string): string | null | undefined {
+  const value = asRecord(input)?.[key]
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (typeof value !== "string") {
+    throw new Error(`工具入参 ${key} 必须是字符串或 null。`)
+  }
+  return value.trim() || null
+}
+
 function optionalNumber(input: unknown, key: string): number | undefined {
   const value = asRecord(input)?.[key]
   if (value === undefined || value === null) return undefined
@@ -169,17 +180,21 @@ type DemandDraftToolLine = {
 function readDemandDraftArgs(input: unknown): {
   demandId: string | undefined
   name: string
-  source: string | null
-  buildQuantity: number
+  source: string | null | undefined
+  buildQuantity: number | undefined
   lines: DemandDraftToolLine[]
 } {
   const args = asRecord(input)
   const demandId = optionalText(input, "demandId")?.trim() || undefined
   const name = requireText(input, "name")
-  const source = optionalText(input, "source")?.trim() || null
-  const buildQuantity = optionalNumber(input, "buildQuantity") ?? 1
-  if (!Number.isSafeInteger(buildQuantity) || buildQuantity < 1) {
-    throw new Error("工具入参 buildQuantity 必须是正整数。")
+  const source = optionalNullableText(input, "source")
+  const rawBuildQuantity = args?.buildQuantity
+  let buildQuantity: number | undefined
+  if (rawBuildQuantity !== undefined && rawBuildQuantity !== null) {
+    buildQuantity = optionalNumber(input, "buildQuantity")
+    if (buildQuantity === undefined || !Number.isSafeInteger(buildQuantity) || buildQuantity < 1) {
+      throw new Error("工具入参 buildQuantity 必须是正整数。")
+    }
   }
   const rawLines = args && Array.isArray(args.lines) ? args.lines : []
   if (rawLines.length === 0) {
@@ -205,6 +220,60 @@ function readDemandDraftArgs(input: unknown): {
     }
   })
   return { demandId, name, source, buildQuantity, lines }
+}
+
+/**
+ * Stable row marker for an import batch.
+ *
+ * Retrying the same row (same source, material/row identity and quantity)
+ * through a fresh approval must skip the already-applied inbound adjustment.
+ * The approval id is recorded for audit, but matching ignores it so a fresh
+ * approval for the same batch remains idempotent; a new import with a
+ * different source, row or quantity has a different marker and still adds stock.
+ */
+function importRowNoteBase(source: string | null, item: InventoryImportItem): string {
+  const sourceLabel = source?.trim() || "未命名来源"
+  return `批量导入 ${sourceLabel}（${item.fullName} / 数量 ${item.quantity}`
+}
+
+function importRowNote(
+  source: string | null,
+  item: InventoryImportItem,
+  approvalId: string | undefined,
+  materialId?: string
+): string {
+  const base = importRowNoteBase(source, item)
+  const identity = materialId || item.id
+  const withIdentity = identity ? `${base} / 物料 ${identity}` : base
+  return approvalId ? `${withIdentity} / 审批 ${approvalId}）` : `${withIdentity}）`
+}
+
+function importRowAlreadyApplied(
+  source: string | null,
+  item: InventoryImportItem,
+  adjustments: readonly InventoryAdjustment[]
+): boolean {
+  const base = importRowNoteBase(source, item)
+  return adjustments.some(
+    (adjustment) =>
+      adjustment.kind === "in" &&
+      (adjustment.note === `${base}）` || adjustment.note.startsWith(`${base} /`))
+  )
+}
+
+function appliedInboundQuantity(
+  adjustments: readonly InventoryAdjustment[],
+  approvalId: string
+): number {
+  const marker = `（审批 ${approvalId} /`
+  return adjustments
+    .filter((adjustment) => adjustment.kind === "in" && adjustment.note.includes(marker))
+    .reduce(
+      (sum, adjustment) =>
+        sum +
+        Math.max(0, typeof adjustment.quantityDelta === "number" ? adjustment.quantityDelta : 0),
+      0
+    )
 }
 
 const SAVE_ARG_KEYS = [
@@ -495,7 +564,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
 
     inventory_import_materials: tool({
       description:
-        "Create or update several inventory materials in one approved batch. Each item may carry a positive quantity, which is recorded as an inbound stock adjustment after the material is saved; omit it for metadata-only rows. The user reviews every row in the approval card and marks it add, skip, or problem with an optional reason; only add rows are written, and skipped or problem rows come back with the user's reason so the corrected row can be resubmitted. Prefer this over repeated inventory_save_material calls whenever a turn creates or updates more than one material. Requires user approval before execution.",
+        "Create or update several inventory materials in one approved batch. Each item may carry a positive quantity, which is recorded as an inbound stock adjustment after the material is saved; omit it for metadata-only rows. The user reviews every row in the approval card and marks it add, skip, or problem with an optional reason; only add rows are written, and skipped or problem rows come back with the user's reason so the corrected row can be resubmitted. Retrying the same row (same source, material id or row name, and quantity) skips the inbound adjustment already applied by an earlier partial attempt; a new import with a changed source, row or quantity adds stock again. Prefer this over repeated inventory_save_material calls whenever a turn creates or updates more than one material. Requires user approval before execution.",
       inputSchema: jsonSchema({
         type: "object",
         properties: {
@@ -541,6 +610,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         // A batch can stop halfway and the error names how far it got; the
         // verdicts are already gone, so retrying needs a fresh approval.
         const source = readInventoryImportSource(input)
+        const approvalId = await runtime.getApprovalId?.(options.toolCallId)
         const outcome = await runInventoryImport(
           items,
           verdicts,
@@ -549,12 +619,21 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
             if (item.quantity === null) {
               return material
             }
+            const note = importRowNote(source, item, approvalId, material.id)
+            const alreadyApplied = importRowAlreadyApplied(
+              source,
+              item,
+              await listInventoryAdjustments(material.id)
+            )
+            if (alreadyApplied) {
+              return material
+            }
             const adjusted = await applyInventoryMaterialAdjustment({
               materialId: material.id,
               input: {
                 kind: "in",
                 quantity: item.quantity,
-                note: source ?? "",
+                note,
                 actor: "assistant",
               },
             })
@@ -583,7 +662,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
 
     inventory_create_demand_draft: tool({
       description:
-        "Create or update a draft demand from netlist or BOM components. Pass demandId only when updating an existing draft; active or terminal demands cannot be changed here. For resistors, capacitors, and inductors, express fullName as slash-separated key parameters (value/package/tolerance/voltage/power/dielectric) so equivalent parts group together; keep missing specs explicit. Requires user approval before execution. Match each component fullName exactly against current inventory; unmatched components stay unresolved. This only creates or updates a draft and never activates, reserves, or cancels stock.",
+        "Create or update a draft demand from netlist or BOM components. Pass demandId only when updating an existing draft; only draft demands can be changed here, while active or terminal demands are rejected. Omitted source and buildQuantity keep the existing draft values; pass source: null to clear it. For resistors, capacitors, and inductors, express fullName as slash-separated key parameters (value/package/tolerance/voltage/power/dielectric) so equivalent parts group together; keep missing specs explicit. Requires user approval before execution. Match each component fullName exactly against current inventory; unmatched components stay unresolved. This only creates or updates a draft and never activates, reserves, or cancels stock.",
       inputSchema: jsonSchema({
         type: "object",
         properties: {
@@ -614,6 +693,17 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       }),
       execute: async (input) => {
         const args = readDemandDraftArgs(input)
+        if (args.demandId) {
+          const existing = await readInventoryDemand(args.demandId)
+          if (!existing) {
+            throw new Error(`需求草稿 ${args.demandId} 不存在；新建需求草稿时请省略 demandId。`)
+          }
+          if (existing.status !== "draft") {
+            throw new Error(
+              `需求 ${args.demandId} 当前状态为 ${existing.status}，只有 draft 状态的需求草稿可以在此更新。`
+            )
+          }
+        }
         const materials = await listInventoryMaterials("", { includeArchived: false })
         const materialByName = new Map(
           materials.map((material) => [material.fullName.trim(), material] as const)
@@ -621,8 +711,12 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         const demand = await saveInventoryDemandDraft({
           ...(args.demandId ? { id: args.demandId } : {}),
           name: args.name,
-          source: args.source,
-          buildQuantity: args.buildQuantity,
+          ...(args.source === undefined ? {} : { source: args.source }),
+          ...(args.buildQuantity === undefined
+            ? args.demandId
+              ? {}
+              : { buildQuantity: 1 }
+            : { buildQuantity: args.buildQuantity }),
           lines: args.lines.map((line) => {
             const material = materialByName.get(line.fullName)
             return {
@@ -692,17 +786,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
               .filter((material) => !material.archivedAt)
               .map((material) => [material.fullName.trim(), material] as const)
           )
-          const demands = await listInventoryDemands()
-          const reusable = demands.find(
-            (demand) =>
-              demand.status === "draft" &&
-              demand.name.trim() === toolArgs.name.trim() &&
-              (toolArgs.source !== null
-                ? demand.source === toolArgs.source
-                : demand.source === null || demand.source === "")
-          )
           const demand = await saveInventoryDemandDraft({
-            ...(reusable ? { id: reusable.id } : {}),
             name: toolArgs.name,
             source: toolArgs.source,
             buildQuantity: toolArgs.buildQuantity,
@@ -728,7 +812,6 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
               lineCount: demand.lines.length,
               unresolvedCount: demand.lines.filter((line) => !line.materialId).length,
             },
-            reused: reusable !== undefined,
             skipped: resolved.skipped,
             problems: resolved.problems,
             link: `/inventory/demands/${encodeURIComponent(demand.id)}`,
@@ -780,24 +863,27 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
             let material = await saveInventoryMaterial(materialArgs)
             if (row.inboundQuantity !== null) {
               const note = approvalId
-                ? `网表 ${toolArgs.source ?? toolArgs.name}（审批 ${approvalId} / ${row.id}）`
+                ? `网表 ${toolArgs.source ?? toolArgs.name}（审批 ${approvalId} / 物料 ${material.id}）`
                 : `网表 ${toolArgs.source ?? toolArgs.name}`
-              const alreadyApplied = approvalId
-                ? (await listInventoryAdjustments(material.id)).some(
-                    (adjustment) => adjustment.kind === "in" && adjustment.note === note
-                  )
-                : false
-              if (!alreadyApplied) {
+              const applied = approvalId
+                ? appliedInboundQuantity(await listInventoryAdjustments(material.id), approvalId)
+                : 0
+              const delta = row.inboundQuantity - applied
+              if (!approvalId || delta > 0) {
                 const adjusted = await applyInventoryMaterialAdjustment({
                   materialId: material.id,
                   input: {
                     kind: "in",
-                    quantity: row.inboundQuantity,
+                    quantity: approvalId ? delta : row.inboundQuantity,
                     note,
                     actor: "assistant",
                   },
                 })
                 material = adjusted.material
+              } else if (delta < 0) {
+                throw new Error(
+                  `本行已应用入库 ${applied}，不能减少到 ${row.inboundQuantity}；请改用库存调整。`
+                )
               }
             }
             saved.push({

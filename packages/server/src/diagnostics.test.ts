@@ -239,4 +239,49 @@ describe("DEVD diagnostics service", () => {
     expect(JSON.stringify(status)).not.toContain(root)
     await service.shutdown()
   })
+
+  it("classifies failures without persisting raw business error messages", async () => {
+    const root = await createRoot()
+    const service = new DevdDiagnosticsService(root, {
+      now: () => Date.parse("2026-12-17T08:00:00Z"),
+    })
+
+    const plain = service.recordFailure({
+      scope: "data-dir",
+      code: "data-dir.error",
+      error: new Error("物料型号 SENTINEL-MATERIAL-NAME 已存在。"),
+      requestId: "trace-failure-0001",
+      data: { stage: "sync", method: "POST", path: "/api/data/inventory/save-material" },
+    })
+    const conflict = Object.assign(
+      new Error("Archive contains duplicate matrix code SENTINEL-MATRIX-CODE"),
+      {
+        name: "DevdDataConflictError",
+        code: "revision_conflict",
+      }
+    )
+    const classified = service.recordFailure({
+      scope: "data-dir",
+      code: "data-dir.error",
+      error: conflict,
+      requestId: "trace-failure-0002",
+    })
+    await service.flush()
+
+    expect(plain?.data).toMatchObject({
+      errorName: "Error",
+      errorMessage: "请求处理失败。",
+      stage: "sync",
+    })
+    expect(classified?.data).toMatchObject({
+      errorName: "DevdDataConflictError",
+      errorCode: "revision_conflict",
+      errorMessage: "数据版本冲突。",
+    })
+    const serialized = JSON.stringify({ plain, classified })
+    expect(serialized).not.toContain("SENTINEL")
+    const logText = await readFile(path.join(root, "logs", "devd-20261217.jsonl"), "utf8")
+    expect(logText).not.toContain("SENTINEL")
+    await service.shutdown()
+  })
 })

@@ -1,4 +1,7 @@
-import { sanitizeDiagnosticUrl } from "../../../../packages/core/src/diagnostics.js"
+import {
+  sanitizeDiagnosticText,
+  sanitizeDiagnosticUrl,
+} from "../../../../packages/core/src/diagnostics.js"
 import type { AppMode, AppSurface } from "../types.js"
 import type { DiagnosticRuntimeDescriptor } from "./types.js"
 import { DIAGNOSTICS_ENVIRONMENT_SCHEMA } from "./types.js"
@@ -87,7 +90,7 @@ export function captureDiagnosticEnvironment(input: {
     buildRef: input.descriptor.buildRef || build.buildRef,
     surface: input.descriptor.surface,
     mode: input.descriptor.mode,
-    route: sanitizeDiagnosticUrl(input.descriptor.route),
+    route: sanitizeDiagnosticText(sanitizeDiagnosticUrl(input.descriptor.route)),
     language: navigatorLike?.language ?? null,
     languages: navigatorLike?.languages ? [...navigatorLike.languages] : [],
     userAgent: navigatorLike?.userAgent ?? null,

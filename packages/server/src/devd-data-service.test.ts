@@ -1412,4 +1412,195 @@ describe("DevdDataService", () => {
       releasedQuantity: 3,
     })
   })
+
+  it("preserves omitted demand metadata and source when updating a draft", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-demand-metadata-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    const draft = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 0,
+      args: {
+        name: "DEVD 元数据需求",
+        source: "board.net",
+        buildQuantity: 2,
+        lines: [
+          {
+            fullName: "TPS62933DRLR",
+            packageName: "SOT-583",
+            description: "同步降压",
+            deviceDetails: "- 输入 28V",
+            baseQuantity: 2,
+            quantityOverridden: true,
+            requiredQuantity: 5,
+          },
+        ],
+      },
+    })
+    const demandId = draft.data.id
+    const line = draft.data.lines[0]
+    if (!line) throw new Error("missing demand line")
+
+    const preserved = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 1,
+      args: {
+        id: demandId,
+        name: draft.data.name,
+        buildQuantity: 2,
+        lines: [{ id: line.id, fullName: line.fullName, baseQuantity: 2 }],
+      },
+    })
+    expect(preserved.data.createdAt).toBe(draft.data.createdAt)
+    expect(preserved.data.source).toBe("board.net")
+    expect(preserved.data.lines[0]).toMatchObject({
+      packageName: "SOT-583",
+      description: "同步降压",
+      deviceDetails: "- 输入 28V",
+      quantityOverridden: true,
+      requiredQuantity: 5,
+      createdAt: line.createdAt,
+    })
+
+    const cleared = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 2,
+      args: {
+        id: demandId,
+        name: draft.data.name,
+        source: null,
+        buildQuantity: 2,
+        lines: [
+          {
+            id: line.id,
+            fullName: line.fullName,
+            packageName: "",
+            description: "",
+            deviceDetails: "",
+            baseQuantity: 2,
+          },
+        ],
+      },
+    })
+    expect(cleared.data.source).toBeNull()
+    expect(cleared.data.lines[0]?.packageName).toBeUndefined()
+    expect(cleared.data.lines[0]?.description).toBe("")
+    expect(cleared.data.lines[0]?.deviceDetails).toBe("")
+  })
+
+  it("rejects demand links on non-out adjustments without writing inventory", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-demand-link-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: { id: "link-material", fullName: "Link mock material" },
+    })
+    const draft = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 1,
+      args: {
+        name: "Link demand",
+        lines: [{ materialId: "link-material", fullName: "Link mock material", baseQuantity: 1 }],
+      },
+    })
+    const line = draft.data.lines[0]
+    if (!line) throw new Error("missing demand line")
+
+    await expect(
+      service.mutateInventory({
+        command: "apply-adjustment",
+        expectedRevision: 2,
+        args: {
+          materialId: "link-material",
+          input: {
+            kind: "in",
+            quantity: 1,
+            actor: "web",
+            demandId: draft.data.id,
+            demandLineId: line.id,
+          },
+        },
+      })
+    ).rejects.toThrow(/只有出库可以关联需求行/)
+    expect((await service.status()).revision).toBe(2)
+    expect((await service.readMaterials()).data[0]?.currentQuantity).toBe(0)
+    expect((await service.readAdjustments("link-material")).data).toEqual([])
+  })
+
+  it("auto-completes an active demand after an edit leaves every line fulfilled", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-demand-auto-complete-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: { id: "auto-material", fullName: "Auto mock material" },
+    })
+    await service.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 1,
+      args: {
+        materialId: "auto-material",
+        input: { kind: "in", quantity: 10, actor: "web" },
+      },
+    })
+    const draft = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 2,
+      args: {
+        name: "Auto complete demand",
+        lines: [{ materialId: "auto-material", fullName: "Auto mock material", baseQuantity: 6 }],
+      },
+    })
+    const active = await service.mutateInventory({
+      command: "activate-demand",
+      expectedRevision: 3,
+      args: { demandId: draft.data.id, actor: "web" },
+    })
+    const line = active.data.lines[0]
+    if (!line) throw new Error("missing active demand line")
+    await service.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 4,
+      args: {
+        materialId: "auto-material",
+        input: {
+          kind: "out",
+          quantity: 2,
+          actor: "web",
+          demandId: draft.data.id,
+          demandLineId: line.id,
+        },
+      },
+    })
+    const completed = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 5,
+      args: {
+        id: draft.data.id,
+        name: draft.data.name,
+        buildQuantity: 1,
+        lines: [
+          {
+            id: line.id,
+            materialId: "auto-material",
+            fullName: "Auto mock material",
+            baseQuantity: 6,
+            quantityOverridden: true,
+            requiredQuantity: 2,
+          },
+        ],
+        actor: "web",
+        confirmReservationRelease: true,
+      },
+    })
+    expect(completed.data.status).toBe("completed")
+    expect(completed.data.lines[0]).toMatchObject({
+      fulfilledQuantity: 2,
+      activeReservedQuantity: 0,
+      releasedQuantity: 4,
+    })
+  })
 })

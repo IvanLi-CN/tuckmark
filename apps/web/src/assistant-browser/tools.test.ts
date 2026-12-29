@@ -39,7 +39,10 @@ const inventoryStore = vi.hoisted(() => ({
   listDemands: vi.fn(
     async () => [] as Array<{ id: string; name: string; status: string; source: string | null }>
   ),
-  listAdjustments: vi.fn(async () => [] as Array<{ kind: string; note: string }>),
+  readDemand: vi.fn(async () => null as { id: string; status: string } | null),
+  listAdjustments: vi.fn(
+    async () => [] as Array<{ kind: string; note: string; quantityDelta?: number }>
+  ),
   list: vi.fn(
     async (): Promise<
       Array<{
@@ -67,6 +70,7 @@ vi.mock("../inventory-data-store.js", () => ({
   listInventoryAdjustments: inventoryStore.listAdjustments,
   listInventoryDemands: inventoryStore.listDemands,
   listInventoryMaterials: inventoryStore.list,
+  readInventoryDemand: inventoryStore.readDemand,
   readInventoryMaterial: vi.fn(async () => null),
 }))
 
@@ -227,13 +231,138 @@ describe("browser assistant tools", () => {
       input: {
         kind: "in",
         quantity: 39,
-        note: "订单数据 (3).xlsx",
+        note: "批量导入 订单数据 (3).xlsx（TPS62933DRLR / 数量 39 / 物料 material-TPS62933DRLR）",
         actor: "assistant",
       },
     })
     expect(result).toMatchObject({
       saved: [{ id: "material-TPS62933DRLR", fullName: "TPS62933DRLR", quantity: 39 }],
       counts: { saved: 1 },
+    })
+  })
+
+  it("skips inbound rows already applied by a failed import attempt on fresh approval", async () => {
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+      getApprovalId: async (toolCallId) =>
+        toolCallId === "call-import-1" ? "approval-import-1" : "approval-import-2",
+    })
+    const execute = tools.inventory_import_materials?.execute as
+      | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
+      | undefined
+    const input = {
+      source: "订单数据",
+      items: [
+        { id: "material-A", fullName: "A", quantity: 5 },
+        { id: "material-B", fullName: "B", quantity: 3 },
+      ],
+    }
+
+    inventoryStore.save.mockClear()
+    inventoryStore.adjust.mockClear()
+    inventoryStore.listAdjustments.mockClear()
+    inventoryStore.save
+      .mockResolvedValueOnce({ id: "material-A", fullName: "A", currentQuantity: 0 })
+      .mockRejectedValueOnce(new Error("disk full"))
+    inventoryStore.listAdjustments.mockResolvedValueOnce([])
+    inventoryStore.adjust.mockResolvedValueOnce({
+      material: { id: "material-A", fullName: "A", currentQuantity: 5 },
+      adjustment: { id: "adjustment-1" },
+    })
+    setApprovalVerdicts("call-import-1", [])
+    await expect(execute?.(input, { toolCallId: "call-import-1" })).rejects.toThrow(/第 2 行/u)
+    const firstNote = (
+      inventoryStore.adjust.mock.calls[0]?.[0] as { input?: { note?: string } } | undefined
+    )?.input?.note
+    expect(firstNote).toContain("审批 approval-import-1")
+    expect(firstNote).toContain("物料 material-A")
+
+    inventoryStore.save.mockClear()
+    inventoryStore.adjust.mockClear()
+    inventoryStore.listAdjustments.mockClear()
+    inventoryStore.save
+      .mockResolvedValueOnce({ id: "material-A", fullName: "A", currentQuantity: 5 })
+      .mockResolvedValueOnce({ id: "material-B", fullName: "B", currentQuantity: 0 })
+    inventoryStore.listAdjustments
+      .mockResolvedValueOnce([{ kind: "in", note: firstNote ?? "", quantityDelta: 5 }])
+      .mockResolvedValueOnce([])
+    inventoryStore.adjust.mockResolvedValueOnce({
+      material: { id: "material-B", fullName: "B", currentQuantity: 3 },
+      adjustment: { id: "adjustment-2" },
+    })
+    setApprovalVerdicts("call-import-2", [])
+    const retried = await execute?.(
+      {
+        source: "订单数据",
+        items: [
+          { fullName: "A", quantity: 5 },
+          { id: "material-B", fullName: "B", quantity: 3 },
+        ],
+      },
+      { toolCallId: "call-import-2" }
+    )
+
+    expect(inventoryStore.adjust).toHaveBeenCalledTimes(1)
+    expect(inventoryStore.adjust).toHaveBeenCalledWith({
+      materialId: "material-B",
+      input: expect.objectContaining({ kind: "in", quantity: 3 }),
+    })
+    expect(retried).toMatchObject({
+      saved: [
+        { id: "material-A", quantity: 5 },
+        { id: "material-B", quantity: 3 },
+      ],
+    })
+  })
+
+  it("adds stock again when a new import changes the source or quantity", async () => {
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+      getApprovalId: async () => "approval-new",
+    })
+    const execute = tools.inventory_import_materials?.execute as
+      | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
+      | undefined
+    inventoryStore.save.mockClear()
+    inventoryStore.adjust.mockClear()
+    inventoryStore.listAdjustments.mockClear()
+    inventoryStore.save.mockResolvedValueOnce({
+      id: "material-A",
+      fullName: "A",
+      currentQuantity: 5,
+    })
+    inventoryStore.listAdjustments.mockResolvedValueOnce([
+      {
+        kind: "in",
+        note: "批量导入 订单数据（物料 material-A / 数量 5 / 审批 approval-old）",
+        quantityDelta: 5,
+      },
+    ])
+    inventoryStore.adjust.mockResolvedValueOnce({
+      material: { id: "material-A", fullName: "A", currentQuantity: 11 },
+      adjustment: { id: "adjustment-new" },
+    })
+    setApprovalVerdicts("call-import-new", [])
+    await execute?.(
+      { source: "订单数据", items: [{ id: "material-A", fullName: "A", quantity: 6 }] },
+      { toolCallId: "call-import-new" }
+    )
+
+    expect(inventoryStore.adjust).toHaveBeenCalledWith({
+      materialId: "material-A",
+      input: expect.objectContaining({ quantity: 6 }),
     })
   })
 
@@ -287,6 +416,81 @@ describe("browser assistant tools", () => {
       demand: { id: "demand-1", status: "draft", lineCount: 2, unresolvedCount: 1 },
       link: "/inventory/demands/demand-1",
     })
+  })
+
+  it("keeps omitted source and buildQuantity when updating a draft demand", async () => {
+    inventoryStore.list.mockResolvedValueOnce([])
+    inventoryStore.readDemand.mockResolvedValueOnce({ id: "demand-1", status: "draft" })
+    inventoryStore.saveDemand.mockClear()
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+    })
+    const execute = tools.inventory_create_demand_draft?.execute as
+      | ((input: unknown) => Promise<unknown>)
+      | undefined
+    await execute?.({
+      demandId: "demand-1",
+      name: "控制板改版",
+      lines: [{ fullName: "TPS62933DRLR", quantity: 2 }],
+    })
+    const saved = inventoryStore.saveDemand.mock.calls[
+      inventoryStore.saveDemand.mock.calls.length - 1
+    ]?.[0] as Record<string, unknown>
+    expect(saved).toMatchObject({ id: "demand-1", name: "控制板改版" })
+    expect(saved).not.toHaveProperty("source")
+    expect(saved).not.toHaveProperty("buildQuantity")
+
+    inventoryStore.readDemand.mockResolvedValueOnce({ id: "demand-1", status: "draft" })
+    await execute?.({
+      demandId: "demand-1",
+      name: "控制板改版",
+      source: null,
+      buildQuantity: 3,
+      lines: [{ fullName: "TPS62933DRLR", quantity: 2 }],
+    })
+    expect(inventoryStore.saveDemand).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "demand-1", source: null, buildQuantity: 3 })
+    )
+  })
+
+  it("rejects updating a demand that is no longer a draft", async () => {
+    inventoryStore.readDemand.mockResolvedValueOnce({ id: "demand-active", status: "active" })
+    inventoryStore.saveDemand.mockClear()
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+    })
+    const execute = tools.inventory_create_demand_draft?.execute as
+      | ((input: unknown) => Promise<unknown>)
+      | undefined
+    await expect(
+      execute?.({
+        demandId: "demand-active",
+        name: "控制板",
+        lines: [{ fullName: "TPS62933DRLR", quantity: 1 }],
+      })
+    ).rejects.toThrow(/只有 draft 状态/u)
+    expect(inventoryStore.saveDemand).not.toHaveBeenCalled()
+
+    inventoryStore.readDemand.mockResolvedValueOnce({ id: "demand-done", status: "completed" })
+    await expect(
+      execute?.({
+        demandId: "demand-done",
+        name: "控制板",
+        lines: [{ fullName: "TPS62933DRLR", quantity: 1 }],
+      })
+    ).rejects.toThrow(/只有 draft 状态/u)
   })
 
   it("resolves netlist candidate review into a demand draft with edits", async () => {
@@ -569,7 +773,9 @@ describe("browser assistant tools", () => {
       fullName: "10kΩ/0402",
       currentQuantity: 7,
     })
-    inventoryStore.listAdjustments.mockResolvedValueOnce([{ kind: "in", note: note ?? "" }])
+    inventoryStore.listAdjustments.mockResolvedValueOnce([
+      { kind: "in", note: note ?? "", quantityDelta: 2 },
+    ])
     inventoryStore.adjust.mockClear()
     setApprovalVerdicts("call-netlist-inbound-retry", [verdict])
     const retried = await execute?.(
@@ -580,12 +786,163 @@ describe("browser assistant tools", () => {
     expect(retried).toMatchObject({ saved: [{ quantity: 7 }] })
   })
 
-  it("reuses an existing draft with the same source and name", async () => {
+  it("reconciles netlist inbound retries when quantity or row id changes", async () => {
+    const existing = {
+      id: "material-existing",
+      fullName: "10kΩ/0402",
+      baseName: "10kΩ",
+      variantName: "0402",
+      packageName: "0402",
+      description: "厚膜电阻",
+      deviceDetails: "旧说明",
+      matrixCode: "DM-1",
+      packagingRemark: "半卷",
+      currentQuantity: 5,
+      labelBindings: [],
+      archivedAt: null,
+    }
+    const packageValue = {
+      schema: "tuckmark.netlist-components.v1",
+      source: { name: "board.enet", inputType: "text", format: "enet" },
+      instances: [
+        {
+          designator: "R1",
+          partName: "",
+          value: "10k",
+          packageName: "0402",
+          quantity: 1,
+          evidence: { sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" },
+        },
+      ],
+      components: [
+        {
+          id: "c1",
+          fullName: "10kΩ/0402",
+          packageName: "0402",
+          quantity: 1,
+          designators: ["R1"],
+          evidence: [{ sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" }],
+          needsAttention: [],
+        },
+      ],
+      coverage: {
+        format: "enet",
+        formatConfidence: 1,
+        instanceCount: 1,
+        componentCount: 1,
+        declaredCount: 1,
+        partial: false,
+        unprocessed: [],
+      },
+      warnings: [],
+    }
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+      getApprovalId: async () => "approval-1",
+    })
+    const execute = tools.inventory_netlist_candidates?.execute as
+      | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
+      | undefined
+    const verdict = (inboundQuantity: number, rowId = "c1") => ({
+      itemId: "c1",
+      rowId,
+      decision: "add" as const,
+      reason: null,
+      action: "write-materials" as const,
+      edits: {
+        fullName: "10kΩ/0402",
+        quantity: 1,
+        designators: ["R1"],
+        inboundQuantity,
+      },
+    })
+
+    // A row id from the earlier attempt must not force a second inbound write.
+    inventoryStore.list.mockResolvedValueOnce([existing])
+    inventoryStore.save.mockResolvedValueOnce({
+      id: "material-existing",
+      fullName: "10kΩ/0402",
+      currentQuantity: 5,
+    })
+    inventoryStore.listAdjustments.mockResolvedValueOnce([
+      { kind: "in", note: "网表 控制板（审批 approval-1 / old-row-id）", quantityDelta: 2 },
+    ])
+    inventoryStore.adjust.mockClear()
+    setApprovalVerdicts("call-netlist-row-change", [verdict(2, "c1~edited")])
+    await execute?.(
+      { name: "控制板", package: packageValue },
+      { toolCallId: "call-netlist-row-change" }
+    )
+    expect(inventoryStore.adjust).not.toHaveBeenCalled()
+
+    // Editing the requested quantity applies only the remaining delta.
+    inventoryStore.list.mockResolvedValueOnce([{ ...existing, currentQuantity: 7 }])
+    inventoryStore.save.mockResolvedValueOnce({
+      id: "material-existing",
+      fullName: "10kΩ/0402",
+      currentQuantity: 7,
+    })
+    inventoryStore.listAdjustments.mockResolvedValueOnce([
+      {
+        kind: "in",
+        note: "网表 控制板（审批 approval-1 / 物料 material-existing）",
+        quantityDelta: 2,
+      },
+    ])
+    inventoryStore.adjust.mockClear()
+    inventoryStore.adjust.mockResolvedValueOnce({
+      material: { id: "material-existing", fullName: "10kΩ/0402", currentQuantity: 10 },
+      adjustment: { id: "adjustment-delta" },
+    })
+    setApprovalVerdicts("call-netlist-qty-change", [verdict(5)])
+    const updated = await execute?.(
+      { name: "控制板", package: packageValue },
+      { toolCallId: "call-netlist-qty-change" }
+    )
+    expect(inventoryStore.adjust).toHaveBeenCalledWith({
+      materialId: "material-existing",
+      input: expect.objectContaining({ kind: "in", quantity: 3 }),
+    })
+    expect(updated).toMatchObject({ saved: [{ quantity: 10 }] })
+
+    // Reducing the requested quantity cannot be expressed as an inbound delta.
+    inventoryStore.list.mockResolvedValueOnce([{ ...existing, currentQuantity: 10 }])
+    inventoryStore.save.mockResolvedValueOnce({
+      id: "material-existing",
+      fullName: "10kΩ/0402",
+      currentQuantity: 10,
+    })
+    inventoryStore.listAdjustments.mockResolvedValueOnce([
+      {
+        kind: "in",
+        note: "网表 控制板（审批 approval-1 / 物料 material-existing）",
+        quantityDelta: 5,
+      },
+    ])
+    inventoryStore.adjust.mockClear()
+    setApprovalVerdicts("call-netlist-qty-reduce", [verdict(2)])
+    await expect(
+      execute?.(
+        { name: "控制板", package: packageValue },
+        { toolCallId: "call-netlist-qty-reduce" }
+      )
+    ).rejects.toThrow(/不能减少到/u)
+    expect(inventoryStore.adjust).not.toHaveBeenCalled()
+  })
+
+  it("creates a new draft instead of overwriting an existing draft with the same source and name", async () => {
     inventoryStore.list.mockResolvedValueOnce([])
     inventoryStore.listDemands.mockResolvedValueOnce([
       { id: "existing-draft", name: "控制板", status: "draft", source: "board.enet" },
     ])
     inventoryStore.saveDemand.mockClear()
+    inventoryStore.listDemands.mockClear()
     const tools = createAssistantTools({
       surface: "browser-static",
       apiClient: {} as ApiClient,
@@ -595,7 +952,7 @@ describe("browser assistant tools", () => {
       printArtifact: async () => ({ status: "ready" }),
       getRuntimeStatus: async () => ({}),
     })
-    setApprovalVerdicts("call-netlist-reuse", [
+    setApprovalVerdicts("call-netlist-new-draft", [
       { itemId: "c1", decision: "add", reason: null, action: "create-demand" },
     ])
     const execute = tools.inventory_netlist_candidates?.execute as
@@ -638,11 +995,15 @@ describe("browser assistant tools", () => {
     }
     const result = await execute?.(
       { name: "控制板", source: "board.enet", package: packageValue },
-      { toolCallId: "call-netlist-reuse" }
+      { toolCallId: "call-netlist-new-draft" }
     )
-    expect(inventoryStore.saveDemand).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "existing-draft" })
-    )
-    expect(result).toMatchObject({ reused: true })
+    const saved = inventoryStore.saveDemand.mock.calls[
+      inventoryStore.saveDemand.mock.calls.length - 1
+    ]?.[0] as Record<string, unknown>
+    expect(saved).toMatchObject({ name: "控制板", source: "board.enet" })
+    expect(saved).not.toHaveProperty("id")
+    expect(inventoryStore.listDemands).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ action: "create-demand", demand: { id: "demand-1" } })
+    expect(result).not.toHaveProperty("reused")
   })
 })

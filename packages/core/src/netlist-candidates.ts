@@ -146,6 +146,7 @@ export function validateNetlistCandidatePackage(input: unknown): NetlistCandidat
     const seen = new Set<string>()
     let total = 0
     const partNames = new Set<string>()
+    const values = new Set<string>()
     const packageNames = new Set<string>()
     for (const designator of component.designators) {
       if (seen.has(designator)) continue
@@ -160,6 +161,7 @@ export function validateNetlistCandidatePackage(input: unknown): NetlistCandidat
         addAttention(`实例 ${designator} 缺少料号与值`)
       }
       if (instance.partName.trim()) partNames.add(instance.partName.trim())
+      if (instance.value.trim()) values.add(instance.value.trim())
       if (instance.packageName.trim()) packageNames.add(instance.packageName.trim())
       if (!instance.evidence.excerpt.trim() && !(instance.evidence.locator?.trim() ?? "")) {
         errors.push(`实例 ${designator} 的证据缺少 excerpt 或 locator。`)
@@ -171,6 +173,9 @@ export function validateNetlistCandidatePackage(input: unknown): NetlistCandidat
     }
     if (partNames.size > 1) {
       addAttention(`实例料号冲突：${[...partNames].join("、")}`)
+    }
+    if (values.size > 1) {
+      addAttention(`实例值冲突：${[...values].join("、")}`)
     }
     if (packageNames.size > 1) {
       addAttention(`实例封装冲突：${[...packageNames].join("、")}`)

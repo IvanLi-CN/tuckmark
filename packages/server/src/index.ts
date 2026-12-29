@@ -463,15 +463,40 @@ export function createApp(
   const agentImportService =
     options.agentImportService ?? AgentImportService.fromEnvironment(devdDataService ?? undefined)
   const clientAddress = options.clientAddress ?? ((request) => request.socket.remoteAddress)
-  app.use(cors())
-  app.use(express.json({ limit: "10mb" }))
-
   const diagnosticsService =
     options.diagnosticsService ??
     (devdDataService ? new DevdDiagnosticsService(devdDataService.dataDirectory) : null)
 
+  const requireLocalAppOrigin: express.RequestHandler = (req, res, next) => {
+    if (isIpcSocket(req.socket)) {
+      next()
+      return
+    }
+    if (!isLoopbackClientAddress(clientAddress(req))) {
+      res.status(403).json({ status: "error", error: "DEVD only accepts loopback requests." })
+      return
+    }
+    if (!isLoopbackHostname(req.hostname)) {
+      res.status(403).json({ status: "error", error: "DEVD only accepts loopback requests." })
+      return
+    }
+    const origin = req.header("origin")
+    if (!origin) return next()
+    try {
+      const originUrl = new URL(origin)
+      if (originUrl.host === req.header("host") || isLoopbackHostname(originUrl.hostname)) {
+        return next()
+      }
+    } catch {
+      // Invalid origins are rejected below.
+    }
+    res.status(403).json({ status: "error", error: "Cross-origin DEVD access is forbidden." })
+  }
+
   // Request correlation: accept an opaque Web-generated id or generate one,
-  // echo it on every response, and record metadata-only request events.
+  // echo it on every response, and record metadata-only request events. This
+  // runs before the body parser so malformed or oversized JSON responses still
+  // carry a request id and produce diagnostics metadata.
   app.use((req, res, next) => {
     const requestId =
       sanitizeDiagnosticRequestId(req.header(DIAGNOSTIC_REQUEST_ID_HEADER)) ?? randomUUID()
@@ -508,34 +533,36 @@ export function createApp(
     next()
   })
 
-  const requireLocalAppOrigin: express.RequestHandler = (req, res, next) => {
-    if (isIpcSocket(req.socket)) {
-      next()
-      return
-    }
-    if (!isLoopbackClientAddress(clientAddress(req))) {
-      res.status(403).json({ status: "error", error: "DEVD only accepts loopback requests." })
-      return
-    }
-    if (!isLoopbackHostname(req.hostname)) {
-      res.status(403).json({ status: "error", error: "DEVD only accepts loopback requests." })
-      return
-    }
-    const origin = req.header("origin")
-    if (!origin) return next()
-    try {
-      const originUrl = new URL(origin)
-      if (originUrl.host === req.header("host") || isLoopbackHostname(originUrl.hostname)) {
-        return next()
-      }
-    } catch {
-      // Invalid origins are rejected below.
-    }
-    res.status(403).json({ status: "error", error: "Cross-origin DEVD access is forbidden." })
-  }
-  app.use("/api/data", requireLocalAppOrigin)
-  app.use("/api/agent-import", requireLocalAppOrigin)
-  app.use("/api/diagnostics", requireLocalAppOrigin)
+  app.use("/api", requireLocalAppOrigin)
+  app.use(
+    "/api",
+    cors({
+      origin: (origin, callback) => {
+        if (!origin) {
+          callback(null, false)
+          return
+        }
+        try {
+          const originUrl = new URL(origin)
+          callback(
+            null,
+            (originUrl.protocol === "http:" || originUrl.protocol === "https:") &&
+              isLoopbackHostname(originUrl.hostname)
+          )
+        } catch {
+          callback(null, false)
+        }
+      },
+      methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+      allowedHeaders: [
+        "accept",
+        "content-type",
+        DIAGNOSTIC_REQUEST_ID_HEADER,
+        "x-tuckmark-agent-import-key",
+      ],
+    })
+  )
+  app.use(express.json({ limit: "10mb" }))
 
   app.get("/health", (_req, res) => {
     res.json({ status: "ok", name: "tuckmark" })
@@ -956,7 +983,13 @@ export function createApp(
     try {
       const artifact = await service.getArtifact(req.params.artifactId)
       const svg = await fs.readFile(artifact.svgPath, "utf8")
-      res.type("image/svg+xml").send(svg)
+      res.set({
+        "content-type": "image/svg+xml; charset=utf-8",
+        "content-security-policy": "default-src 'none'; sandbox",
+        "x-content-type-options": "nosniff",
+        "content-disposition": 'inline; filename="artifact.svg"',
+      })
+      res.send(svg)
     } catch (error) {
       sendError(res, error)
     }
@@ -1277,7 +1310,16 @@ export function createApp(
         next(error)
         return
       }
+      const locals = res.locals as DiagnosticsLocals
+      if (!locals.diagnosticRequestId) {
+        const requestId =
+          sanitizeDiagnosticRequestId(req.header(DIAGNOSTIC_REQUEST_ID_HEADER)) ?? randomUUID()
+        locals.diagnosticRequestId = requestId
+        res.setHeader(DIAGNOSTIC_REQUEST_ID_HEADER, requestId)
+      }
+      const failureScope = req.path.startsWith("/api/data") ? "data-dir" : "api"
       if (error instanceof SyntaxError && "body" in error) {
+        recordHandlerFailure(res, error, failureScope, "warn")
         res.status(400).json({
           status: "error",
           code: "invalid_json",
@@ -1285,12 +1327,21 @@ export function createApp(
         })
         return
       }
-      recordHandlerFailure(
-        res,
-        error,
-        req.path.startsWith("/api/data") ? "data-dir" : "api",
-        "error"
-      )
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "type" in error &&
+        error.type === "entity.too.large"
+      ) {
+        recordHandlerFailure(res, error, failureScope, "warn")
+        res.status(413).json({
+          status: "error",
+          code: "payload_too_large",
+          error: "Request body is too large.",
+        })
+        return
+      }
+      recordHandlerFailure(res, error, failureScope, "error")
       res.status(500).json({ status: "error", error: "Internal server error." })
     }
   )

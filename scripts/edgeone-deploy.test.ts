@@ -29,6 +29,9 @@ printf '%s\\n' "\${count}" > "\${EDGEONE_TEST_COUNT_FILE}"
 if [[ -n "\${EDGEONE_TEST_ARGS_FILE:-}" ]]; then
   printf '%s\\n' "$*" >> "\${EDGEONE_TEST_ARGS_FILE}"
 fi
+if [[ -n "\${EDGEONE_TEST_TOKEN_FILE:-}" ]]; then
+  printf '%s\\n' "\${EDGEONE_PAGES_API_TOKEN:-}" > "\${EDGEONE_TEST_TOKEN_FILE}"
+fi
 fail_until="\${EDGEONE_TEST_FAIL_UNTIL:-0}"
 if (( count <= fail_until )); then
   case "\${EDGEONE_TEST_FAILURE_STAGE:-preflight}" in
@@ -79,6 +82,7 @@ interface DeployFixture {
   failingTeePath: string
   countFile: string
   argsFile: string
+  tokenFile: string
 }
 
 async function createFixture(): Promise<DeployFixture> {
@@ -97,6 +101,7 @@ async function createFixture(): Promise<DeployFixture> {
     failingTeePath,
     countFile: path.join(root, "count"),
     argsFile: path.join(root, "args"),
+    tokenFile: path.join(root, "token"),
   }
 }
 
@@ -109,6 +114,7 @@ function runDeploy(fixture: DeployFixture, env: Record<string, string> = {}) {
       EDGEONE_BUNX_BIN: fixture.fakeBunxPath,
       EDGEONE_TEST_COUNT_FILE: fixture.countFile,
       EDGEONE_TEST_ARGS_FILE: fixture.argsFile,
+      EDGEONE_TEST_TOKEN_FILE: fixture.tokenFile,
       EDGEONE_RETRY_DELAYS_SECONDS: "0 0",
       ...env,
     },
@@ -123,9 +129,11 @@ describe("EdgeOne deploy helper", () => {
     expect(result.status).toBe(0)
     expect(result.stdout).toContain("EdgeOne deployment succeeded for pages-production.")
     expect((await readFile(fixture.countFile, "utf8")).trim()).toBe("1")
-    expect(await readFile(fixture.argsFile, "utf8")).toContain(
-      `edgeone@1.6.18 makers deploy ${fixture.site} -n tuckmark -e production -t test-token`
-    )
+    const args = await readFile(fixture.argsFile, "utf8")
+    expect(args).toContain(`edgeone@1.6.18 makers deploy ${fixture.site} -n tuckmark -e production`)
+    expect(args).not.toContain("test-token")
+    expect(args).not.toContain("-t test-token")
+    expect((await readFile(fixture.tokenFile, "utf8")).trim()).toBe("test-token")
   })
 
   it("retries bounded preflight transport failures and succeeds", async () => {

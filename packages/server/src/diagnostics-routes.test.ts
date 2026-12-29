@@ -248,7 +248,7 @@ describe("DEVD diagnostics HTTP contract", () => {
 
   it("keeps demand business content out of diagnostics logs, events, and error responses", async () => {
     const root = await createRoot()
-    const { baseUrl, settle } = await startDiagnosticsApp(root)
+    const { baseUrl, dataService, settle } = await startDiagnosticsApp(root)
     const command = async (name: string, expectedRevision: number, args: unknown) =>
       await fetch(`${baseUrl}/api/data/inventory/${name}`, {
         method: "POST",
@@ -308,6 +308,14 @@ describe("DEVD diagnostics HTTP contract", () => {
     ).toBe(200)
     expect((await command("cancel-demand", 5, { demandId, actor: "web" })).status).toBe(200)
 
+    const duplicateMaterial = await command("save-material", await dataService.currentRevision(), {
+      id: "duplicate-sentinel-material",
+      fullName: "SENTINEL-MATERIAL",
+      matrixCode: "SENTINEL-MATRIX-CODE",
+    })
+    expect(duplicateMaterial.status).toBe(400)
+    expect(await duplicateMaterial.text()).toContain("SENTINEL-MATERIAL")
+
     const conflict = await command("save-demand", 0, {
       name: "SENTINEL-CONFLICT-NAME",
       source: "SENTINEL-CONFLICT-SOURCE",
@@ -334,6 +342,97 @@ describe("DEVD diagnostics HTTP contract", () => {
       expect(content).not.toContain("SENTINEL")
     }
   })
+
+  it("correlates malformed and oversized JSON failures with request ids and events", async () => {
+    const root = await createRoot()
+    const { baseUrl, settle } = await startDiagnosticsApp(root)
+
+    const malformed = await fetch(`${baseUrl}/api/data/runtime/rename-template`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-tuckmark-request-id": "trace-malformed-0001",
+      },
+      body: "{not json",
+    })
+    expect(malformed.status).toBe(400)
+    expect(malformed.headers.get("x-tuckmark-request-id")).toBe("trace-malformed-0001")
+    expect(await malformed.json()).toMatchObject({ code: "invalid_json" })
+
+    const generatedMalformed = await fetch(`${baseUrl}/api/sync/state`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{not json",
+    })
+    expect(generatedMalformed.status).toBe(400)
+    const generatedId = generatedMalformed.headers.get("x-tuckmark-request-id")
+    expect(generatedId).toMatch(/^[0-9a-f-]{36}$/u)
+
+    const oversized = await fetch(`${baseUrl}/api/data/runtime/rename-template`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-tuckmark-request-id": "trace-oversized-0001",
+      },
+      body: JSON.stringify({
+        expectedRevision: 0,
+        args: { padding: "x".repeat(11 * 1024 * 1024) },
+      }),
+    })
+    expect(oversized.status).toBe(413)
+    expect(oversized.headers.get("x-tuckmark-request-id")).toBe("trace-oversized-0001")
+    expect(await oversized.json()).toMatchObject({ code: "payload_too_large" })
+    await settle()
+
+    const listed = (await (await fetch(`${baseUrl}/api/diagnostics/events?limit=100`)).json()) as {
+      events: Array<{
+        code: string
+        traceId: string | null
+        data: Record<string, unknown>
+      }>
+    }
+    const malformedRequest = listed.events.find(
+      (event) => event.code === "api.request" && event.data.requestId === "trace-malformed-0001"
+    )
+    expect(malformedRequest?.data).toMatchObject({
+      method: "POST",
+      path: "/api/data/runtime/rename-template",
+      status: 400,
+      requestId: "trace-malformed-0001",
+    })
+    const malformedFailure = listed.events.find(
+      (event) => event.code === "data-dir.error" && event.data.requestId === "trace-malformed-0001"
+    )
+    expect(malformedFailure?.data).toMatchObject({
+      errorName: "SyntaxError",
+      errorMessage: "请求格式无效。",
+      stage: "sync",
+      requestId: "trace-malformed-0001",
+    })
+
+    const oversizedRequest = listed.events.find(
+      (event) => event.code === "api.request" && event.data.requestId === "trace-oversized-0001"
+    )
+    expect(oversizedRequest?.data).toMatchObject({ status: 413 })
+    const oversizedFailure = listed.events.find(
+      (event) => event.code === "data-dir.error" && event.data.requestId === "trace-oversized-0001"
+    )
+    expect(oversizedFailure?.data).toMatchObject({
+      errorMessage: "请求处理失败。",
+      requestId: "trace-oversized-0001",
+    })
+
+    const syncFailure = listed.events.find(
+      (event) => event.code === "server.error" && event.data.requestId === generatedId
+    )
+    expect(syncFailure?.data).toMatchObject({
+      method: "POST",
+      path: "/api/sync/state",
+      errorName: "SyntaxError",
+      errorMessage: "请求格式无效。",
+      requestId: generatedId,
+    })
+  }, 20_000)
 
   it("rejects malformed, oversized and duplicate batches with a clear status", async () => {
     const root = await createRoot()

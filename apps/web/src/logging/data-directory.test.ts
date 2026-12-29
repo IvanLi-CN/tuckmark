@@ -247,6 +247,37 @@ describe("data directory diagnostics persistence", () => {
     expect((JSON.parse(String(init.body)) as { events: unknown[] }).events).toHaveLength(50)
   })
 
+  it("restores remote mode when availability refreshes after a degraded batch", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("nope", { status: 503 }))
+      .mockResolvedValue(new Response('{"accepted":1}', { status: 200 }))
+    const persistence = new DiagnosticsDataDirectoryPersistence({
+      surface: "server-http",
+      storage: createMemoryStorage({ [DIAGNOSTICS_DATA_DIRECTORY_STORAGE_KEY]: "true" }),
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      now: () => NOW,
+    })
+    persistence.configure({ surface: "server-http", mode: "runtime" })
+    expect(persistence.status().mode).toBe("remote")
+
+    persistence.enqueue(createEvent(1))
+    await persistence.flush()
+    expect(persistence.status()).toMatchObject({ mode: "degraded", available: true })
+
+    await persistence.refreshAvailability()
+    expect(persistence.status()).toMatchObject({
+      mode: "remote",
+      reason: null,
+      available: true,
+      unavailableReason: null,
+    })
+
+    persistence.enqueue(createEvent(2))
+    await persistence.flush()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it("appends browser-static events to logs/web-YYYYMMDD.jsonl through the handle", async () => {
     const files = new Map<string, string>()
     const handle = createFakeLogsDirectory(files)

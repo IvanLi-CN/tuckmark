@@ -348,6 +348,13 @@ describe("server", () => {
     const pngBuffer = Buffer.from(await pngRes.arrayBuffer())
 
     expect(pngBuffer.toString()).toBe("png-data")
+    const svgRes = await fetch(`${baseUrl}/api/artifacts/artifact-1/svg`)
+    expect(svgRes.status).toBe(200)
+    expect(svgRes.headers.get("content-type")).toContain("image/svg+xml")
+    expect(svgRes.headers.get("content-security-policy")).toContain("default-src 'none'")
+    expect(svgRes.headers.get("content-security-policy")).toContain("sandbox")
+    expect(svgRes.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(await svgRes.text()).toBe("<svg></svg>")
     const packetsRes = await fetch(`${baseUrl}/api/artifacts/artifact-1/packets`)
     const packetsJson = await packetsRes.json()
     expect((packetsJson as { artifactId: string }).artifactId).toBe("artifact-1")
@@ -590,6 +597,59 @@ describe("server", () => {
     expect(postRes.status).toBe(200)
     expect(postJson.state.updatedAt).toBe("2026-06-28T00:00:00.000Z")
     expect(service.calls.some((call) => call.method === "mergeSyncState")).toBe(true)
+
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve()))
+    )
+  })
+
+  it("guards sync, preview and print routes with a local-origin policy", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-server-"))
+    cleanupPaths.push(root)
+    const artifact = createArtifact(root, "artifact-origin")
+    const service = new FakeServerService(artifact)
+    const app = createApp(service)
+    const server = app.listen(0)
+    const baseUrl = await new Promise<string>((resolve, reject) => {
+      server.once("error", reject)
+      server.once("listening", () => {
+        const address = server.address() as AddressInfo
+        resolve(`http://127.0.0.1:${address.port}`)
+      })
+    })
+
+    const untrusted = await fetch(`${baseUrl}/api/sync/state`, {
+      headers: { origin: "https://unrelated.example" },
+    })
+    expect(untrusted.status).toBe(403)
+    expect(untrusted.headers.get("access-control-allow-origin")).toBeNull()
+
+    const untrustedPreview = await fetch(`${baseUrl}/api/preview/template`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://unrelated.example" },
+      body: JSON.stringify({ templateId: "shipping-compact", input: { recipient: "Koha" } }),
+    })
+    expect(untrustedPreview.status).toBe(403)
+
+    const untrustedPrint = await fetch(`${baseUrl}/api/print/artifact`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://unrelated.example" },
+      body: JSON.stringify({ printerId: "printer-1", artifactId: "artifact-origin" }),
+    })
+    expect(untrustedPrint.status).toBe(403)
+    expect(service.calls).toHaveLength(0)
+
+    const localOrigin = await fetch(`${baseUrl}/api/sync/state`, {
+      headers: { origin: "http://127.0.0.1:5173" },
+    })
+    expect(localOrigin.status).toBe(200)
+    expect(localOrigin.headers.get("access-control-allow-origin")).toBe("http://127.0.0.1:5173")
+    expect(localOrigin.headers.get("access-control-allow-origin")).not.toBe("*")
+
+    const sameOrigin = await fetch(`${baseUrl}/api/sync/state`, {
+      headers: { origin: baseUrl },
+    })
+    expect(sameOrigin.status).toBe(200)
 
     await new Promise<void>((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve()))

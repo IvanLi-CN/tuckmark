@@ -17,7 +17,25 @@ export type DiagnosticsSinkStats = {
   readonly mode: DiagnosticsPersistenceMode
   readonly degradedReason: DiagnosticsDegradedReason | null
   readonly persistedCount: number
+  readonly persistedLastError: DiagnosticEvent | null
   readonly pendingCount: number
+}
+
+function latestErrorEvent(events: readonly DiagnosticEvent[]): DiagnosticEvent | null {
+  let latest: DiagnosticEvent | null = null
+  for (const event of events) {
+    if (event.level !== "error") {
+      continue
+    }
+    if (
+      latest === null ||
+      event.timestamp > latest.timestamp ||
+      (event.timestamp === latest.timestamp && event.id >= latest.id)
+    ) {
+      latest = event
+    }
+  }
+  return latest
 }
 
 export type DiagnosticsIdbSinkOptions = {
@@ -85,6 +103,7 @@ export class DiagnosticsIdbSink {
   private flushChain: Promise<void> = Promise.resolve()
   private degradedReason: DiagnosticsDegradedReason | null = null
   private persistedCount = 0
+  private persistedLastError: DiagnosticEvent | null = null
   private writtenSincePrune = 0
   private closed = false
 
@@ -112,6 +131,7 @@ export class DiagnosticsIdbSink {
       mode: this.mode,
       degradedReason: this.degradedReason,
       persistedCount: this.persistedCount,
+      persistedLastError: this.persistedLastError,
       pendingCount: this.pending.length,
     }
   }
@@ -176,6 +196,7 @@ export class DiagnosticsIdbSink {
   async load(): Promise<DiagnosticEvent[]> {
     const events = await this.readAll()
     this.persistedCount = events.length
+    this.persistedLastError = latestErrorEvent(events)
     this.writtenSincePrune = 0
     this.notify()
     if (events.length > 0) {
@@ -198,6 +219,16 @@ export class DiagnosticsIdbSink {
         return
       }
       this.persistedCount += batch.length
+      const batchLastError = latestErrorEvent(batch)
+      if (
+        batchLastError !== null &&
+        (this.persistedLastError === null ||
+          batchLastError.timestamp > this.persistedLastError.timestamp ||
+          (batchLastError.timestamp === this.persistedLastError.timestamp &&
+            batchLastError.id >= this.persistedLastError.id))
+      ) {
+        this.persistedLastError = batchLastError
+      }
       this.writtenSincePrune += batch.length
       this.notify()
       if (this.writtenSincePrune >= PRUNE_AFTER_BATCHES) {
@@ -244,6 +275,8 @@ export class DiagnosticsIdbSink {
     }
     if (events.length === 0) {
       this.persistedCount = 0
+      this.persistedLastError = null
+      this.notify()
       return
     }
     const cutoff = this.now() - this.retention.maxAgeMs
@@ -269,6 +302,7 @@ export class DiagnosticsIdbSink {
     const removed = events.filter((event) => !kept.has(event.id)).map((event) => event.id)
     if (removed.length === 0) {
       this.persistedCount = events.length
+      this.persistedLastError = latestErrorEvent(events)
       return
     }
     try {
@@ -286,6 +320,7 @@ export class DiagnosticsIdbSink {
         prune.reject(transaction.error ?? new Error("IndexedDB prune aborted"))
       await prune.promise
       this.persistedCount = events.length - removed.length
+      this.persistedLastError = latestErrorEvent(events.filter((event) => kept.has(event.id)))
       this.notify()
     } catch (error) {
       this.degrade(classifyDiagnosticsPersistenceFailure(error))
@@ -297,11 +332,6 @@ export class DiagnosticsIdbSink {
       return
     }
     this.clearTimer()
-    if (this.degradedReason !== null) {
-      this.pending = []
-      this.notify()
-      return
-    }
     this.pending = []
     try {
       const db = await this.open()
@@ -315,11 +345,12 @@ export class DiagnosticsIdbSink {
         clear.reject(transaction.error ?? new Error("IndexedDB clear aborted"))
       await clear.promise
       this.persistedCount = 0
+      this.persistedLastError = null
       this.writtenSincePrune = 0
-      this.notify()
     } catch (error) {
       this.degrade(classifyDiagnosticsPersistenceFailure(error))
     }
+    this.notify()
   }
 
   /** Flush what is pending, then release the connection. */

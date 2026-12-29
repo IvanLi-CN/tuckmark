@@ -70,6 +70,18 @@ describe("diagnostic sanitization", () => {
     expect(descriptor.errorMessage).toContain("[path]")
   })
 
+  it("redacts absolute paths under common server and workspace roots", () => {
+    const sanitized = sanitizeDiagnosticText(
+      "read /srv/app/secret.json, /data/private/label.csv, /workspace/repo/file.txt and /app/config/settings.json"
+    )
+    expect(sanitized).not.toContain("/srv")
+    expect(sanitized).not.toContain("/data")
+    expect(sanitized).not.toContain("/workspace")
+    expect(sanitized).not.toContain("/app")
+    expect(sanitized).toContain("[path]")
+    expect(sanitizeDiagnosticText("/api/data/status")).toBe("/api/data/status")
+  })
+
   it("re-applies filters to persisted events before export", () => {
     const event: DiagnosticEvent = {
       id: "event-1",

@@ -40,6 +40,7 @@ import {
   ATTACHMENT_LIMITS,
   attachmentCharCount,
   attachmentKindLabel,
+  attachmentTextLimit,
   composeAttachmentFailureNotice,
   composeMessageText,
   formatAttachmentSize,
@@ -697,7 +698,6 @@ function AssistantPanelBody({
         const accepted: AssistantAttachment[] = []
         const failures: string[] = []
         let count = attachmentsRef.current.length
-        let chars = attachmentCharCount(attachmentsRef.current)
         for (const file of files) {
           if (count >= ATTACHMENT_LIMITS.maxFiles) {
             failures.push(`一次最多 ${ATTACHMENT_LIMITS.maxFiles} 个附件`)
@@ -705,12 +705,18 @@ function AssistantPanelBody({
           }
           try {
             const parsed = await readAttachment(file)
-            const nextChars = chars + (parsed.text?.length ?? 0)
-            if (nextChars > ATTACHMENT_LIMITS.maxTextCharsTotal) {
-              failures.push(`${parsed.name} 超出本轮文本上限`)
+            const pending = [...attachmentsRef.current, ...accepted, parsed]
+            const limit = attachmentTextLimit(pending)
+            const nextChars = attachmentCharCount(pending)
+            if (nextChars > limit) {
+              const message = `${parsed.name} 使本轮附件文本达到 ${nextChars} 字符，超过本轮 ${limit} 字符上限。`
+              failures.push(
+                limit === ATTACHMENT_LIMITS.maxNetlistCharsTotal
+                  ? `netlist-limit：${message}`
+                  : message
+              )
               continue
             }
-            chars = nextChars
             count += 1
             accepted.push(parsed)
           } catch (error) {

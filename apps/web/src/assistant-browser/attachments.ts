@@ -6,6 +6,7 @@
  * is uploaded anywhere until the user submits the turn.
  */
 
+import { NETLIST_MAX_COMPONENTS, NETLIST_MAX_INSTANCES } from "../../../../packages/core/src/web.js"
 import { randomId } from "./ids.js"
 
 export type AssistantAttachmentKind = "text" | "pdf" | "spreadsheet" | "image"
@@ -43,6 +44,8 @@ export const ATTACHMENT_LIMITS = {
 const SPREADSHEET_MAX_UNCOMPRESSED_BYTES = 8 * 1024 * 1024
 /** Extracted page text is held in memory at once, so pages are bounded. */
 const PDF_MAX_PAGES = 40
+/** A single page can still be arbitrarily large inside pdf.js; bound wall time. */
+const PDF_PAGE_TIMEOUT_MS = 15_000
 
 export const ATTACHMENT_ACCEPT =
   ".md,.markdown,.mdx,.txt,.csv,.tsv,.json,.jsonl,.yaml,.yml,.xml,.log,.net,.enet,.cir,.sp,.spice,.xlsx,.xlsm,.pdf,.png,.jpg,.jpeg,.webp,.gif"
@@ -101,10 +104,17 @@ const IMAGE_EXTENSIONS = new Map([
 ])
 
 export class AssistantAttachmentError extends Error {
-  constructor(message: string) {
+  readonly code: string | undefined
+
+  constructor(message: string, code?: string) {
     super(message)
     this.name = "AssistantAttachmentError"
+    this.code = code
   }
+}
+
+function netlistLimitError(message: string): AssistantAttachmentError {
+  return new AssistantAttachmentError(`netlist-limit：${message}`, "netlist-limit")
 }
 
 function extensionOf(name: string): string {
@@ -418,7 +428,18 @@ function buildPassiveGroup(args: {
   }
 }
 
-function formatEasyEdaNetlist(raw: string): string | null {
+function formatGroupLine(group: NetlistGroup): string {
+  const parts = [`- ${group.label}`]
+  if (!group.passive && group.footprint) parts.push(`封装 ${group.footprint}`)
+  parts.push(`数量 ${group.count}`)
+  if (group.designators.length > 0) parts.push(`位号 ${group.designators.join(",")}`)
+  if (group.partNumbers.length > 0) parts.push(`参考料号 ${group.partNumbers.join(", ")}`)
+  if (group.missing.length > 0) parts.push(`参数未提供 ${group.missing.join("/")}`)
+  if (!group.passive && group.description) parts.push(group.description.slice(0, 160))
+  return parts.join(" | ")
+}
+
+function formatEasyEdaNetlist(raw: string, limit: number): string | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -428,9 +449,27 @@ function formatEasyEdaNetlist(raw: string): string | null {
   const root = asObject(parsed)
   const components = asObject(root?.components)
   if (!components) return null
+  const entries = Object.values(components)
+  if (entries.length > NETLIST_MAX_INSTANCES) {
+    throw netlistLimitError(
+      `EasyEDA 网表器件数 ${entries.length} 超过上限 ${NETLIST_MAX_INSTANCES}。`
+    )
+  }
   const groups = new Map<string, NetlistGroup>()
+  const lineLengths = new Map<NetlistGroup, number>()
+  let totalLineChars = 0
   let componentCount = 0
-  for (const rawComponent of Object.values(components)) {
+  const headerFor = (count: number) => `EasyEDA 网表（${count} 个器件，按关键参数/型号合并）：`
+  const checkBudget = () => {
+    const header = headerFor(componentCount)
+    const total = header.length + 1 + totalLineChars + Math.max(0, groups.size - 1)
+    if (total > limit) {
+      throw netlistLimitError(
+        `网表文本至少 ${total} 字符，超过单文件 ${limit} 字符上限；请拆分网表后重试。`
+      )
+    }
+  }
+  for (const rawComponent of entries) {
     const props = asObject(asObject(rawComponent)?.props)
     if (!props) continue
     const designator = stringField(props, "Designator")
@@ -470,37 +509,46 @@ function formatEasyEdaNetlist(raw: string): string | null {
     }
     const existing = groups.get(key)
     if (existing) {
+      const previousLength = lineLengths.get(existing) ?? 0
       existing.count += 1
       if (designator) existing.designators.push(designator)
       for (const partNumber of group.partNumbers) {
         if (!existing.partNumbers.includes(partNumber)) existing.partNumbers.push(partNumber)
       }
+      const nextLength = formatGroupLine(existing).length
+      lineLengths.set(existing, nextLength)
+      totalLineChars += nextLength - previousLength
     } else {
+      if (groups.size >= NETLIST_MAX_COMPONENTS) {
+        throw netlistLimitError(
+          `EasyEDA 网表候选数 ${groups.size + 1} 超过上限 ${NETLIST_MAX_COMPONENTS}。`
+        )
+      }
       groups.set(key, group)
+      const lineLength = formatGroupLine(group).length
+      lineLengths.set(group, lineLength)
+      totalLineChars += lineLength
     }
     componentCount += 1
+    if (componentCount > NETLIST_MAX_INSTANCES) {
+      throw netlistLimitError(
+        `EasyEDA 网表器件数 ${componentCount} 超过上限 ${NETLIST_MAX_INSTANCES}。`
+      )
+    }
+    checkBudget()
   }
   if (groups.size === 0) return null
-  const lines = [...groups.values()].map((group) => {
-    const parts = [`- ${group.label}`]
-    if (!group.passive && group.footprint) parts.push(`封装 ${group.footprint}`)
-    parts.push(`数量 ${group.count}`)
-    if (group.designators.length > 0) parts.push(`位号 ${group.designators.join(",")}`)
-    if (group.partNumbers.length > 0) parts.push(`参考料号 ${group.partNumbers.join(", ")}`)
-    if (group.missing.length > 0) parts.push(`参数未提供 ${group.missing.join("/")}`)
-    if (!group.passive && group.description) parts.push(group.description.slice(0, 160))
-    return parts.join(" | ")
-  })
-  return `EasyEDA 网表（${componentCount} 个器件，按关键参数/型号合并）：\n${lines.join("\n")}`
+  const lines = [...groups.values()].map(formatGroupLine)
+  return `${headerFor(componentCount)}\n${lines.join("\n")}`
 }
 
 async function readNetlistText(file: File, limit: number) {
   const raw = await file.text()
   if (extensionOf(file.name) === "enet") {
-    const formatted = formatEasyEdaNetlist(raw)
+    const formatted = formatEasyEdaNetlist(raw, limit)
     if (formatted) {
       if (formatted.length > limit) {
-        throw new AssistantAttachmentError(
+        throw netlistLimitError(
           `网表文本 ${formatted.length} 字符，超过单文件 ${limit} 字符上限；请拆分网表后重试。`
         )
       }
@@ -508,7 +556,7 @@ async function readNetlistText(file: File, limit: number) {
     }
   }
   if (raw.length > limit) {
-    throw new AssistantAttachmentError(
+    throw netlistLimitError(
       `网表文本 ${raw.length} 字符，超过单文件 ${limit} 字符上限；请拆分网表后重试。`
     )
   }
@@ -518,30 +566,39 @@ async function readNetlistText(file: File, limit: number) {
 /**
  * Sum the unpacked sizes of the workbook parts the parser will inflate.
  *
- * Reads the zip central directory only, so it costs one pass over the file
- * and no decompression. A directory that cannot be read, and a zip64 archive
- * whose real sizes live outside the 32-bit fields, return -1: the parser would
- * have to buffer the whole file, which is exactly what this check refuses.
+ * Mirrors fflate's async `unzip` selection because that is what the parser
+ * calls: the *last* end-of-directory signature in the final 65558 bytes wins,
+ * the entry count comes from the "entries on this disk" field, and a zip64
+ * locator switches fflate to a zip64 directory we deliberately refuse to walk.
+ * A directory that cannot be read or that disagrees with the parser returns
+ * -1: the caller refuses the archive instead of guessing.
  */
 function spreadsheetUncompressedBytes(bytes: Uint8Array): number {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const earliest = Math.max(0, bytes.length - 0xffff - 22)
+  if (bytes.length < 22) return -1
   let endOfDirectory = -1
-  for (let offset = bytes.length - 22; offset >= earliest; offset -= 1) {
+  for (let offset = bytes.length - 22; offset >= 0; offset -= 1) {
+    if (bytes.length - offset > 65558) break
     if (view.getUint32(offset, true) !== 0x06054b50) continue
-    // A comment can carry a forged end-of-directory record. Only the record
-    // whose comment ends exactly at the end of the file describes this archive;
-    // accepting any later signature would let such a record claim zero entries
-    // and report a bogus total.
-    if (offset + 22 + view.getUint16(offset + 20, true) !== bytes.length) continue
     endOfDirectory = offset
     break
   }
   if (endOfDirectory < 0) return -1
-  const count = view.getUint16(endOfDirectory + 10, true)
+  // fflate switches to the zip64 directory when this locator sits right
+  // before the EOCD; refusing keeps our count from disagreeing with it.
+  if (endOfDirectory >= 20 && view.getUint32(endOfDirectory - 20, true) === 0x07064b50) {
+    return -1
+  }
+  // fflate reads the "entries on this disk" field (offset + 8), not the
+  // "total entries" field at offset + 10. A forged mismatch between the two
+  // must not make this scan count zero while the parser walks the directory.
+  const entriesOnDisk = view.getUint16(endOfDirectory + 8, true)
+  const totalEntries = view.getUint16(endOfDirectory + 10, true)
   // 0xffff is the zip64 saturation marker, not a count: the real total lives
   // in the zip64 end-of-directory record this scan deliberately does not walk.
-  if (count === 0xffff) return -1
+  if (entriesOnDisk === 0xffff || totalEntries === 0xffff) return -1
+  if (entriesOnDisk !== totalEntries) return -1
+  const count = entriesOnDisk
   const directorySize = view.getUint32(endOfDirectory + 12, true)
   let offset = view.getUint32(endOfDirectory + 16, true)
   if (offset + directorySize > bytes.length) return -1
@@ -552,20 +609,27 @@ function spreadsheetUncompressedBytes(bytes: Uint8Array): number {
     // -1 into a refusal instead of letting the parser inflate the archive.
     if (offset + 46 > bytes.length) return -1
     if (view.getUint32(offset, true) !== 0x02014b50) return -1
+    const compressed = view.getUint32(offset + 20, true)
     const uncompressed = view.getUint32(offset + 24, true)
     const nameLength = view.getUint16(offset + 28, true)
     const extraLength = view.getUint16(offset + 30, true)
     const commentLength = view.getUint16(offset + 32, true)
+    const nextOffset = offset + 46 + nameLength + extraLength + commentLength
+    if (nextOffset > bytes.length) return -1
     const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength))
     // Count exactly what the parser inflates: every XML part of the package,
     // wherever its relationships point. Counting only `xl/worksheets/` would let
     // a spec-legal sheet elsewhere in the package — or any other XML part —
     // expand into memory uninspected.
     if (name.endsWith(".xml") || name.endsWith(".xml.rels")) {
-      if (uncompressed === 0xffffffff) return -1
-      total += uncompressed
+      if (uncompressed === 0xffffffff || compressed === 0xffffffff) return -1
+      // Deflate allocates the declared uncompressed size; a stored entry
+      // copies its compressed bytes. Counting the larger covers both without
+      // trusting a forged size field pair.
+      total += Math.max(uncompressed, compressed)
+      if (!Number.isSafeInteger(total)) return -1
     }
-    offset += 46 + nameLength + extraLength + commentLength
+    offset = nextOffset
   }
   return total
 }
@@ -593,57 +657,154 @@ async function readSpreadsheet(file: File, limit: number) {
     )
   }
   const lines: string[] = []
-  let chars = 0
-  let exhausted = false
-  for (const sheet of sheets) {
-    lines.push(`## 工作表：${sheet.sheet}`)
-    chars += sheet.sheet.length + 8
-    for (const row of sheet.data) {
+  let bodyChars = 0
+  let exhaustedAt: {
+    sheetIndex: number
+    rowIndex: number
+    rowIncluded: boolean
+  } | null = null
+  const pushLine = (line: string) => {
+    bodyChars += line.length + (lines.length > 0 ? 1 : 0)
+    lines.push(line)
+  }
+  for (let sheetIndex = 0; sheetIndex < sheets.length; sheetIndex += 1) {
+    const sheet = sheets[sheetIndex]
+    if (!sheet) continue
+    pushLine(`## 工作表：${sheet.sheet}`)
+    let stopped = false
+    for (let rowIndex = 0; rowIndex < sheet.data.length; rowIndex += 1) {
+      const row = sheet.data[rowIndex]
+      if (!row) continue
       const rendered = row.map(formatCell).join("\t")
       if (rendered.trim().length === 0) continue
-      lines.push(rendered)
-      chars += rendered.length + 1
-      if (chars > limit) {
-        exhausted = true
+      const rowStart = bodyChars + (lines.length > 0 ? 1 : 0)
+      pushLine(rendered)
+      if (bodyChars > limit) {
+        exhaustedAt = { sheetIndex, rowIndex, rowIncluded: rowStart < limit }
+        stopped = true
         break
       }
     }
-    if (exhausted) break
-    lines.push("")
+    if (stopped) break
+    pushLine("")
   }
-  return capText(lines.join("\n").trimEnd(), limit)
+  const capped = capText(lines.join("\n").trimEnd(), limit)
+  const unprocessed: string[] = []
+  if (exhaustedAt) {
+    const stoppedSheet = sheets[exhaustedAt.sheetIndex]
+    if (stoppedSheet) {
+      const sheetName = stoppedSheet.sheet
+      const rowNumber = exhaustedAt.rowIndex + 1
+      if (exhaustedAt.rowIncluded) {
+        unprocessed.push(`工作表“${sheetName}”第 ${rowNumber} 行尾部`)
+        const remainingStart = rowNumber + 1
+        if (remainingStart <= stoppedSheet.data.length) {
+          unprocessed.push(
+            `工作表“${sheetName}”第 ${remainingStart}-${stoppedSheet.data.length} 行`
+          )
+        }
+      } else if (rowNumber <= stoppedSheet.data.length) {
+        unprocessed.push(`工作表“${sheetName}”第 ${rowNumber}-${stoppedSheet.data.length} 行`)
+      }
+    }
+    for (let sheetIndex = exhaustedAt.sheetIndex + 1; sheetIndex < sheets.length; sheetIndex += 1) {
+      const sheet = sheets[sheetIndex]
+      if (!sheet) continue
+      const rowCount = sheet.data.length
+      unprocessed.push(
+        rowCount > 0 ? `工作表“${sheet.sheet}”第 1-${rowCount} 行` : `工作表“${sheet.sheet}”`
+      )
+    }
+  } else if (capped.truncated) {
+    unprocessed.push(`超出 ${limit} 字符上限后的文本`)
+  }
+  return { ...capped, truncated: capped.truncated || exhaustedAt !== null, unprocessed }
+}
+
+class PdfPageTimeoutError extends Error {
+  constructor() {
+    super("PDF page extraction timed out")
+    this.name = "PdfPageTimeoutError"
+  }
+}
+
+function releasePdf(pdf: object): void {
+  if ("destroy" in pdf && typeof pdf.destroy === "function") {
+    void pdf.destroy()
+  }
 }
 
 async function readPdf(file: File, limit: number) {
   const { extractText, getDocumentProxy } = await import("unpdf")
   const bytes = new Uint8Array(await file.arrayBuffer())
-  let pdf: Awaited<ReturnType<typeof getDocumentProxy>>
-  try {
-    pdf = await getDocumentProxy(bytes)
-  } catch (error) {
+  const pdf = await getDocumentProxy(bytes).catch((error: unknown) => {
     throw new AssistantAttachmentError(
       `无法解析 PDF：${error instanceof Error ? error.message : "文件已损坏"}`
     )
-  }
+  })
   const totalPages = pdf.numPages
   const chunks: string[] = []
   let extracted = 0
   let lastPage = 0
   let stoppedByLimit = false
+  let partialPage = false
+  let timedOutPage: number | null = null
+  const maxParsedPage = Math.min(totalPages, PDF_MAX_PAGES)
+  const extractPage = async (page: number): Promise<string> => {
+    const extraction = Promise.resolve(
+      extractText(pdf, {
+        pages: [page],
+        mergePages: true,
+      })
+    ).then(
+      (result) => ({ ok: true as const, text: result.text }),
+      (error: unknown) => ({ ok: false as const, error })
+    )
+    const timeout = Promise.withResolvers<{ ok: "timeout" }>()
+    const timer = setTimeout(() => timeout.resolve({ ok: "timeout" }), PDF_PAGE_TIMEOUT_MS)
+    try {
+      const outcome = await Promise.race([extraction, timeout.promise])
+      if (outcome.ok === "timeout") throw new PdfPageTimeoutError()
+      if (!outcome.ok) throw outcome.error
+      return outcome.text
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   try {
     // One page per call: a generated PDF can carry a very compressible text
     // stream, and inflating every selected page at once would materialize the
     // whole document before the character cap could stop it.
-    for (let page = 1; page <= Math.min(totalPages, PDF_MAX_PAGES); page += 1) {
-      const result = (await extractText(pdf, {
-        pages: [page],
-        mergePages: true,
-      })) as { totalPages: number; text: string }
-      const text = result.text.trim()
+    for (let page = 1; page <= maxParsedPage; page += 1) {
+      let text: string
+      try {
+        text = (await extractPage(page)).trim()
+      } catch (error) {
+        if (error instanceof PdfPageTimeoutError) {
+          timedOutPage = page
+          break
+        }
+        throw error
+      }
       if (text.length === 0) continue
       const marker = `## 第 ${page} 页`
-      chunks.push(`${marker}\n${text}`)
-      extracted += text.length + marker.length
+      const block = `${marker}\n${text}`
+      const separator = chunks.length > 0 ? 1 : 0
+      const remaining = limit - extracted - separator
+      if (block.length > remaining) {
+        // Keep only the prefix that fits before the cap: the rest of this page
+        // is reported as unprocessed instead of being held in memory.
+        if (remaining > marker.length + 1) {
+          chunks.push(block.slice(0, remaining))
+          extracted += remaining + separator
+          lastPage = page
+          partialPage = true
+        }
+        stoppedByLimit = true
+        break
+      }
+      chunks.push(block)
+      extracted += block.length + separator
       lastPage = page
       if (extracted >= limit) {
         stoppedByLimit = true
@@ -657,17 +818,30 @@ async function readPdf(file: File, limit: number) {
   } finally {
     // unpdf types the proxy without pdfjs' destroy; releasing the worker
     // document is still required after a bounded read.
-    void (pdf as unknown as { destroy?: () => Promise<void> }).destroy?.()
+    releasePdf(pdf)
   }
   const body = chunks.join("\n").trim()
   if (body.length === 0) {
+    if (timedOutPage !== null) {
+      throw new AssistantAttachmentError(
+        `PDF 第 ${timedOutPage} 页解析超时，未能提取文本；请拆分或另存后再试。`
+      )
+    }
     throw new AssistantAttachmentError(
       "该 PDF 没有可提取的文本层（可能是扫描件），当前不支持 OCR。"
     )
   }
-  const maxParsedPage = Math.min(totalPages, PDF_MAX_PAGES)
   const unprocessed: string[] = []
-  if (stoppedByLimit && lastPage < maxParsedPage) {
+  if (timedOutPage !== null) {
+    unprocessed.push(`第 ${timedOutPage} 页（解析超时）`)
+    if (timedOutPage < maxParsedPage) {
+      unprocessed.push(
+        timedOutPage + 1 === maxParsedPage
+          ? `第 ${maxParsedPage} 页`
+          : `第 ${timedOutPage + 1}-${maxParsedPage} 页`
+      )
+    }
+  } else if (stoppedByLimit && lastPage < maxParsedPage) {
     unprocessed.push(
       lastPage + 1 === maxParsedPage
         ? `第 ${maxParsedPage} 页`
@@ -677,22 +851,34 @@ async function readPdf(file: File, limit: number) {
   if (totalPages > PDF_MAX_PAGES) {
     unprocessed.push(`第 ${PDF_MAX_PAGES + 1}-${totalPages} 页`)
   }
-  const headerParts = [`共 ${totalPages} 页`]
-  if (totalPages > PDF_MAX_PAGES && !stoppedByLimit) {
-    headerParts.push(`仅解析前 ${PDF_MAX_PAGES} 页，未处理：${unprocessed.join("、")}`)
-  } else if (unprocessed.length > 0) {
-    headerParts.push(`未处理：${unprocessed.join("、")}`)
+  if (stoppedByLimit && partialPage && lastPage > 0) {
+    const tail = `第 ${lastPage} 页尾部`
+    if (!unprocessed.includes(tail)) unprocessed.push(tail)
   }
-  const header = `（${headerParts.join("；")}）`
-  const capped = capText(`${header}\n${body}`, limit)
-  if (capped.truncated) {
-    if (!stoppedByLimit || lastPage >= maxParsedPage) {
+  const buildHeader = () => {
+    const headerParts = [`共 ${totalPages} 页`]
+    if (timedOutPage !== null) headerParts.push(`第 ${timedOutPage} 页解析超时`)
+    if (totalPages > PDF_MAX_PAGES && !stoppedByLimit && timedOutPage === null) {
+      headerParts.push(`仅解析前 ${PDF_MAX_PAGES} 页，未处理：${unprocessed.join("、")}`)
+    } else if (unprocessed.length > 0) {
+      headerParts.push(`未处理：${unprocessed.join("、")}`)
+    }
+    return `（${headerParts.join("；")}）`
+  }
+  let header = buildHeader()
+  let capped = capText(`${header}\n${body}`, limit)
+  if (capped.truncated && !stoppedByLimit) {
+    if (lastPage > 0) {
+      unprocessed.push(`第 ${lastPage} 页尾部`)
+    } else {
       unprocessed.push(`超出 ${limit} 字符上限后的文本`)
     }
+    header = buildHeader()
+    capped = capText(`${header}\n${body}`, limit)
   }
   return {
     ...capped,
-    truncated: capped.truncated || totalPages > PDF_MAX_PAGES,
+    truncated: capped.truncated || totalPages > PDF_MAX_PAGES || timedOutPage !== null,
     unprocessed,
   }
 }
@@ -798,23 +984,29 @@ function attachmentBlock(attachment: AssistantAttachment): string {
  * attachment. Blocks are parsed back out for display, so this is the single
  * canonical serialization.
  */
-export function composeMessageText(
-  content: string,
-  attachments: readonly AssistantAttachment[]
-): string {
-  const totalChars = attachmentCharCount(attachments)
-  const limit = attachments.some(
+export function attachmentTextLimit(
+  attachments: readonly Pick<AssistantAttachment, "kind" | "name">[]
+): number {
+  const netlist = attachments.some(
     (attachment) =>
       attachment.kind === "pdf" ||
       attachment.kind === "spreadsheet" ||
       isNetlistName(attachment.name)
   )
-    ? ATTACHMENT_LIMITS.maxNetlistCharsTotal
-    : ATTACHMENT_LIMITS.maxTextCharsTotal
+  return netlist ? ATTACHMENT_LIMITS.maxNetlistCharsTotal : ATTACHMENT_LIMITS.maxTextCharsTotal
+}
+
+export function composeMessageText(
+  content: string,
+  attachments: readonly AssistantAttachment[]
+): string {
+  const totalChars = attachmentCharCount(attachments)
+  const limit = attachmentTextLimit(attachments)
   if (totalChars > limit) {
-    throw new AssistantAttachmentError(
-      `附件文本合计 ${totalChars} 字符，超过单条消息 ${limit} 字符上限；请移除部分附件后重试。`
-    )
+    const message = `附件文本合计 ${totalChars} 字符，超过单条消息 ${limit} 字符上限；请移除部分附件后重试。`
+    throw limit === ATTACHMENT_LIMITS.maxNetlistCharsTotal
+      ? netlistLimitError(message)
+      : new AssistantAttachmentError(message)
   }
   const blocks = attachments.map(attachmentBlock)
   return [content.trim(), ...blocks].filter((part) => part.length > 0).join("\n\n")

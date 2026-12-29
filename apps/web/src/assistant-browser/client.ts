@@ -326,7 +326,9 @@ function summaryForTool(tool: string, input: unknown): string {
     const pkg = asObject(args.package)
     const canvas = asObject(pkg.canvas)
     const fields = Array.isArray(pkg.fields) ? pkg.fields.length : 0
-    return `${String(pkg.name ?? "候选")} · ${String(canvas.width ?? "?")} × ${String(
+    const templateId = typeof args.templateId === "string" ? args.templateId.trim() : ""
+    const action = templateId ? `更新模板 ${templateId}` : "新建模板"
+    return `${action} · ${String(pkg.name ?? "候选")} · ${String(canvas.width ?? "?")} × ${String(
       canvas.height ?? "?"
     )} mm · ${fields} 个字段`
   }
@@ -343,7 +345,9 @@ function summaryForTool(tool: string, input: unknown): string {
     const lines = Array.isArray(args.lines) ? args.lines.length : 0
     const source =
       typeof args.source === "string" && args.source.trim() ? ` · ${args.source.trim()}` : ""
-    return `${String(args.name ?? "需求草稿")} · ${lines} 行${source}`
+    const demandId = typeof args.demandId === "string" ? args.demandId.trim() : ""
+    const action = demandId ? `更新需求草稿 ${demandId}` : "新建需求草稿"
+    return `${action} · ${String(args.name ?? "需求草稿")} · ${lines} 行${source}`
   }
   if (tool === NETLIST_CANDIDATE_TOOL) {
     const pkg = asObject(args.package)
@@ -1113,13 +1117,25 @@ export class BrowserAssistantClient implements AssistantClient {
     const messages = runtime.chat.messages.map((message, index) =>
       mapMessage(message, index, running, abortedMessageIds, retriedToolCalls)
     )
+    const now = Date.now()
+    const reviewable = approvals.filter(
+      (approval) =>
+        (approval.status === "pending" || approval.status === "failed") && approval.expiresAt > now
+    )
+    const expiredReviewable = approvals.filter(
+      (approval) =>
+        (approval.status === "pending" || approval.status === "failed") && approval.expiresAt <= now
+    )
+    // An expired approval can never be confirmed or retried, so its draft is
+    // dead weight in IndexedDB and must not be loaded back into the card.
+    await Promise.all(
+      expiredReviewable.map(async (approval) => this.deleteReviewDraftSerialized(approval.id))
+    )
     const reviewDrafts = new Map(
       await Promise.all(
-        approvals
-          .filter((approval) => approval.status === "pending" || approval.status === "failed")
-          .map(
-            async (approval) => [approval.id, await this.store.getReviewDraft(approval.id)] as const
-          )
+        reviewable.map(
+          async (approval) => [approval.id, await this.store.getReviewDraft(approval.id)] as const
+        )
       )
     )
     const usage = await this.store.getUsage()
@@ -1233,10 +1249,20 @@ export class BrowserAssistantClient implements AssistantClient {
 
   async saveConfig(input: AssistantConfigInput): Promise<AssistantConfigView> {
     const existing = await this.store.getProviderConfig()
+    const baseUrl = input.baseUrl.trim()
+    const apiKey = input.apiKey?.trim()
+    const canReuseKey = existing !== null && baseUrl === existing.baseUrl
+    if (existing !== null && existing.apiKey.length > 0 && !canReuseKey && !apiKey) {
+      throw new AssistantClientError(
+        "invalid-request",
+        "baseUrl 已更改，请重新输入 API Key 后再保存。",
+        false
+      )
+    }
     const config: BrowserProviderConfig = {
-      baseUrl: input.baseUrl.trim(),
+      baseUrl,
       model: input.model.trim(),
-      apiKey: input.apiKey?.trim() || existing?.apiKey || "",
+      apiKey: apiKey || (canReuseKey ? existing.apiKey : "") || "",
       maxTurnTokens: input.maxTurnTokens ?? null,
     }
     try {
@@ -1253,10 +1279,21 @@ export class BrowserAssistantClient implements AssistantClient {
 
   async testConfig(input?: AssistantConfigInput): Promise<AssistantConfigTestResult> {
     const existing = await this.store.getProviderConfig()
+    const baseUrl = input?.baseUrl.trim() || existing?.baseUrl || ""
+    const apiKey = input?.apiKey?.trim()
+    const canReuseKey = existing !== null && baseUrl === existing.baseUrl
+    if (existing !== null && existing.apiKey.length > 0 && !canReuseKey && !apiKey) {
+      return {
+        ok: false,
+        code: "invalid-request",
+        message: "baseUrl 已更改，请重新输入 API Key 后再测试连接。",
+        hint: "重新填写 API Key，或改回已保存的 baseUrl。",
+      }
+    }
     const config: BrowserProviderConfig = {
-      baseUrl: input?.baseUrl.trim() || existing?.baseUrl || "",
+      baseUrl,
       model: input?.model.trim() || existing?.model || "",
-      apiKey: input?.apiKey?.trim() || existing?.apiKey || "",
+      apiKey: apiKey || (canReuseKey ? existing.apiKey : "") || "",
       maxTurnTokens: input?.maxTurnTokens ?? existing?.maxTurnTokens ?? null,
     }
     const result = await testBrowserProvider(config)
@@ -1271,7 +1308,16 @@ export class BrowserAssistantClient implements AssistantClient {
   async listModels(input?: AssistantConfigInput): Promise<string[]> {
     const existing = await this.store.getProviderConfig()
     const baseUrl = input?.baseUrl.trim() || existing?.baseUrl || ""
-    const apiKey = input?.apiKey?.trim() || existing?.apiKey || ""
+    const apiKeyInput = input?.apiKey?.trim()
+    const canReuseKey = existing !== null && baseUrl === existing.baseUrl
+    if (existing !== null && existing.apiKey.length > 0 && !canReuseKey && !apiKeyInput) {
+      throw new AssistantClientError(
+        "invalid-request",
+        "baseUrl 已更改，请重新输入 API Key 后再读取模型列表。",
+        false
+      )
+    }
+    const apiKey = apiKeyInput || (canReuseKey ? existing.apiKey : "") || ""
     try {
       return await listBrowserModels({ baseUrl, apiKey })
     } catch (error) {
@@ -1498,7 +1544,18 @@ export class BrowserAssistantClient implements AssistantClient {
     // The UI shows an expired approval as expired, so the API must refuse it:
     // a write or print whose window closed must not run on a late click.
     if (approval.expiresAt <= Date.now()) {
-      await this.store.updateApproval(approvalId, { status: "expired" })
+      const expired = await this.store.updateApproval(approvalId, { status: "expired" }, "pending")
+      if (!expired) {
+        const current = await this.store.getApproval(approvalId)
+        if (!current) {
+          throw new AssistantClientError("approval-expired", "审批不存在或已过期。", false, 404)
+        }
+        // Another page already claimed it: report that outcome instead of
+        // overwriting a concurrent confirmation with "expired".
+        if (current.status !== "pending") {
+          return this.collectApprovals(conversationId, [current])[0]
+        }
+      }
       await this.deleteReviewDraftSerialized(approvalId)
       this.notify(conversationId)
       throw new AssistantClientError(
@@ -1556,27 +1613,26 @@ export class BrowserAssistantClient implements AssistantClient {
         // reach the tool through this registry instead of the arguments.
         setApprovalVerdicts(approval.toolCallId, verdicts)
       }
-      // Resuming the tool is a turn of its own: its job row must exist before the
-      // response can restart the stream, or a fast completion would settle the
-      // id the runtime still held and leave this run unclaimed forever. A step
-      // can pause on several approvals and the model resumes once, after the
-      // last response, so every confirmation after the first shares the row the
-      // first one opened; a row per confirmation would leave all but the last
-      // one running for good.
-      const resumed: BrowserJob | null =
-        approved && !this.activeJobs.has(conversationId)
-          ? {
-              id: createId(),
-              conversationId,
-              requestId: createId(),
-              tabId: this.tabId,
-              pageId: this.pageId,
-              status: "running",
-              startedAt: Date.now(),
-              settledAt: null,
-              errorCode: null,
-            }
-          : null
+      // Resuming the tool (whether approved or denied) is a turn of its own:
+      // its job row must exist before the response can restart the stream, or a
+      // fast completion would settle the id the runtime still held and leave
+      // this run unclaimed forever. A step can pause on several approvals and
+      // the model resumes once, after the last response, so every response after
+      // the first shares the row the first one opened; a row per confirmation
+      // would leave all but the last one running for good.
+      const resumed: BrowserJob | null = !this.activeJobs.has(conversationId)
+        ? {
+            id: createId(),
+            conversationId,
+            requestId: createId(),
+            tabId: this.tabId,
+            pageId: this.pageId,
+            status: "running",
+            startedAt: Date.now(),
+            settledAt: null,
+            errorCode: null,
+          }
+        : null
       if (resumed) {
         await this.store.saveJob(resumed)
         runtime.job.id = resumed.id
@@ -1596,7 +1652,7 @@ export class BrowserAssistantClient implements AssistantClient {
           await this.settleJob(conversationId, openJobId, "failed", "tool-error").catch(() => {})
         }
         await this.store
-          .updateApproval(approvalId, { status: "pending", result: null })
+          .updateApproval(approvalId, { status: "pending", result: null }, next.status)
           .catch(() => undefined)
         throw new AssistantClientError(
           "service-unavailable",
@@ -1651,7 +1707,16 @@ export class BrowserAssistantClient implements AssistantClient {
       return this.collectApprovals(conversationId, [approval])[0]
     }
     if (approval.expiresAt <= Date.now()) {
-      await this.store.updateApproval(approvalId, { status: "expired" })
+      const expired = await this.store.updateApproval(approvalId, { status: "expired" }, "failed")
+      if (!expired) {
+        const current = await this.store.getApproval(approvalId)
+        if (!current) {
+          throw new AssistantClientError("approval-expired", "审批不存在或已过期。", false, 404)
+        }
+        if (current.status !== "failed") {
+          return this.collectApprovals(conversationId, [current])[0]
+        }
+      }
       await this.deleteReviewDraftSerialized(approvalId)
       this.notify(conversationId)
       throw new AssistantClientError(
@@ -1709,11 +1774,15 @@ export class BrowserAssistantClient implements AssistantClient {
         output = await execute(approval.input, { toolCallId: retryCallId })
       } catch (error) {
         const message = error instanceof Error ? error.message : "重试失败。"
-        await this.store.updateApproval(approvalId, {
-          status: "failed",
-          result: message,
-          retried: false,
-        })
+        await this.store.updateApproval(
+          approvalId,
+          {
+            status: "failed",
+            result: message,
+            retried: false,
+          },
+          "confirmed"
+        )
         await this.store.addAudit({
           id: createId(),
           conversationId,
