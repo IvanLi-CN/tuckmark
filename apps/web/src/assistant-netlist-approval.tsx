@@ -8,6 +8,15 @@ import type {
 } from "@tuckmark/assistant"
 import { Check, ChevronLeft, ChevronRight, ListChecks, TriangleAlert, X } from "lucide-react"
 import React from "react"
+import {
+  isNetlistConflictAttention,
+  netlistComponentFieldConflicts,
+} from "../../../packages/core/src/web.js"
+import {
+  matchNetlistCandidate,
+  type NetlistMatchMaterial,
+  netlistBatchMatchMaterials,
+} from "./assistant-browser/netlist-approval.js"
 import { netlistReviewStorageKey } from "./assistant-browser/netlist-review-storage.js"
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
 import { Badge } from "./components/ui/badge.js"
@@ -145,6 +154,27 @@ function mergeMatch(
           ? right
           : left
   return { ...base, note: note ?? base.note }
+}
+
+function reconcileConflictAttention(
+  attention: readonly string[],
+  instances: readonly EditableInstance[],
+  packageName: string
+): string[] {
+  const base = attention.filter((entry) => !isNetlistConflictAttention(entry))
+  return [...base, ...netlistComponentFieldConflicts(packageName, instances)]
+}
+
+function recomputeMatch(
+  row: Pick<EditableCandidate, "fullName" | "packageName" | "match">,
+  fullName: string,
+  packageName: string,
+  materials: readonly NetlistMatchMaterial[]
+): AssistantNetlistCandidate["match"] {
+  if (fullName.trim() === row.fullName.trim() && packageName.trim() === row.packageName.trim()) {
+    return row.match
+  }
+  return matchNetlistCandidate({ fullName, packageName }, materials)
 }
 
 function isDecision(value: unknown): value is AssistantApprovalItemDecision {
@@ -288,12 +318,12 @@ function commonInstanceField(
 }
 
 function deriveInstanceName(instances: readonly EditableInstance[]): string {
-  return (
-    commonInstanceField(instances, "partName") ||
-    [commonInstanceField(instances, "value"), commonInstanceField(instances, "packageName")]
-      .filter((entry) => entry.length > 0)
-      .join("/")
-  )
+  const partName = commonInstanceField(instances, "partName")
+  if (partName) return partName
+  const value = commonInstanceField(instances, "value")
+  if (!value) return ""
+  const packageName = commonInstanceField(instances, "packageName")
+  return packageName ? `${value}/${packageName}` : value
 }
 
 function validateRows(
@@ -320,6 +350,16 @@ function validateRows(
   const seenDesignators = new Set<string>()
   const seenFullNames = new Map<string, string>()
   for (const row of selected) {
+    const conflicts = [
+      ...netlistComponentFieldConflicts(row.packageName, row.instances),
+      ...row.needsAttention.filter(isNetlistConflictAttention),
+    ]
+    const uniqueConflicts = [...new Set(conflicts)]
+    if (uniqueConflicts.length > 0) {
+      errors.push(
+        `候选 ${row.id} 存在未解决冲突：${uniqueConflicts.join("；")}。请修正或选择跳过。`
+      )
+    }
     const fullName = row.fullName.trim()
     if (!fullName) {
       errors.push(`候选 ${row.id} 缺少 fullName。`)
@@ -478,9 +518,13 @@ function parseStoredReview(
           parseMatch(candidate.match) ??
           parseMatch(batch.items.find((item) => item.id === originId)?.match) ??
           DEFAULT_MATCH,
-        needsAttention: Array.isArray(candidate.needsAttention)
-          ? candidate.needsAttention.filter((entry): entry is string => typeof entry === "string")
-          : [],
+        needsAttention: reconcileConflictAttention(
+          Array.isArray(candidate.needsAttention)
+            ? candidate.needsAttention.filter((entry): entry is string => typeof entry === "string")
+            : [],
+          instances,
+          candidate.packageName
+        ),
         evidence: Array.isArray(candidate.evidence)
           ? candidate.evidence.filter((entry): entry is string => typeof entry === "string")
           : [],
@@ -558,7 +602,9 @@ export function AssistantNetlistApproval({
   )
   const [error, setError] = React.useState<string | null>(null)
   const [cursor, setCursor] = React.useState(0)
+  const [focusRequest, setFocusRequest] = React.useState<string | null>(null)
   const sectionRef = React.useRef<HTMLElement | null>(null)
+  const knownMaterials = React.useMemo(() => netlistBatchMatchMaterials(batch), [batch])
   const onDraftChangeRef = React.useRef(onDraftChange)
   onDraftChangeRef.current = onDraftChange
   React.useEffect(() => {
@@ -587,7 +633,7 @@ export function AssistantNetlistApproval({
     setRows((current) =>
       current.map((row) => {
         if (row.id !== id) return row
-        const next = { ...row, ...patch }
+        let next: EditableCandidate = { ...row, ...patch }
         if (patch.designators !== undefined) {
           const designators = splitDesignators(patch.designators)
           const quantity = Number(next.quantity)
@@ -605,20 +651,30 @@ export function AssistantNetlistApproval({
           const total = quantities.every((entry) => Number.isSafeInteger(entry) && entry >= 1)
             ? quantities.reduce((sum, entry) => sum + entry, 0)
             : fallbackTotal
-          next.instances = instances
-          next.quantity = String(total)
+          next = { ...next, instances, quantity: String(total) }
         } else if (patch.quantity !== undefined) {
           const quantity = Number(patch.quantity)
           if (Number.isSafeInteger(quantity) && quantity >= row.instances.length) {
-            next.instances = createInstances(
-              splitDesignators(next.designators),
-              quantity,
-              next.packageName,
-              row.instances
-            )
+            next = {
+              ...next,
+              instances: createInstances(
+                splitDesignators(next.designators),
+                quantity,
+                next.packageName,
+                row.instances
+              ),
+            }
           }
         }
-        return next
+        return {
+          ...next,
+          needsAttention: reconcileConflictAttention(
+            row.needsAttention,
+            next.instances,
+            next.packageName
+          ),
+          match: recomputeMatch(row, next.fullName, next.packageName, knownMaterials),
+        }
       })
     )
     setError(null)
@@ -644,18 +700,22 @@ export function AssistantNetlistApproval({
           !previousFullName ||
           previousFullName === previousDerivedName ||
           namesMatch(previousFullName, previousDerivedName)
+        const fullName = fullNameShouldSync ? nextDerivedName : row.fullName
+        const packageName =
+          nextPackage &&
+          (!row.packageName.trim() ||
+            row.packageName.trim() === previousPackage ||
+            namesMatch(row.packageName, previousPackage))
+            ? nextPackage
+            : row.packageName
         return {
           ...row,
           instances,
           designators: instances.map((instance) => instance.designator.trim()).join(", "),
-          fullName: nextDerivedName && fullNameShouldSync ? nextDerivedName : row.fullName,
-          packageName:
-            nextPackage &&
-            (!row.packageName.trim() ||
-              row.packageName.trim() === previousPackage ||
-              namesMatch(row.packageName, previousPackage))
-              ? nextPackage
-              : row.packageName,
+          fullName,
+          packageName,
+          needsAttention: reconcileConflictAttention(row.needsAttention, instances, packageName),
+          match: recomputeMatch(row, fullName, packageName, knownMaterials),
           ...(quantityValid
             ? { quantity: String(quantities.reduce((sum, quantity) => sum + quantity, 0)) }
             : {}),
@@ -663,6 +723,13 @@ export function AssistantNetlistApproval({
       })
     )
     setError(null)
+  }
+
+  const requestRowFocus = (id: string, index: number) => {
+    setCursor(index)
+    const targetPage = Math.floor(index / PAGE_SIZE)
+    if (targetPage !== safePage) setPage(targetPage)
+    setFocusRequest(id)
   }
 
   const mergeWithPrevious = (index: number) => {
@@ -736,19 +803,39 @@ export function AssistantNetlistApproval({
       (reason) => reason.length > 0
     )
     const reason = [...new Set(reasons)].join("；")
+    const sameIdentity = previousFullName === rowFullName && previousPackage === rowPackage
+    const useRowIdentity =
+      rowFullName.length > 0 &&
+      (!previousFullName ||
+        (previousFullName !== rowFullName &&
+          previous.match.status !== "existing" &&
+          row.match.status === "existing"))
+    const mergedFullName = useRowIdentity ? rowFullName : previousFullName || rowFullName
+    const mergedPackage = previousPackage || rowPackage
+    const mergedMatch = sameIdentity
+      ? mergeMatch(previous.match, row.match)
+      : useRowIdentity
+        ? row.match
+        : previousFullName
+          ? previous.match
+          : row.match
     setRows((current) =>
       current
         .map((entry, entryIndex) =>
           entryIndex === index - 1
             ? {
                 ...entry,
-                fullName: previousFullName || rowFullName,
-                packageName: previousPackage || rowPackage,
+                fullName: mergedFullName,
+                packageName: mergedPackage,
                 description: mergeText(previous.description, row.description),
                 deviceDetails: mergeText(previous.deviceDetails, row.deviceDetails),
                 evidence: [...new Set([...previous.evidence, ...row.evidence])],
-                needsAttention: [...new Set([...previous.needsAttention, ...row.needsAttention])],
-                match: mergeMatch(previous.match, row.match),
+                needsAttention: reconcileConflictAttention(
+                  [...new Set([...previous.needsAttention, ...row.needsAttention])],
+                  instances,
+                  mergedPackage
+                ),
+                match: mergedMatch,
                 designators: designators.join(", "),
                 instances,
                 quantity: String(quantity),
@@ -760,6 +847,7 @@ export function AssistantNetlistApproval({
         )
         .filter((_, entryIndex) => entryIndex !== index)
     )
+    requestRowFocus(previous.id, index - 1)
     setError(null)
   }
 
@@ -814,9 +902,12 @@ export function AssistantNetlistApproval({
         instances: [instance],
         quantity: String(quantity),
         inboundQuantity: "",
+        needsAttention: reconcileConflictAttention(row.needsAttention, [instance], row.packageName),
       }
     })
     setRows((current) => [...current.slice(0, index), ...parts, ...current.slice(index + 1)])
+    const first = parts[0]
+    if (first) requestRowFocus(first.id, index)
     setError(null)
   }
 
@@ -882,7 +973,6 @@ export function AssistantNetlistApproval({
     onConfirm(verdicts)
   }
 
-  const [focusRequest, setFocusRequest] = React.useState<string | null>(null)
   React.useEffect(() => {
     if (!focusRequest) return
     const row = Array.from(
@@ -897,10 +987,7 @@ export function AssistantNetlistApproval({
     const next = Math.max(0, Math.min(rows.length - 1, index))
     const target = rows[next]
     if (!target) return
-    setCursor(next)
-    const targetPage = Math.floor(next / PAGE_SIZE)
-    if (targetPage !== safePage) setPage(targetPage)
-    setFocusRequest(target.id)
+    requestRowFocus(target.id, next)
   }
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {

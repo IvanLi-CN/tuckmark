@@ -47,9 +47,9 @@ type DemandLineDraft = {
   id?: string
   materialId: string
   fullName: string
-  packageName: string
-  description: string
-  deviceDetails: string
+  packageName?: string
+  description?: string
+  deviceDetails?: string
   baseQuantity: string
   quantityOverridden: boolean
   requiredQuantity: string
@@ -92,9 +92,6 @@ function createEmptyDemandDraft(): DemandDraftState {
       {
         materialId: "",
         fullName: "",
-        packageName: "",
-        description: "",
-        deviceDetails: "",
         baseQuantity: "1",
         quantityOverridden: false,
         requiredQuantity: "1",
@@ -112,7 +109,7 @@ function demandToDraft(demand: InventoryDemand): DemandDraftState {
       id: line.id,
       materialId: line.materialId ?? "",
       fullName: line.fullName,
-      packageName: line.packageName ?? "",
+      packageName: line.packageName,
       description: line.description,
       deviceDetails: line.deviceDetails,
       baseQuantity: String(line.baseQuantity),
@@ -337,9 +334,9 @@ export default function WorkbenchInventoryDemands({
           id: line.id,
           materialId: line.materialId || null,
           fullName,
-          packageName: line.packageName.trim() || undefined,
-          description: line.description,
-          deviceDetails: line.deviceDetails,
+          ...(line.packageName === undefined ? {} : { packageName: line.packageName.trim() }),
+          ...(line.description === undefined ? {} : { description: line.description }),
+          ...(line.deviceDetails === undefined ? {} : { deviceDetails: line.deviceDetails }),
           baseQuantity,
           quantityOverridden: line.quantityOverridden,
           ...(line.quantityOverridden
@@ -859,9 +856,6 @@ export default function WorkbenchInventoryDemands({
                         {
                           materialId: "",
                           fullName: "",
-                          packageName: "",
-                          description: "",
-                          deviceDetails: "",
                           baseQuantity: "1",
                           quantityOverridden: false,
                           requiredQuantity: "1",
@@ -920,7 +914,7 @@ export default function WorkbenchInventoryDemands({
                       <Label htmlFor={`demand-line-package-${index}`}>封装</Label>
                       <Input
                         id={`demand-line-package-${index}`}
-                        value={line.packageName}
+                        value={line.packageName ?? ""}
                         onChange={(event) =>
                           updateDraftLine(index, { packageName: event.target.value })
                         }

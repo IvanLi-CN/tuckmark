@@ -244,6 +244,181 @@ describe("AssistantNetlistApproval", () => {
     expect(document.querySelectorAll('input[aria-label$="fullName"]')).toHaveLength(2)
   })
 
+  it("merges normalized-equivalent names with a consistent match and keeps focus", async () => {
+    const left = candidate({
+      id: "c1",
+      fullName: "10k/0402",
+      match: {
+        status: "new",
+        materialId: null,
+        currentQuantity: null,
+        packageName: null,
+        note: null,
+      },
+    })
+    const right = candidate({
+      id: "c2",
+      fullName: "10kΩ/0402",
+      designators: ["R2"],
+      instances: [
+        {
+          designator: "R2",
+          partName: "",
+          value: "10k",
+          packageName: "0402",
+          quantity: 1,
+          evidence: ["board.enet · line 2"],
+        },
+      ],
+      match: {
+        status: "existing",
+        materialId: "material-1",
+        currentQuantity: 5,
+        packageName: "0402",
+        note: null,
+      },
+    })
+    const drafts: { rows: readonly DraftRow[] }[] = []
+    await render(
+      <AssistantNetlistApproval
+        batch={batch({
+          items: [left, right],
+          coverage: {
+            format: "enet",
+            formatConfidence: 1,
+            instanceCount: 2,
+            componentCount: 2,
+            declaredCount: 2,
+            partial: false,
+            unprocessed: [],
+          },
+        })}
+        onConfirm={vi.fn()}
+        onDraftChange={(draft) => {
+          drafts.push(draft)
+        }}
+      />
+    )
+    await click(buttonWithText("合并到上一行", true))
+    const merged = drafts[drafts.length - 1]?.rows[0]
+    if (!merged) throw new Error("missing merged row")
+    expect(merged.fullName).toBe("10kΩ/0402")
+    expect(merged.match).toMatchObject({
+      status: "existing",
+      materialId: "material-1",
+      currentQuantity: 5,
+    })
+    expect(document.activeElement?.getAttribute("data-netlist-row")).toBe("c1")
+  })
+
+  it("recomputes match and currentQuantity after fullName edits", async () => {
+    const drafts: { rows: readonly DraftRow[] }[] = []
+    await render(
+      <AssistantNetlistApproval
+        batch={batch()}
+        onConfirm={vi.fn()}
+        onDraftChange={(draft) => {
+          drafts.push(draft)
+        }}
+      />
+    )
+    expect(document.body.textContent).toContain("库存已有")
+    expect(document.body.textContent).toContain("在库 5")
+    const nameInput = document.querySelector('input[aria-label="候选 c1 fullName"]')
+    if (!(nameInput instanceof HTMLInputElement)) throw new Error("missing name input")
+    await typeInto(nameInput, "20kΩ/0402")
+    expect(document.body.textContent).toContain("库存没有")
+    expect(document.body.textContent).not.toContain("在库 5")
+    expect(drafts[drafts.length - 1]?.rows[0]?.match).toMatchObject({
+      status: "new",
+      materialId: null,
+      currentQuantity: null,
+    })
+    await typeInto(nameInput, "10kΩ/0402")
+    expect(document.body.textContent).toContain("库存已有")
+    expect(document.body.textContent).toContain("在库 5")
+    expect(drafts[drafts.length - 1]?.rows[0]?.match).toMatchObject({
+      status: "existing",
+      materialId: "material-1",
+      currentQuantity: 5,
+    })
+  })
+
+  it("blocks unresolved conflicts for both actions and allows skipping the row", async () => {
+    const conflicting = candidate({
+      id: "c1",
+      quantity: 2,
+      designators: ["R1", "R2"],
+      needsAttention: ["实例值冲突：10k、20k"],
+      instances: [
+        {
+          designator: "R1",
+          partName: "",
+          value: "10k",
+          packageName: "0402",
+          quantity: 1,
+          evidence: [],
+        },
+        {
+          designator: "R2",
+          partName: "",
+          value: "20k",
+          packageName: "0402",
+          quantity: 1,
+          evidence: [],
+        },
+      ],
+    })
+    const healthy = candidate({
+      id: "c2",
+      fullName: "100nF/0402",
+      designators: ["R3"],
+      instances: [
+        {
+          designator: "R3",
+          partName: "",
+          value: "100nF",
+          packageName: "0402",
+          quantity: 1,
+          evidence: [],
+        },
+      ],
+      needsAttention: [],
+    })
+    const onConfirm = vi.fn()
+    await render(
+      <AssistantNetlistApproval
+        batch={batch({
+          items: [conflicting, healthy],
+          coverage: {
+            format: "enet",
+            formatConfidence: 1,
+            instanceCount: 3,
+            componentCount: 2,
+            declaredCount: 3,
+            partial: false,
+            unprocessed: [],
+          },
+        })}
+        onConfirm={onConfirm}
+      />
+    )
+    await click(buttonWithText("生成需求草稿"))
+    expect(document.body.textContent).toContain("存在未解决冲突")
+    await click(buttonWithText("写入库存物料"))
+    expect(onConfirm).not.toHaveBeenCalled()
+    const skip = document.querySelector('button[aria-label="候选 c1 跳过"]')
+    if (!(skip instanceof HTMLButtonElement)) throw new Error("missing skip button")
+    await click(skip)
+    await click(buttonWithText("生成需求草稿"))
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    const verdicts = onConfirm.mock.calls[0]?.[0] as
+      | readonly { itemId: string; decision: string }[]
+      | undefined
+    expect(verdicts?.find((verdict) => verdict.itemId === "c1")?.decision).toBe("skip")
+    expect(verdicts?.find((verdict) => verdict.itemId === "c2")?.decision).toBe("add")
+  })
+
   it("syncs fullName when an instance edit matches the normalized name", async () => {
     await render(<AssistantNetlistApproval batch={batch()} onConfirm={vi.fn()} />)
     const summary = Array.from(document.querySelectorAll("summary")).find((entry) =>
@@ -257,6 +432,84 @@ describe("AssistantNetlistApproval", () => {
     const nameInput = document.querySelector('input[aria-label="候选 c1 fullName"]')
     if (!(nameInput instanceof HTMLInputElement)) throw new Error("missing name input")
     expect(nameInput.value).toBe("20k/0402")
+    expect(document.body.textContent).toContain("库存没有")
+  })
+
+  it("derives fullName only from value or partName and clears it when fields are cleared", async () => {
+    await render(<AssistantNetlistApproval batch={batch()} onConfirm={vi.fn()} />)
+    const summary = Array.from(document.querySelectorAll("summary")).find((entry) =>
+      entry.textContent?.includes("说明与证据")
+    )
+    if (!summary) throw new Error("missing details summary")
+    await click(summary)
+    const valueInput = document.querySelector('input[aria-label="候选 c1 实例 1 值"]')
+    const partInput = document.querySelector('input[aria-label="候选 c1 实例 1 型号"]')
+    const nameInput = document.querySelector('input[aria-label="候选 c1 fullName"]')
+    if (
+      !(valueInput instanceof HTMLInputElement) ||
+      !(partInput instanceof HTMLInputElement) ||
+      !(nameInput instanceof HTMLInputElement)
+    ) {
+      throw new Error("missing inputs")
+    }
+    await typeInto(valueInput, "20k")
+    expect(nameInput.value).toBe("20k/0402")
+    await typeInto(valueInput, "")
+    expect(nameInput.value).toBe("")
+    await typeInto(partInput, "RC0402")
+    expect(nameInput.value).toBe("RC0402")
+  })
+
+  it("focuses the first split row and clears stale conflict attention", async () => {
+    const row = candidate({
+      quantity: 2,
+      designators: ["R1", "R2"],
+      needsAttention: ["实例值冲突：10k、20k"],
+      instances: [
+        {
+          designator: "R1",
+          partName: "",
+          value: "10k",
+          packageName: "0402",
+          quantity: 1,
+          evidence: [],
+        },
+        {
+          designator: "R2",
+          partName: "",
+          value: "20k",
+          packageName: "0402",
+          quantity: 1,
+          evidence: [],
+        },
+      ],
+    })
+    const drafts: { rows: readonly DraftRow[] }[] = []
+    await render(
+      <AssistantNetlistApproval
+        batch={batch({
+          items: [row],
+          coverage: {
+            format: "enet",
+            formatConfidence: 1,
+            instanceCount: 2,
+            componentCount: 1,
+            declaredCount: 2,
+            partial: false,
+            unprocessed: [],
+          },
+        })}
+        onConfirm={vi.fn()}
+        onDraftChange={(draft) => {
+          drafts.push(draft)
+        }}
+      />
+    )
+    await click(buttonWithText("拆分"))
+    expect(document.activeElement?.getAttribute("data-netlist-row")).toBe("c1~1")
+    const latest = drafts[drafts.length - 1]
+    expect(latest?.rows).toHaveLength(2)
+    expect(latest?.rows[0]?.needsAttention ?? []).not.toContain("实例值冲突：10k、20k")
   })
 
   it("labels reviewed and coverage counts separately in the header", async () => {

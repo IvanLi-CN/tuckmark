@@ -29,7 +29,9 @@ import {
   inventoryMaterialSchema,
   materialMatchesQuery,
   sortInventoryAdjustmentsNewestFirst,
+  sortInventoryDemandsNewestFirst,
   sortInventoryMaterialsByName,
+  validateInventoryDemands,
 } from "@tuckmark/inventory"
 import { z } from "zod"
 
@@ -1500,10 +1502,11 @@ export async function listInventoryAdjustmentsFromDirectory(args: {
 }
 
 async function listInventoryDemandsFromDirectory(dataDir: string): Promise<InventoryDemand[]> {
-  return await readInventoryEntries(
-    resolveInventoryDemandsRoot(dataDir),
-    inventoryDemandSchema.parse
-  )
+  const [materials, demands] = await Promise.all([
+    readInventoryEntries(resolveInventoryMaterialsRoot(dataDir), inventoryMaterialSchema.parse),
+    readInventoryEntries(resolveInventoryDemandsRoot(dataDir), inventoryDemandSchema.parse),
+  ])
+  return validateInventoryDemands(materials, demands).sort(sortInventoryDemandsNewestFirst)
 }
 
 export async function saveInventoryMaterialToDirectory(args: {

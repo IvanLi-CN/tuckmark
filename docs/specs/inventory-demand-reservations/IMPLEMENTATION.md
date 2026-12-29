@@ -23,16 +23,16 @@
   - `REQ-DEMAND-010`：部分覆盖。领域错误、确认释放流程、DEVD 409 修订冲突、并发激活与关联出库串行化测试已覆盖；审批过期/配额/重复确认测试仍有限。
   - `REQ-DEMAND-011`：部分覆盖。需求写入复用现有存储边界，助手工具经审批执行，审计仅记录摘要；日志/诊断事件/诊断文件/错误响应 sentinel 测试已覆盖，助手审计与诊断导出完整 sentinel 仍有限。
 - Verification commands:
-  - `bun run --filter @tuckmark/inventory typecheck && bun run --filter @tuckmark/inventory test` → 14 tests passed
+  - `bun run --filter @tuckmark/inventory typecheck && bun run --filter @tuckmark/inventory test` → 15 tests passed
   - `bun run --filter @tuckmark/web typecheck` → passed
   - `bun run --filter @tuckmark/server typecheck` → passed
   - `bun run --filter @tuckmark/cli typecheck` → passed
   - `bun run --filter @tuckmark/mcp typecheck` → passed
-  - `bun run --filter @tuckmark/web test -- src/inventory-data-store.test.ts src/workbench-inventory-demands.test.tsx` → 15 tests passed
+  - `bun run --filter @tuckmark/web test -- src/inventory-data-store.test.ts src/workbench-inventory-demands.test.tsx` → 19 tests passed
   - `bun run --filter @tuckmark/web test -- src/workbench-inventory-route.test.tsx` → 8 tests passed
-  - `cd packages/server && bun x vitest run src/devd-data-service.test.ts` → 35 tests passed
+  - `cd packages/server && bun x vitest run src/devd-data-service.test.ts` → 36 tests passed
   - `cd packages/server && bun x vitest run src/devd-data-routes.test.ts` → 2 tests passed
-  - `cd packages/cli && bun x vitest run src/cli.test.ts` → 19 tests passed
+  - `cd packages/cli && bun x vitest run src/cli.test.ts src/shared-data-directory.test.ts` → 21 tests passed
   - `cd packages/mcp && bun x vitest run src/mcp.test.ts` → 2 tests passed
   - `bun run --filter @tuckmark/web build:storybook` → 构建成功（故事覆盖 DemandList、DemandDraftDetail、DemandActiveDetail、DemandActiveEdit）
 - Rollout facts:

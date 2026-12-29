@@ -368,6 +368,8 @@ export type AssistantApproval = {
   readonly tool: string
   readonly title: string
   readonly summary: string
+  /** Where the write will land, e.g. 浏览器本地 or DEVD. */
+  readonly target?: string
   readonly inputDigest: string
   readonly status: AssistantApprovalStatus
   readonly createdAt: number
@@ -409,7 +411,7 @@ export type AssistantUsage = AssistantUsageBucket & {
 // Audit
 // ---------------------------------------------------------------------------
 
-export type AssistantAuditStatus = "ok" | "error" | "approval_required"
+export type AssistantAuditStatus = "ok" | "error" | "approval_required" | "denied"
 
 /** One append-only tool record; never contains keys or full message bodies. */
 export type AssistantAuditEntry = {

@@ -202,6 +202,22 @@ describe("assistant approval card batch triage", () => {
     ).not.toBeNull()
   })
 
+  it("shows the approval execution target", async () => {
+    const approval = { ...batchApproval(), target: "DEVD" }
+    await render(
+      <AssistantApprovalCard approval={approval} onConfirm={vi.fn()} onCancel={vi.fn()} />
+    )
+    expect(document.body.textContent).toContain("DEVD")
+    await rerender(
+      <AssistantApprovalCard
+        approval={{ ...approval, target: "浏览器本地" }}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    )
+    expect(document.body.textContent).toContain("浏览器本地")
+  })
+
   it("triages rows by keyboard and submits the verdicts", async () => {
     const onConfirm = vi.fn()
     await render(

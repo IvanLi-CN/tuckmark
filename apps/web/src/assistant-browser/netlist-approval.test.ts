@@ -515,4 +515,276 @@ describe("netlist approval helpers", () => {
       ).toThrow(/fullName 重复：10kΩ\/0402/)
     }
   })
+
+  it("blocks unresolved field conflicts for both actions and allows explicit skip", () => {
+    const base = packageValue()
+    const component = base.components[0]
+    if (!component) throw new Error("missing component")
+    const toolArgs = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue({
+        instances: [
+          {
+            designator: "R1",
+            partName: "",
+            value: "10k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" },
+          },
+          {
+            designator: "R2",
+            partName: "",
+            value: "20k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 2", excerpt: "R2 20k" },
+          },
+          {
+            designator: "R3",
+            partName: "",
+            value: "10k",
+            packageName: "0603",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 3", excerpt: "R3 10k" },
+          },
+        ],
+        components: [
+          {
+            ...component,
+            id: "c1",
+            fullName: "10kΩ/0402",
+            quantity: 2,
+            designators: ["R1", "R2"],
+          },
+          {
+            ...component,
+            id: "c2",
+            fullName: "10kΩ/0603",
+            packageName: "0603",
+            quantity: 1,
+            designators: ["R3"],
+            evidence: [{ sourceName: "board.enet", locator: "line 3", excerpt: "R3 10k" }],
+          },
+        ],
+        coverage: {
+          ...base.coverage,
+          instanceCount: 3,
+          componentCount: 2,
+          declaredCount: 3,
+        },
+      }),
+    })
+    expect(toolArgs.package.components[0]?.needsAttention).toEqual(
+      expect.arrayContaining(["实例值冲突：10k、20k"])
+    )
+    for (const action of ["create-demand", "write-materials"] as const) {
+      expect(() =>
+        resolveNetlistCandidateVerdicts({
+          toolArgs,
+          materials: [],
+          verdicts: [
+            { itemId: "c1", decision: "add", reason: null, action },
+            { itemId: "c2", decision: "add", reason: null, action },
+          ],
+        })
+      ).toThrow(/候选 c1 存在未解决冲突：实例值冲突：10k、20k/)
+    }
+    const resolved = resolveNetlistCandidateVerdicts({
+      toolArgs,
+      materials: [],
+      verdicts: [
+        { itemId: "c1", decision: "skip", reason: "值冲突待确认", action: "create-demand" },
+        { itemId: "c2", decision: "add", reason: null, action: "create-demand" },
+      ],
+    })
+    expect(resolved.selected.map((row) => row.id)).toEqual(["c2"])
+    expect(resolved.skipped).toEqual([{ id: "c1", reason: "值冲突待确认" }])
+  })
+
+  it("recomputes derived baseName/variantName after fullName edits", () => {
+    const base = packageValue()
+    const component = base.components[0]
+    if (!component) throw new Error("missing component")
+    const derivedArgs = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue({
+        components: [
+          { ...component, fullName: "10kΩ/0402", baseName: "10kΩ", variantName: "0402" },
+        ],
+      }),
+    })
+    const derived = resolveNetlistCandidateVerdicts({
+      toolArgs: derivedArgs,
+      materials: [],
+      verdicts: [
+        {
+          itemId: "c1",
+          decision: "add",
+          reason: null,
+          action: "write-materials",
+          edits: { fullName: "20kΩ/0402" },
+        },
+      ],
+    })
+    expect(derived.selected[0]).toMatchObject({
+      fullName: "20kΩ/0402",
+      baseName: "20kΩ",
+      variantName: "0402",
+    })
+
+    const singleName = resolveNetlistCandidateVerdicts({
+      toolArgs: derivedArgs,
+      materials: [],
+      verdicts: [
+        {
+          itemId: "c1",
+          decision: "add",
+          reason: null,
+          action: "write-materials",
+          edits: { fullName: "20kΩ" },
+        },
+      ],
+    })
+    expect(singleName.selected[0]).toMatchObject({
+      fullName: "20kΩ",
+      baseName: "20kΩ",
+      variantName: "",
+    })
+
+    const explicitArgs = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue({
+        components: [
+          {
+            ...component,
+            fullName: "10kΩ/0402",
+            baseName: "RC0402",
+            variantName: "10k",
+          },
+        ],
+      }),
+    })
+    const explicit = resolveNetlistCandidateVerdicts({
+      toolArgs: explicitArgs,
+      materials: [],
+      verdicts: [
+        {
+          itemId: "c1",
+          decision: "add",
+          reason: null,
+          action: "write-materials",
+          edits: { fullName: "20kΩ/0402" },
+        },
+      ],
+    })
+    expect(explicit.selected[0]).toMatchObject({
+      fullName: "20kΩ/0402",
+      baseName: "RC0402",
+      variantName: "10k",
+    })
+  })
+
+  it("rejects invalid or missing actions and unapproved batch items", () => {
+    const base = packageValue()
+    const component = base.components[0]
+    const instance = base.instances[0]
+    if (!component || !instance) throw new Error("missing fixture")
+    const toolArgs = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue({
+        instances: [
+          { ...instance, designator: "C1" },
+          {
+            ...instance,
+            designator: "C2",
+            evidence: { sourceName: "board.enet", locator: "line 2", excerpt: "C2 100nF" },
+          },
+        ],
+        components: [
+          { ...component, id: "c1", designators: ["C1"], fullName: "100nF/0402-A" },
+          {
+            ...component,
+            id: "c2",
+            designators: ["C2"],
+            fullName: "100nF/0402-B",
+            evidence: [{ sourceName: "board.enet", locator: "line 2", excerpt: "C2 100nF" }],
+          },
+        ],
+        coverage: {
+          ...base.coverage,
+          instanceCount: 2,
+          componentCount: 2,
+          declaredCount: 2,
+        },
+      }),
+    })
+    expect(() =>
+      resolveNetlistCandidateVerdicts({
+        toolArgs,
+        materials: [],
+        verdicts: [
+          {
+            itemId: "c1",
+            decision: "add",
+            reason: null,
+            action: "bogus" as never,
+          },
+        ],
+      })
+    ).toThrow(/动作无法识别/)
+    expect(() =>
+      resolveNetlistCandidateVerdicts({
+        toolArgs,
+        materials: [],
+        verdicts: [
+          { itemId: "c1", decision: "add", reason: null, action: "create-demand" },
+          { itemId: "c2", decision: "add", reason: null },
+        ],
+      })
+    ).toThrow(/请选择/)
+    expect(() =>
+      resolveNetlistCandidateVerdicts({
+        toolArgs,
+        materials: [],
+        verdicts: [{ itemId: "c1", decision: "add", reason: null, action: "create-demand" }],
+      })
+    ).toThrow(/缺少候选 c2/)
+    expect(() =>
+      resolveNetlistCandidateVerdicts({
+        toolArgs,
+        materials: [],
+        verdicts: [
+          { itemId: "c1", decision: "add", reason: null, action: "create-demand" },
+          { itemId: "c2", decision: "add", reason: null, action: "write-materials" },
+        ],
+      })
+    ).toThrow(/只能选择/)
+  })
+
+  it("normalizes ohm suffixes and ignores empty normalized names", () => {
+    const component = packageValue().components[0]
+    if (!component) throw new Error("missing component")
+    const resistor = {
+      ...material,
+      id: "material-r",
+      fullName: "10kΩ/0402",
+      packageName: "0402",
+      currentQuantity: 3,
+    }
+    expect(matchNetlistCandidate({ ...component, fullName: "10k/0402" }, [resistor]).status).toBe(
+      "ambiguous"
+    )
+    expect(
+      matchNetlistCandidate({ ...component, fullName: "10k ohm/0402" }, [resistor]).status
+    ).toBe("ambiguous")
+    const capacitor = { ...material, id: "material-c", fullName: "电容", packageName: "" }
+    const resistorWord = { ...material, id: "material-rw", fullName: "电阻", packageName: "" }
+    expect(matchNetlistCandidate({ ...component, fullName: "电阻" }, [capacitor]).status).toBe(
+      "new"
+    )
+    expect(matchNetlistCandidate({ ...component, fullName: "电阻" }, [resistorWord]).status).toBe(
+      "existing"
+    )
+  })
 })

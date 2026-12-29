@@ -58,6 +58,27 @@ const apiClient = {
   },
 } satisfies ApiClient
 
+function stubLocalStorage(): Map<string, string> {
+  const data = new Map<string, string>()
+  vi.stubGlobal("localStorage", {
+    get length() {
+      return data.size
+    },
+    key: (index: number) => [...data.keys()][index] ?? null,
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      data.set(key, String(value))
+    },
+    removeItem: (key: string) => {
+      data.delete(key)
+    },
+    clear: () => {
+      data.clear()
+    },
+  })
+  return data
+}
+
 describe("browser assistant client", () => {
   let client: BrowserAssistantClient | null = null
 
@@ -257,6 +278,7 @@ describe("browser assistant client", () => {
   })
 
   it("drops expired review drafts from snapshots and IndexedDB", async () => {
+    const storage = stubLocalStorage()
     const store = createBrowserAssistantStore({
       databaseName: `tuckmark-assistant-client-draft-test-${crypto.randomUUID()}`,
     })
@@ -301,6 +323,9 @@ describe("browser assistant client", () => {
     await store.saveReviewDraft("expired-pending", { rows: ["old"] })
     await store.saveReviewDraft("expired-failed", { rows: ["old-failed"] })
     await store.saveReviewDraft("active-pending", { rows: ["keep"] })
+    storage.set("tuckmark.assistant.netlist-review.expired-pending", "{}")
+    storage.set("tuckmark.assistant.netlist-review.expired-failed", "{}")
+    storage.set("tuckmark.assistant.netlist-review.active-pending", "{}")
 
     const snapshot = await client.getSnapshot(conversation.id)
     expect(snapshot.approvals.find((entry) => entry.id === "expired-pending")?.status).toBe(
@@ -318,6 +343,173 @@ describe("browser assistant client", () => {
     expect(await store.getReviewDraft("expired-pending")).toBeNull()
     expect(await store.getReviewDraft("expired-failed")).toBeNull()
     expect(await store.getReviewDraft("active-pending")).toEqual({ rows: ["keep"] })
+    expect(storage.has("tuckmark.assistant.netlist-review.expired-pending")).toBe(false)
+    expect(storage.has("tuckmark.assistant.netlist-review.expired-failed")).toBe(false)
+    expect(storage.has("tuckmark.assistant.netlist-review.active-pending")).toBe(true)
+  })
+
+  it("maps the approval target into snapshots", async () => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-target-test-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "server-http",
+      toolRuntime: {
+        surface: "server-http",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    await store.saveApproval({
+      id: "approval-target",
+      conversationId: conversation.id,
+      toolCallId: "call-target",
+      toolName: "inventory_import_materials",
+      inputDigest: "digest",
+      title: "批量导入物料",
+      summary: "2 行",
+      surface: "server-http",
+      target: "DEVD",
+      status: "pending",
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      result: null,
+      batch: null,
+    })
+    const snapshot = await client.getSnapshot(conversation.id)
+    expect(snapshot.approvals[0]?.target).toBe("DEVD")
+  })
+
+  it("clears the local review draft when an approval is cancelled", async () => {
+    const storage = stubLocalStorage()
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-cancel-draft-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    await store.saveApproval({
+      id: "approval-cancel-draft",
+      conversationId: conversation.id,
+      toolCallId: "call-cancel-draft",
+      toolName: "inventory_netlist_candidates",
+      inputDigest: "digest",
+      title: "网表候选审核",
+      summary: "控制板",
+      surface: "browser-static",
+      target: "浏览器本地",
+      status: "pending",
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      result: null,
+      batch: null,
+    })
+    await store.saveReviewDraft("approval-cancel-draft", { rows: [] })
+    const key = "tuckmark.assistant.netlist-review.approval-cancel-draft"
+    storage.set(key, "{}")
+    await client.getSnapshot(conversation.id)
+    const internals = client as unknown as {
+      runtimes: Map<
+        string,
+        Promise<{ chat: { addToolApprovalResponse: (input: unknown) => Promise<void> } }>
+      >
+    }
+    const runtime = await internals.runtimes.get(conversation.id)
+    if (!runtime) throw new Error("missing runtime")
+    runtime.chat.addToolApprovalResponse = async () => undefined
+
+    const result = await client.confirmApproval(conversation.id, "approval-cancel-draft", "cancel")
+    expect(result.status).toBe("cancelled")
+    expect(storage.has(key)).toBe(false)
+    expect(await store.getReviewDraft("approval-cancel-draft")).toBeNull()
+  })
+
+  it("maps denied audits and output-denied tool parts instead of dropping them", async () => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-denied-test-${crypto.randomUUID()}`,
+    })
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    const conversation = await client.createConversation({
+      context: { route: "/templates", templateId: null, includeDraft: false },
+    })
+    await store.saveMessages(conversation.id, [
+      { id: "user-denied", role: "user", parts: [{ type: "text", text: "保存" }] },
+      {
+        id: "assistant-denied",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-templates_save",
+            toolCallId: "call-denied",
+            state: "output-denied",
+            input: { package: { name: "标签" } },
+            approval: { id: "approval-denied", approved: false, reason: "不要写入" },
+          },
+        ],
+      },
+    ])
+    await store.addAudit({
+      id: "audit-denied",
+      conversationId: conversation.id,
+      toolName: "templates_save",
+      inputDigest: "digest",
+      status: "denied",
+      surface: "browser-static",
+      target: "浏览器本地",
+      revision: null,
+      createdAt: Date.now(),
+    })
+
+    const snapshot = await client.getSnapshot(conversation.id)
+    expect(snapshot.approvals[0]?.status).toBe("cancelled")
+    const resultPart = snapshot.messages[1]?.parts.find((part) => part.type === "tool-result")
+    expect(resultPart).toMatchObject({
+      toolCallId: "call-denied",
+      name: "templates_save",
+      isError: true,
+    })
+    expect(resultPart?.text).toContain("不要写入")
+    const audit = await client.getAudit()
+    expect(audit[0]?.status).toBe("denied")
   })
 
   it("does not overwrite a concurrently confirmed approval when expiring it", async () => {

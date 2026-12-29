@@ -560,6 +560,7 @@ export function createApp(
         DIAGNOSTIC_REQUEST_ID_HEADER,
         "x-tuckmark-agent-import-key",
       ],
+      exposedHeaders: [DIAGNOSTIC_REQUEST_ID_HEADER],
     })
   )
   app.use(express.json({ limit: "10mb" }))

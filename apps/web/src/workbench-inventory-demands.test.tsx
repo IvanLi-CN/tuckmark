@@ -220,4 +220,86 @@ describe("WorkbenchInventoryDemands", () => {
       "1"
     )
   })
+
+  it("clears an edited package name with an explicit empty string and keeps untouched metadata", async () => {
+    const { demand, material, line } = createFixtures()
+    const demandWithMetadata: InventoryDemand = {
+      ...demand,
+      lines: [
+        {
+          ...line,
+          packageName: "SOT-583",
+          description: "同步降压",
+          deviceDetails: "- 输入 28V",
+        },
+      ],
+    }
+    inventoryStoreMocks.saveInventoryDemandDraft.mockResolvedValue({
+      ...demandWithMetadata,
+      lines: [
+        {
+          ...line,
+          packageName: undefined,
+          description: "同步降压",
+          deviceDetails: "- 输入 28V",
+        },
+      ],
+    })
+
+    await renderDemand(demandWithMetadata, material)
+    await act(async () => {
+      findButton("编辑需求").click()
+      await flush()
+    })
+    const packageInput = document.querySelector<HTMLInputElement>("#demand-line-package-0")
+    if (!packageInput) {
+      throw new Error("Missing demand line package input")
+    }
+    expect(packageInput.value).toBe("SOT-583")
+
+    await act(async () => {
+      setInputValue(packageInput, "")
+      packageInput.dispatchEvent(new Event("input", { bubbles: true }))
+      await flush()
+    })
+    await act(async () => {
+      findButton("保存修改").click()
+      await flush(6)
+    })
+
+    expect(inventoryStoreMocks.saveInventoryDemandDraft).toHaveBeenCalledTimes(1)
+    const saved = inventoryStoreMocks.saveInventoryDemandDraft.mock.calls[0]?.[0] as {
+      lines: Array<Record<string, unknown>>
+    }
+    expect(saved.lines[0]).toMatchObject({
+      packageName: "",
+      description: "同步降压",
+      deviceDetails: "- 输入 28V",
+    })
+  })
+
+  it("omits untouched package name metadata when saving a demand line", async () => {
+    const { demand, material, line } = createFixtures()
+    const demandWithoutPackage: InventoryDemand = {
+      ...demand,
+      lines: [{ ...line, packageName: undefined }],
+    }
+    inventoryStoreMocks.saveInventoryDemandDraft.mockResolvedValue(demandWithoutPackage)
+
+    await renderDemand(demandWithoutPackage, material)
+    await act(async () => {
+      findButton("编辑需求").click()
+      await flush()
+    })
+    await act(async () => {
+      findButton("保存修改").click()
+      await flush(6)
+    })
+
+    expect(inventoryStoreMocks.saveInventoryDemandDraft).toHaveBeenCalledTimes(1)
+    const saved = inventoryStoreMocks.saveInventoryDemandDraft.mock.calls[0]?.[0] as {
+      lines: Array<Record<string, unknown>>
+    }
+    expect(saved.lines[0]).not.toHaveProperty("packageName")
+  })
 })

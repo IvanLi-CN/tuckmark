@@ -445,4 +445,206 @@ describe("browser assistant netlist retry", () => {
       result: "raced",
     })
   })
+
+  it("projects an interrupted retry as failed instead of confirmed ok", async () => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-retry-interrupted-${crypto.randomUUID()}`,
+    })
+    const conversationId = "conversation-retry-interrupted"
+    await store.createConversation({
+      id: conversationId,
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    const input = { name: "控制板", package: packageValue() }
+    await store.saveApproval({
+      id: "approval-interrupted",
+      conversationId,
+      toolCallId: "call-interrupted",
+      toolName: "inventory_netlist_candidates",
+      inputDigest: "sha256:interrupted",
+      title: "网表候选审核",
+      summary: "控制板 · 1 个候选",
+      surface: "browser-static",
+      target: "浏览器本地",
+      status: "confirmed",
+      createdAt: 1,
+      expiresAt: Date.now() + 7_200_000,
+      result: null,
+      retried: true,
+      input,
+      batch: null,
+    })
+    await store.saveMessages(conversationId, [
+      { id: "user-interrupted", role: "user", parts: [{ type: "text", text: "生成需求" }] },
+      {
+        id: "assistant-interrupted",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-inventory_netlist_candidates",
+            toolCallId: "call-interrupted",
+            state: "output-error",
+            errorText: "Data revision changed",
+            input,
+            approval: { id: "approval-interrupted", approved: true },
+          },
+        ],
+      },
+    ])
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+
+    const snapshot = await client.getSnapshot(conversationId)
+    const approval = snapshot.approvals.find((entry) => entry.id === "approval-interrupted")
+    expect(approval?.status).toBe("failed")
+    expect(approval?.result).toMatchObject({ status: "error" })
+    expect(approval?.result?.status).not.toBe("ok")
+    expect(await store.getApproval("approval-interrupted")).toMatchObject({
+      status: "failed",
+      result: "Data revision changed",
+    })
+    const resultPart = snapshot.messages[1]?.parts.find((part) => part.type === "tool-result")
+    expect(resultPart).toMatchObject({ isError: true, toolCallId: "call-interrupted" })
+  })
+
+  it("leaves a retrying claim failed after a reload instead of confirmed ok", async () => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-retry-claim-${crypto.randomUUID()}`,
+    })
+    const conversationId = "conversation-retry-claim"
+    await store.createConversation({
+      id: conversationId,
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    const input = { name: "控制板", package: packageValue() }
+    await store.saveApproval({
+      id: "approval-claim",
+      conversationId,
+      toolCallId: "call-claim",
+      toolName: "inventory_netlist_candidates",
+      inputDigest: "sha256:claim",
+      title: "网表候选审核",
+      summary: "控制板 · 1 个候选",
+      surface: "browser-static",
+      target: "浏览器本地",
+      status: "failed",
+      createdAt: 1,
+      expiresAt: Date.now() + 7_200_000,
+      result: "Data revision changed",
+      input,
+      batch: {
+        kind: "netlist-candidates",
+        source: "board.enet",
+        name: "控制板",
+        buildQuantity: 1,
+        coverage: {
+          format: "enet",
+          formatConfidence: 1,
+          instanceCount: 1,
+          componentCount: 1,
+          declaredCount: 1,
+          partial: false,
+          unprocessed: [],
+        },
+        warnings: [],
+        items: [],
+      },
+    })
+    await store.saveMessages(conversationId, [
+      { id: "user-claim", role: "user", parts: [{ type: "text", text: "生成需求" }] },
+      {
+        id: "assistant-claim",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-inventory_netlist_candidates",
+            toolCallId: "call-claim",
+            state: "output-error",
+            errorText: "Data revision changed",
+            input,
+            approval: { id: "approval-claim", approved: true },
+          },
+        ],
+      },
+    ])
+    const gate = Promise.withResolvers<never>()
+    inventoryMocks.listInventoryMaterials.mockReturnValueOnce(gate.promise).mockResolvedValue([])
+    const claimed = Promise.withResolvers<void>()
+    const originalUpdate = store.updateApproval.bind(store)
+    store.updateApproval = async (id, patch, expectedStatus) => {
+      const next = await originalUpdate(id, patch, expectedStatus)
+      if (patch.status === "retrying") claimed.resolve()
+      return next
+    }
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    const retry = client
+      .retryApproval(conversationId, "approval-claim", [
+        {
+          itemId: "c1",
+          rowId: "c1",
+          decision: "add",
+          reason: null,
+          action: "create-demand",
+        },
+      ])
+      .catch((error: unknown) => error)
+    await claimed.promise
+    expect((await store.getApproval("approval-claim"))?.status).toBe("retrying")
+
+    // A fresh client represents the reloaded page; the old page's claim is gone.
+    const reloaded = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    try {
+      const snapshot = await reloaded.getSnapshot(conversationId)
+      const approval = snapshot.approvals.find((entry) => entry.id === "approval-claim")
+      expect(approval?.status).toBe("failed")
+      expect(approval?.result).toMatchObject({ status: "error" })
+      expect(approval?.result?.status).not.toBe("ok")
+      expect(await store.getApproval("approval-claim")).toMatchObject({ status: "failed" })
+    } finally {
+      reloaded.close()
+      gate.reject(new Error("interrupted"))
+      await retry
+    }
+  })
 })

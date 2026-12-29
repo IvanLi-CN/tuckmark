@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest"
 
-import { validateNetlistCandidatePackage } from "./netlist-candidates.js"
+import {
+  isNetlistConflictAttention,
+  netlistComponentFieldConflicts,
+  validateNetlistCandidatePackage,
+} from "./netlist-candidates.js"
 
 function packageWith(overrides: Record<string, unknown> = {}) {
   return {
@@ -353,5 +357,57 @@ describe("netlist candidate contract", () => {
       expect.arrayContaining([expect.stringContaining("实例值冲突：10k、20k")])
     )
     expect(result.warnings).toEqual(expect.arrayContaining([expect.stringContaining("实例值冲突")]))
+  })
+
+  it("flags partName and package conflicts as blocking attention", () => {
+    const result = validateNetlistCandidatePackage(
+      packageWith({
+        instances: [
+          {
+            designator: "R1",
+            partName: "RC0402",
+            value: "10k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" },
+          },
+          {
+            designator: "R2",
+            partName: "RC0603",
+            value: "10k",
+            packageName: "0603",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 2", excerpt: "R2 10k" },
+          },
+        ],
+        components: [
+          {
+            id: "c1",
+            fullName: "10kΩ/0402",
+            packageName: "0402",
+            quantity: 2,
+            designators: ["R1", "R2"],
+            evidence: [{ sourceName: "board.enet", locator: "line 1-2", excerpt: "R1 R2" }],
+            needsAttention: [],
+          },
+        ],
+      })
+    )
+    expect(result.errors).toEqual([])
+    const attention = result.package.components[0]?.needsAttention ?? []
+    expect(attention).toEqual(
+      expect.arrayContaining([
+        "实例料号冲突：RC0402、RC0603",
+        "实例封装冲突：0402、0603",
+        "候选封装 0402 与实例封装冲突：0402、0603",
+      ])
+    )
+    expect(attention.every(isNetlistConflictAttention)).toBe(true)
+    expect(isNetlistConflictAttention("实例 R1 缺少料号与值")).toBe(false)
+    expect(
+      netlistComponentFieldConflicts("0402", [
+        { partName: "RC0402", value: "10k", packageName: "0402" },
+      ])
+    ).toEqual([])
   })
 })

@@ -181,6 +181,12 @@ export function AssistantApprovalCard({
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <dt>工具</dt>
               <dd className="min-w-0 break-all font-mono text-foreground">{approval.tool}</dd>
+              {approval.target ? (
+                <>
+                  <dt>目标位置</dt>
+                  <dd className="min-w-0 break-all text-foreground">{approval.target}</dd>
+                </>
+              ) : null}
               <dt>输入摘要</dt>
               <dd className="min-w-0 break-all font-mono text-foreground">
                 {approval.inputDigest}

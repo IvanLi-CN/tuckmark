@@ -58,7 +58,13 @@ export type BrowserJob = {
   readonly toolCalls?: number
 }
 
-export type BrowserApprovalStatus = "pending" | "confirmed" | "cancelled" | "failed" | "expired"
+export type BrowserApprovalStatus =
+  | "pending"
+  | "confirmed"
+  | "cancelled"
+  | "failed"
+  | "expired"
+  | "retrying"
 
 export type BrowserApproval = {
   readonly id: string

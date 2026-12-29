@@ -1188,6 +1188,11 @@ describe("DevdDataService", () => {
     const demandId = draft.data.id
     const lineId = draft.data.lines[0].id
 
+    const manifest = JSON.parse(await readFile(path.join(root, "manifest.json"), "utf8")) as {
+      counts: { demands: number }
+    }
+    expect(manifest.counts).toMatchObject({ demands: 1 })
+
     const active = await service.mutateInventory({
       command: "activate-demand",
       expectedRevision: 3,
@@ -1486,6 +1491,77 @@ describe("DevdDataService", () => {
     expect(cleared.data.lines[0]?.packageName).toBeUndefined()
     expect(cleared.data.lines[0]?.description).toBe("")
     expect(cleared.data.lines[0]?.deviceDetails).toBe("")
+  })
+
+  it("rejects corrupt reservation aggregates when reading legacy or modified demand files", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-demand-aggregate-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: { id: "aggregate-material", fullName: "Aggregate mock material" },
+    })
+    await service.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 1,
+      args: {
+        materialId: "aggregate-material",
+        input: { kind: "in", quantity: 2, actor: "web" },
+      },
+    })
+    const demandPath = path.join(root, "inventory", "demands", "legacy-demand.json")
+    await mkdir(path.dirname(demandPath), { recursive: true })
+    const legacyDemand = {
+      id: "legacy-demand",
+      name: "Legacy demand",
+      status: "active",
+      lines: [
+        {
+          id: "legacy-demand-line",
+          demandId: "legacy-demand",
+          materialId: "aggregate-material",
+          fullName: "Aggregate mock material",
+          baseQuantity: 2,
+          requiredQuantity: 2,
+          activeReservedQuantity: 2,
+          createdAt: "2026-07-20T00:00:00.000Z",
+          updatedAt: "2026-07-20T00:00:00.000Z",
+        },
+      ],
+      createdAt: "2026-07-20T00:00:00.000Z",
+      updatedAt: "2026-07-20T00:00:00.000Z",
+    }
+    await writeFile(demandPath, JSON.stringify(legacyDemand))
+    const listed = await service.listDemands()
+    expect(listed).toHaveLength(1)
+    expect(listed[0]).toMatchObject({
+      buildQuantity: 1,
+      lines: [
+        {
+          description: "",
+          deviceDetails: "",
+          activeReservedQuantity: 2,
+        },
+      ],
+    })
+    expect(listed[0]?.lines[0]?.packageName).toBeUndefined()
+
+    await writeFile(
+      demandPath,
+      JSON.stringify({
+        ...legacyDemand,
+        lines: [
+          {
+            ...legacyDemand.lines[0],
+            requiredQuantity: 5,
+            activeReservedQuantity: 3,
+          },
+        ],
+      })
+    )
+    await expect(service.listDemands()).rejects.toThrow(/有效预留超过当前库存/)
+    await expect(service.readDemands()).rejects.toThrow(/有效预留超过当前库存/)
   })
 
   it("rejects demand links on non-out adjustments without writing inventory", async () => {

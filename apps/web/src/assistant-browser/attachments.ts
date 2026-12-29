@@ -6,6 +6,7 @@
  * is uploaded anywhere until the user submits the turn.
  */
 
+import { Inflate } from "fflate"
 import { NETLIST_MAX_COMPONENTS, NETLIST_MAX_INSTANCES } from "../../../../packages/core/src/web.js"
 import { randomId } from "./ids.js"
 
@@ -42,10 +43,16 @@ export const ATTACHMENT_LIMITS = {
  * compressible sheet cannot freeze the tab.
  */
 const SPREADSHEET_MAX_UNCOMPRESSED_BYTES = 8 * 1024 * 1024
+/** A workbook needs a bounded number of parts; the directory is walked per entry. */
+const SPREADSHEET_MAX_ENTRIES = 4096
+/** Preflight inflates in small chunks so a forged size cannot run away at once. */
+const SPREADSHEET_INFLATE_CHUNK_BYTES = 1024
 /** Extracted page text is held in memory at once, so pages are bounded. */
 const PDF_MAX_PAGES = 40
 /** A single page can still be arbitrarily large inside pdf.js; bound wall time. */
 const PDF_PAGE_TIMEOUT_MS = 15_000
+/** Bound the wall time of the whole document, not only one page. */
+const PDF_TOTAL_TIMEOUT_MS = 45_000
 
 export const ATTACHMENT_ACCEPT =
   ".md,.markdown,.mdx,.txt,.csv,.tsv,.json,.jsonl,.yaml,.yml,.xml,.log,.net,.enet,.cir,.sp,.spice,.xlsx,.xlsm,.pdf,.png,.jpg,.jpeg,.webp,.gif"
@@ -182,8 +189,14 @@ function resolveMediaType(name: string, mediaType: string, kind: AssistantAttach
 
 function capText(text: string, limit: number): { text: string; truncated: boolean } {
   if (text.length <= limit) return { text, truncated: false }
+  const marker = `\n…（内容过长，已截断；原文 ${text.length} 字符）`
+  // Reserve the marker inside the limit so composed attachment text never
+  // exceeds the per-message budget the caller checked.
+  if (marker.length >= limit) {
+    return { text: text.slice(0, limit), truncated: true }
+  }
   return {
-    text: `${text.slice(0, limit)}\n…（内容过长，已截断；原文 ${text.length} 字符）`,
+    text: `${text.slice(0, limit - marker.length)}${marker}`,
     truncated: true,
   }
 }
@@ -563,6 +576,48 @@ async function readNetlistText(file: File, limit: number) {
   return { text: raw, truncated: false }
 }
 
+type SpreadsheetZipEntry = {
+  readonly compressed: number
+  readonly uncompressed: number
+  readonly compression: number
+  readonly localOffset: number
+}
+
+/**
+ * Inflate one deflated entry with a hard output budget.
+ *
+ * fflate's one-shot `inflateSync` trusts the declared output size and keeps
+ * decoding the whole stream even after the buffer is full, so forged sizes can
+ * burn unbounded CPU while writing into a tiny buffer. Feeding small chunks to
+ * the streaming inflater and checking the accumulated output after each push
+ * bounds the work even when every size field in the archive lies.
+ *
+ * Returns the actual uncompressed size, `limit + 1` when it exceeds the
+ * budget, or -1 when the stream cannot be decoded.
+ */
+function boundedInflateSize(data: Uint8Array, limit: number): number {
+  let total = 0
+  let exceeded = false
+  const inflater = new Inflate((chunk) => {
+    total += chunk.length
+    if (total > limit) exceeded = true
+  })
+  try {
+    if (data.length === 0) {
+      inflater.push(new Uint8Array(0), true)
+    } else {
+      for (let offset = 0; offset < data.length; offset += SPREADSHEET_INFLATE_CHUNK_BYTES) {
+        const end = Math.min(data.length, offset + SPREADSHEET_INFLATE_CHUNK_BYTES)
+        inflater.push(data.subarray(offset, end), end === data.length)
+        if (exceeded) return limit + 1
+      }
+    }
+  } catch {
+    return -1
+  }
+  return exceeded ? limit + 1 : total
+}
+
 /**
  * Sum the unpacked sizes of the workbook parts the parser will inflate.
  *
@@ -572,6 +627,11 @@ async function readNetlistText(file: File, limit: number) {
  * locator switches fflate to a zip64 directory we deliberately refuse to walk.
  * A directory that cannot be read or that disagrees with the parser returns
  * -1: the caller refuses the archive instead of guessing.
+ *
+ * Declared sizes are only a cheap first pass: a forged central directory can
+ * claim tiny sizes for a stream that expands far past the budget. Local
+ * headers are cross-checked and every XML part is inflated with a bounded
+ * budget, so the work is capped by the real output rather than the metadata.
  */
 function spreadsheetUncompressedBytes(bytes: Uint8Array): number {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -599,21 +659,25 @@ function spreadsheetUncompressedBytes(bytes: Uint8Array): number {
   if (entriesOnDisk === 0xffff || totalEntries === 0xffff) return -1
   if (entriesOnDisk !== totalEntries) return -1
   const count = entriesOnDisk
+  if (count > SPREADSHEET_MAX_ENTRIES) return -1
   const directorySize = view.getUint32(endOfDirectory + 12, true)
   let offset = view.getUint32(endOfDirectory + 16, true)
   if (offset + directorySize > bytes.length) return -1
   const decoder = new TextDecoder()
   let total = 0
+  const xmlEntries: SpreadsheetZipEntry[] = []
   for (let index = 0; index < count; index += 1) {
     // A partial or malformed directory is unknown, not empty: the caller turns
     // -1 into a refusal instead of letting the parser inflate the archive.
     if (offset + 46 > bytes.length) return -1
     if (view.getUint32(offset, true) !== 0x02014b50) return -1
+    const compression = view.getUint16(offset + 10, true)
     const compressed = view.getUint32(offset + 20, true)
     const uncompressed = view.getUint32(offset + 24, true)
     const nameLength = view.getUint16(offset + 28, true)
     const extraLength = view.getUint16(offset + 30, true)
     const commentLength = view.getUint16(offset + 32, true)
+    const localOffset = view.getUint32(offset + 42, true)
     const nextOffset = offset + 46 + nameLength + extraLength + commentLength
     if (nextOffset > bytes.length) return -1
     const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength))
@@ -628,10 +692,55 @@ function spreadsheetUncompressedBytes(bytes: Uint8Array): number {
       // trusting a forged size field pair.
       total += Math.max(uncompressed, compressed)
       if (!Number.isSafeInteger(total)) return -1
+      // Cheap declared-size refusal keeps huge metadata-only archives from
+      // reaching the per-entry validation below.
+      if (total > SPREADSHEET_MAX_UNCOMPRESSED_BYTES) return total
+      xmlEntries.push({ compressed, uncompressed, compression, localOffset })
     }
     offset = nextOffset
   }
-  return total
+  let actualTotal = 0
+  for (const entry of xmlEntries) {
+    if (entry.localOffset + 30 > bytes.length) return -1
+    if (view.getUint32(entry.localOffset, true) !== 0x04034b50) return -1
+    const localFlags = view.getUint16(entry.localOffset + 6, true)
+    const localCompression = view.getUint16(entry.localOffset + 8, true)
+    if (localCompression !== entry.compression) return -1
+    const localCompressed = view.getUint32(entry.localOffset + 18, true)
+    const localUncompressed = view.getUint32(entry.localOffset + 22, true)
+    const hasDescriptor = (localFlags & 0x0008) !== 0
+    if (!hasDescriptor) {
+      if (localCompressed !== entry.compressed || localUncompressed !== entry.uncompressed) {
+        return -1
+      }
+    } else if (
+      (localCompressed !== 0 && localCompressed !== entry.compressed) ||
+      (localUncompressed !== 0 && localUncompressed !== entry.uncompressed)
+    ) {
+      return -1
+    }
+    const localNameLength = view.getUint16(entry.localOffset + 26, true)
+    const localExtraLength = view.getUint16(entry.localOffset + 28, true)
+    const dataStart = entry.localOffset + 30 + localNameLength + localExtraLength
+    if (dataStart > bytes.length || entry.compressed > bytes.length - dataStart) return -1
+    const compressedBytes = bytes.subarray(dataStart, dataStart + entry.compressed)
+    if (entry.compression === 0) {
+      actualTotal += compressedBytes.length
+    } else if (entry.compression === 8) {
+      const remaining = SPREADSHEET_MAX_UNCOMPRESSED_BYTES - actualTotal
+      if (remaining < 0) return SPREADSHEET_MAX_UNCOMPRESSED_BYTES + 1
+      const expanded = boundedInflateSize(compressedBytes, remaining)
+      if (expanded < 0) return -1
+      if (expanded > remaining) return SPREADSHEET_MAX_UNCOMPRESSED_BYTES + 1
+      actualTotal += expanded
+    } else {
+      return -1
+    }
+    if (actualTotal > SPREADSHEET_MAX_UNCOMPRESSED_BYTES) {
+      return SPREADSHEET_MAX_UNCOMPRESSED_BYTES + 1
+    }
+  }
+  return actualTotal
 }
 
 async function readSpreadsheet(file: File, limit: number) {
@@ -728,9 +837,13 @@ class PdfPageTimeoutError extends Error {
   }
 }
 
-function releasePdf(pdf: object): void {
+async function releasePdf(pdf: object): Promise<void> {
   if ("destroy" in pdf && typeof pdf.destroy === "function") {
-    void pdf.destroy()
+    try {
+      await pdf.destroy()
+    } catch {
+      // Releasing the document is best-effort cleanup.
+    }
   }
 }
 
@@ -749,8 +862,16 @@ async function readPdf(file: File, limit: number) {
   let stoppedByLimit = false
   let partialPage = false
   let timedOutPage: number | null = null
+  let totalBudgetExceeded = false
+  let failedPage: number | null = null
+  let failedPageMessage: string | null = null
   const maxParsedPage = Math.min(totalPages, PDF_MAX_PAGES)
-  const extractPage = async (page: number): Promise<string> => {
+  const deadline = Date.now() + PDF_TOTAL_TIMEOUT_MS
+  // `limit` is the total extracted-character budget for the whole document.
+  // unpdf/pdf.js has no AbortSignal for extractText: a timed-out page promise
+  // may keep running until the finally block destroys the document, but we
+  // stop awaiting it and never start another page after a timeout/failure.
+  const extractPage = async (page: number, timeoutMs: number): Promise<string> => {
     const extraction = Promise.resolve(
       extractText(pdf, {
         pages: [page],
@@ -761,7 +882,7 @@ async function readPdf(file: File, limit: number) {
       (error: unknown) => ({ ok: false as const, error })
     )
     const timeout = Promise.withResolvers<{ ok: "timeout" }>()
-    const timer = setTimeout(() => timeout.resolve({ ok: "timeout" }), PDF_PAGE_TIMEOUT_MS)
+    const timer = setTimeout(() => timeout.resolve({ ok: "timeout" }), timeoutMs)
     try {
       const outcome = await Promise.race([extraction, timeout.promise])
       if (outcome.ok === "timeout") throw new PdfPageTimeoutError()
@@ -776,15 +897,29 @@ async function readPdf(file: File, limit: number) {
     // stream, and inflating every selected page at once would materialize the
     // whole document before the character cap could stop it.
     for (let page = 1; page <= maxParsedPage; page += 1) {
+      const remainingMs = deadline - Date.now()
+      if (remainingMs <= 0) {
+        timedOutPage = page
+        totalBudgetExceeded = true
+        break
+      }
+      // The per-page timer never outlives the document's total budget.
+      const pageTimeout = Math.min(PDF_PAGE_TIMEOUT_MS, remainingMs)
+      const limitedByTotal = remainingMs <= PDF_PAGE_TIMEOUT_MS
       let text: string
       try {
-        text = (await extractPage(page)).trim()
+        text = (await extractPage(page, pageTimeout)).trim()
       } catch (error) {
         if (error instanceof PdfPageTimeoutError) {
           timedOutPage = page
+          totalBudgetExceeded = limitedByTotal || Date.now() >= deadline
           break
         }
-        throw error
+        // A single unreadable page must not throw away the pages already
+        // extracted; stop here and report this page and the rest as unprocessed.
+        failedPage = page
+        failedPageMessage = error instanceof Error ? error.message : String(error)
+        break
       }
       if (text.length === 0) continue
       const marker = `## 第 ${page} 页`
@@ -818,10 +953,15 @@ async function readPdf(file: File, limit: number) {
   } finally {
     // unpdf types the proxy without pdfjs' destroy; releasing the worker
     // document is still required after a bounded read.
-    releasePdf(pdf)
+    await releasePdf(pdf)
   }
   const body = chunks.join("\n").trim()
   if (body.length === 0) {
+    if (failedPage !== null) {
+      throw new AssistantAttachmentError(
+        `PDF 第 ${failedPage} 页解析失败，未能提取文本${failedPageMessage ? `：${failedPageMessage}` : ""}；请拆分或另存后再试。`
+      )
+    }
     if (timedOutPage !== null) {
       throw new AssistantAttachmentError(
         `PDF 第 ${timedOutPage} 页解析超时，未能提取文本；请拆分或另存后再试。`
@@ -841,6 +981,15 @@ async function readPdf(file: File, limit: number) {
           : `第 ${timedOutPage + 1}-${maxParsedPage} 页`
       )
     }
+  } else if (failedPage !== null) {
+    unprocessed.push(`第 ${failedPage} 页（解析失败）`)
+    if (failedPage < maxParsedPage) {
+      unprocessed.push(
+        failedPage + 1 === maxParsedPage
+          ? `第 ${maxParsedPage} 页`
+          : `第 ${failedPage + 1}-${maxParsedPage} 页`
+      )
+    }
   } else if (stoppedByLimit && lastPage < maxParsedPage) {
     unprocessed.push(
       lastPage + 1 === maxParsedPage
@@ -857,8 +1006,20 @@ async function readPdf(file: File, limit: number) {
   }
   const buildHeader = () => {
     const headerParts = [`共 ${totalPages} 页`]
-    if (timedOutPage !== null) headerParts.push(`第 ${timedOutPage} 页解析超时`)
-    if (totalPages > PDF_MAX_PAGES && !stoppedByLimit && timedOutPage === null) {
+    if (timedOutPage !== null) {
+      headerParts.push(
+        totalBudgetExceeded
+          ? `第 ${timedOutPage} 页解析超时（超过总时间上限）`
+          : `第 ${timedOutPage} 页解析超时`
+      )
+    }
+    if (failedPage !== null) headerParts.push(`第 ${failedPage} 页解析失败`)
+    if (
+      totalPages > PDF_MAX_PAGES &&
+      !stoppedByLimit &&
+      timedOutPage === null &&
+      failedPage === null
+    ) {
       headerParts.push(`仅解析前 ${PDF_MAX_PAGES} 页，未处理：${unprocessed.join("、")}`)
     } else if (unprocessed.length > 0) {
       headerParts.push(`未处理：${unprocessed.join("、")}`)
@@ -878,7 +1039,11 @@ async function readPdf(file: File, limit: number) {
   }
   return {
     ...capped,
-    truncated: capped.truncated || totalPages > PDF_MAX_PAGES || timedOutPage !== null,
+    truncated:
+      capped.truncated ||
+      totalPages > PDF_MAX_PAGES ||
+      timedOutPage !== null ||
+      failedPage !== null,
     unprocessed,
   }
 }

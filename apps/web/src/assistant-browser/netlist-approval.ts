@@ -8,10 +8,12 @@ import type {
 import type { InventoryMaterial } from "@tuckmark/inventory"
 
 import {
+  isNetlistConflictAttention,
   NETLIST_MAX_COMPONENTS,
   NETLIST_MAX_INSTANCES,
   type NetlistCandidatePackage,
   type NetlistComponent,
+  netlistComponentFieldConflicts,
   selectableNetlistComponents,
   validateNetlistCandidatePackage,
 } from "../../../../packages/core/src/web.js"
@@ -73,9 +75,18 @@ export function readNetlistCandidateToolArgs(input: unknown): NetlistCandidateTo
   }
 }
 
+export type NetlistMatchMaterial = {
+  readonly id: string
+  readonly fullName: string
+  readonly baseName?: string | null
+  readonly packageName?: string | null
+  readonly currentQuantity: number
+  readonly archivedAt?: string | null
+}
+
 export function matchNetlistCandidate(
-  candidate: NetlistComponent,
-  materials: readonly InventoryMaterial[]
+  candidate: Pick<NetlistComponent, "fullName" | "packageName">,
+  materials: readonly NetlistMatchMaterial[]
 ): AssistantNetlistMatch {
   const name = candidate.fullName.trim()
   if (!name) {
@@ -127,11 +138,17 @@ export function matchNetlistCandidate(
     }
   }
   const normalized = normalizeSpecText(name)
-  const parameterSimilar = active.filter((material) => {
-    const fullName = normalizeSpecText(material.fullName)
-    const baseName = normalizeSpecText(material.baseName ?? "")
-    return fullName === normalized || (baseName.length > 0 && baseName === normalized)
-  })
+  const parameterSimilar =
+    normalized.length > 0
+      ? active.filter((material) => {
+          const fullName = normalizeSpecText(material.fullName)
+          const baseName = normalizeSpecText(material.baseName ?? "")
+          return (
+            (fullName.length > 0 && fullName === normalized) ||
+            (baseName.length > 0 && baseName === normalized)
+          )
+        })
+      : []
   if (parameterSimilar.length > 0) {
     return {
       status: "ambiguous",
@@ -156,9 +173,28 @@ function normalizeSpecText(value: string): string {
     .toLowerCase()
     .replace(/µ|μ/gu, "u")
     .replace(/[()（）]/gu, "")
+    .replace(/ω|ohms?/gu, "")
     .replace(/[/\s]+/gu, " ")
     .replace(/\s*(陶瓷电容|厚膜电阻|电容|电阻|电感)$/u, "")
     .trim()
+}
+
+/** Known inventory materials derivable from the batch's read-only matches. */
+export function netlistBatchMatchMaterials(batch: AssistantNetlistBatch): NetlistMatchMaterial[] {
+  const byId = new Map<string, NetlistMatchMaterial>()
+  for (const item of batch.items) {
+    if (item.match.status !== "existing" || !item.match.materialId) continue
+    const fullName = item.fullName.trim()
+    if (!fullName || byId.has(item.match.materialId)) continue
+    byId.set(item.match.materialId, {
+      id: item.match.materialId,
+      fullName,
+      baseName: item.baseName,
+      packageName: item.match.packageName,
+      currentQuantity: item.match.currentQuantity ?? 0,
+    })
+  }
+  return [...byId.values()]
 }
 
 function evidenceLines(
@@ -310,6 +346,29 @@ function instanceEditsFrom(
   })
 }
 
+function derivedNameParts(fullName: string): { baseName: string; variantName: string } | null {
+  const trimmed = fullName.trim()
+  if (!trimmed) return null
+  const slash = trimmed.indexOf("/")
+  if (slash < 0) return { baseName: trimmed, variantName: "" }
+  const baseName = trimmed.slice(0, slash).trim()
+  const variantName = trimmed.slice(slash + 1).trim()
+  if (!baseName) return null
+  return { baseName, variantName }
+}
+
+function namesDerivedFromFullName(item: {
+  readonly fullName: string
+  readonly baseName: string
+  readonly variantName: string
+}): boolean {
+  const derived = derivedNameParts(item.fullName)
+  if (!derived) return false
+  return (
+    item.baseName.trim() === derived.baseName && item.variantName.trim() === derived.variantName
+  )
+}
+
 /**
  * Resolve the review card's verdicts into validated rows for one write action.
  *
@@ -346,12 +405,17 @@ export function resolveNetlistCandidateVerdicts(args: {
     const entries = verdictsByItem.get(verdict.itemId) ?? []
     entries.push(verdict)
     verdictsByItem.set(verdict.itemId, entries)
-    if (verdict.action) {
-      if (action && action !== verdict.action) {
-        throw new Error("一次审批只能选择“写入库存物料”或“生成需求草稿”中的一个动作。")
-      }
-      action = verdict.action
+    const verdictAction: unknown = verdict.action
+    if (verdictAction === undefined || verdictAction === null || verdictAction === "") {
+      throw new Error("请选择“写入库存物料”或“生成需求草稿”，且每个候选都必须携带相同的动作。")
     }
+    if (verdictAction !== "write-materials" && verdictAction !== "create-demand") {
+      throw new Error(`候选 ${verdict.itemId} 的动作无法识别。`)
+    }
+    if (action && action !== verdictAction) {
+      throw new Error("一次审批只能选择“写入库存物料”或“生成需求草稿”中的一个动作。")
+    }
+    action = verdictAction
     if (verdict.partialConfirmed) partialConfirmed = true
   }
   if (!action) {
@@ -360,15 +424,20 @@ export function resolveNetlistCandidateVerdicts(args: {
   if (batch.coverage.partial && !partialConfirmed) {
     throw new Error("该识别结果为部分覆盖，需要显式确认后才能应用。")
   }
+  for (const item of batch.items) {
+    if (!verdictsByItem.has(item.id)) {
+      throw new Error(`缺少候选 ${item.id} 的审批决定，不能应用未审核的候选。`)
+    }
+  }
   const selected: ResolvedNetlistCandidate[] = []
   const skipped: { id: string; reason: string | null }[] = []
   const problems: { id: string; reason: string | null }[] = []
   for (const item of batch.items) {
     const itemVerdicts = verdictsByItem.get(item.id)
-    const entries: readonly AssistantApprovalItemVerdict[] =
-      itemVerdicts && itemVerdicts.length > 0
-        ? itemVerdicts
-        : [{ itemId: item.id, decision: "add" as const, reason: null }]
+    if (!itemVerdicts || itemVerdicts.length === 0) {
+      throw new Error(`缺少候选 ${item.id} 的审批决定，不能应用未审核的候选。`)
+    }
+    const entries: readonly AssistantApprovalItemVerdict[] = itemVerdicts
     for (const verdict of entries) {
       const rowId = verdictRowId(verdict, item.id)
       const decision = verdict.decision
@@ -383,6 +452,7 @@ export function resolveNetlistCandidateVerdicts(args: {
       }
       const edits = verdict.edits ?? null
       const instanceEdits = instanceEditsFrom(edits?.instances, rowId, item.instances ?? [])
+      const originalFullName = item.fullName.trim()
       const fullName = (edits?.fullName ?? item.fullName).trim()
       if (!fullName) {
         throw new Error(`候选 ${rowId} 缺少 fullName，不能应用。`)
@@ -418,11 +488,44 @@ export function resolveNetlistCandidateVerdicts(args: {
       const packageName =
         (edits?.packageName ?? item.packageName).trim() ||
         commonInstanceField(instanceEdits ?? [], "packageName")
+      const effectiveInstances = instanceEdits ?? item.instances ?? []
+      const conflicts = netlistComponentFieldConflicts(packageName, effectiveInstances)
+      if (instanceEdits === null && edits?.packageName === undefined) {
+        for (const attention of item.needsAttention) {
+          if (isNetlistConflictAttention(attention) && !conflicts.includes(attention)) {
+            conflicts.push(attention)
+          }
+        }
+      }
+      if (conflicts.length > 0) {
+        throw new Error(`候选 ${rowId} 存在未解决冲突：${conflicts.join("；")}。请修正或选择跳过。`)
+      }
+      const editRecord = asRecord(edits)
+      const explicitBaseName =
+        editRecord && typeof editRecord.baseName === "string" ? editRecord.baseName.trim() : null
+      const explicitVariantName =
+        editRecord && typeof editRecord.variantName === "string"
+          ? editRecord.variantName.trim()
+          : null
+      let baseName = explicitBaseName ?? item.baseName
+      let variantName = explicitVariantName ?? item.variantName
+      if (
+        fullName !== originalFullName &&
+        namesDerivedFromFullName({
+          fullName: originalFullName,
+          baseName: item.baseName,
+          variantName: item.variantName,
+        })
+      ) {
+        const derived = derivedNameParts(fullName)
+        if (explicitBaseName === null) baseName = derived?.baseName ?? ""
+        if (explicitVariantName === null) variantName = derived?.variantName ?? ""
+      }
       selected.push({
         id: rowId,
         fullName,
-        baseName: item.baseName,
-        variantName: item.variantName,
+        baseName,
+        variantName,
         packageName,
         description: (edits?.description ?? item.description).trim(),
         deviceDetails: (edits?.deviceDetails ?? item.deviceDetails).trim(),
@@ -431,18 +534,8 @@ export function resolveNetlistCandidateVerdicts(args: {
         inboundQuantity,
         match: matchNetlistCandidate(
           {
-            id: rowId,
             fullName,
-            baseName: item.baseName,
-            variantName: item.variantName,
             packageName,
-            description: (edits?.description ?? item.description).trim(),
-            deviceDetails: (edits?.deviceDetails ?? item.deviceDetails).trim(),
-            quantity,
-            designators: [...designators],
-            evidence: [],
-            needsAttention: [],
-            skipped: false,
           },
           args.materials
         ),

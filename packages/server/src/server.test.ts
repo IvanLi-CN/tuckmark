@@ -645,6 +645,7 @@ describe("server", () => {
     expect(localOrigin.status).toBe(200)
     expect(localOrigin.headers.get("access-control-allow-origin")).toBe("http://127.0.0.1:5173")
     expect(localOrigin.headers.get("access-control-allow-origin")).not.toBe("*")
+    expect(localOrigin.headers.get("access-control-expose-headers")).toBe("x-tuckmark-request-id")
 
     const sameOrigin = await fetch(`${baseUrl}/api/sync/state`, {
       headers: { origin: baseUrl },

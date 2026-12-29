@@ -756,6 +756,23 @@ function AssistantPanelBody({
     setDraggingFiles(true)
   }, [])
 
+  const removeAttachment = React.useCallback(
+    (attachmentId: string) => {
+      const next = attachmentsRef.current.filter((entry) => entry.id !== attachmentId)
+      replaceAttachments(next)
+      const limit = attachmentTextLimit(next)
+      const chars = attachmentCharCount(next)
+      if (chars > limit) {
+        setAttachmentError(
+          `当前附件文本合计 ${chars} 字符，超过单条消息 ${limit} 字符上限；请移除部分附件后再发送。`
+        )
+      } else {
+        setAttachmentError((current) => (current?.includes("字符上限") ? null : current))
+      }
+    },
+    [replaceAttachments]
+  )
+
   const handleDragOver = React.useCallback((event: React.DragEvent<HTMLElement>) => {
     if (!isFileDrag(event)) {
       return
@@ -838,12 +855,28 @@ function AssistantPanelBody({
       if (!client || !activeId || (!trimmed && pending.length === 0) || !status?.configured) {
         return
       }
+      const epoch = intakeEpoch.current
       const nextRequestId = requestId ?? createRequestId()
       const failureNotice =
         failureNoticeOverride === undefined
           ? composeAttachmentFailureNotice(attachmentError, pending.length)
           : failureNoticeOverride
       const contentToSend = composeSubmissionText(trimmed, failureNotice)
+      // Validate before clearing the draft or recording the submission: an
+      // attachment removal can lower the budget below the remaining text, and
+      // a throw after setLastSubmission would crash the next render.
+      try {
+        composeMessageText(contentToSend, pending)
+      } catch (error) {
+        setAttachmentError(
+          error instanceof AssistantAttachmentError
+            ? error.message
+            : error instanceof Error
+              ? error.message
+              : "附件文本超过单条消息上限。"
+        )
+        return
+      }
       setSubmitting(true)
       setActionError(null)
       setLastSubmission({
@@ -867,19 +900,24 @@ function AssistantPanelBody({
           content: contentToSend,
           attachments: pending,
         })
-        setAwaitingTurn(true)
-        refresh()
+        if (epoch === intakeEpoch.current) {
+          setAwaitingTurn(true)
+          refresh()
+        }
       } catch (error) {
         // A thrown submit persisted nothing, so the turn banner has no copy of
         // this text: put it back, but only into a field the user has not
-        // already started writing in again.
-        if (clearDraft) {
-          setComposer((current) => (current.length === 0 ? trimmed : current))
-          if (pending.length > 0 && attachmentsRef.current.length === 0) {
-            replaceAttachments(pending)
+        // already started writing in again, and only while the conversation
+        // the submission belonged to is still active.
+        if (epoch === intakeEpoch.current) {
+          if (clearDraft) {
+            setComposer((current) => (current.length === 0 ? trimmed : current))
+            if (pending.length > 0 && attachmentsRef.current.length === 0) {
+              replaceAttachments(pending)
+            }
           }
+          setActionError({ ...noticeFromError(error), action: "submit" })
         }
-        setActionError({ ...noticeFromError(error), action: "submit" })
       } finally {
         setSubmitting(false)
       }
@@ -1076,7 +1114,7 @@ function AssistantPanelBody({
   // The stored user message is the serialized turn, attachments included, so
   // the retry comparison has to serialize the last submission the same way.
   const lastSubmissionText = lastSubmission
-    ? composeMessageText(
+    ? safeComposeMessageText(
         composeSubmissionText(lastSubmission.content, lastSubmission.failureNotice),
         lastSubmission.attachments
       )
@@ -1404,11 +1442,7 @@ function AssistantPanelBody({
                           type="button"
                           aria-label={`移除 ${attachment.name}`}
                           className="text-muted-foreground transition-colors hover:text-foreground"
-                          onClick={() =>
-                            replaceAttachments(
-                              attachments.filter((entry) => entry.id !== attachment.id)
-                            )
-                          }
+                          onClick={() => removeAttachment(attachment.id)}
                         >
                           <X className="size-3" />
                         </button>
@@ -1665,6 +1699,18 @@ function useAssistantPanelTop(open: boolean): number {
 
 function composeSubmissionText(content: string, failureNotice: string | null): string {
   return failureNotice ? `${content}${content ? "\n\n" : ""}${failureNotice}` : content
+}
+
+/** Render-time serialization must never throw on an oversized stored submission. */
+function safeComposeMessageText(
+  content: string,
+  attachments: readonly AssistantAttachment[]
+): string | null {
+  try {
+    return composeMessageText(content, attachments)
+  } catch {
+    return null
+  }
 }
 
 export type AssistantPanelProps = {

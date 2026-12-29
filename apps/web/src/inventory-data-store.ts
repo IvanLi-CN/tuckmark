@@ -351,14 +351,16 @@ async function listInventoryDemandsInternal(): Promise<InventoryDemand[]> {
   const persistence = await resolveInventoryPersistence()
   if (persistence.kind === "data-directory") {
     await recoverInventoryTransactions(persistence.handle)
-    const demands = await readInventoryEntries(
-      persistence.handle,
-      DEMANDS_ROOT,
-      parseInventoryDemand
-    )
-    return demands.sort(sortInventoryDemandsNewestFirst)
+    const [materials, demands] = await Promise.all([
+      readInventoryEntries(persistence.handle, MATERIALS_ROOT, parseInventoryMaterial),
+      readInventoryEntries(persistence.handle, DEMANDS_ROOT, parseInventoryDemand),
+    ])
+    return validateInventoryDemands(materials, demands).sort(sortInventoryDemandsNewestFirst)
   }
-  return [...readBrowserLocalInventorySnapshot().demands].sort(sortInventoryDemandsNewestFirst)
+  const snapshot = readBrowserLocalInventorySnapshot()
+  return validateInventoryDemands(snapshot.materials, snapshot.demands).sort(
+    sortInventoryDemandsNewestFirst
+  )
 }
 
 async function readInventoryDemandInternal(demandId: string): Promise<InventoryDemand | null> {

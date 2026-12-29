@@ -599,4 +599,57 @@ describe("inventory plugin", () => {
     expect(cleared.lines[0]?.description).toBe("")
     expect(cleared.lines[0]?.deviceDetails).toBe("")
   })
+
+  it("preserves omitted buildQuantity while applying explicit buildQuantity updates", () => {
+    const draft = createInventoryDemandDraft({
+      id: "demand-build-quantity",
+      name: "build 数量",
+      buildQuantity: 2,
+      lines: [
+        {
+          id: "demand-build-quantity-line",
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 3,
+        },
+      ],
+      createdAt: "2026-07-20T06:03:00.000Z",
+    })
+    const preserved = updateInventoryDemand({
+      demand: draft,
+      lines: [
+        {
+          id: "demand-build-quantity-line",
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 3,
+        },
+      ],
+      materials: [material],
+      demands: [draft],
+      actor: "web",
+      now: "2026-07-20T06:04:00.000Z",
+    })
+    expect(preserved.buildQuantity).toBe(2)
+    expect(preserved.lines[0]?.requiredQuantity).toBe(6)
+
+    const scaled = updateInventoryDemand({
+      demand: preserved,
+      buildQuantity: 3,
+      lines: [
+        {
+          id: "demand-build-quantity-line",
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 3,
+        },
+      ],
+      materials: [material],
+      demands: [preserved],
+      actor: "web",
+      now: "2026-07-20T06:05:00.000Z",
+    })
+    expect(scaled.buildQuantity).toBe(3)
+    expect(scaled.lines[0]?.requiredQuantity).toBe(9)
+  })
 })

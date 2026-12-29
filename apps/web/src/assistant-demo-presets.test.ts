@@ -32,6 +32,7 @@ describe("assistant demo presets", () => {
       // Every approval must point at a conversation in the same preset.
       for (const approval of preset.snapshots[preset.activeConversationId]?.approvals ?? []) {
         expect(conversationIds).toContain(approval.conversationId)
+        expect(approval.target).toBeTruthy()
       }
 
       // A running preset must actually expose a running turn.

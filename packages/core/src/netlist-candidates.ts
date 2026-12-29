@@ -66,6 +66,55 @@ export type NetlistCandidateValidation = {
   readonly warnings: readonly string[]
 }
 
+const NETLIST_CONFLICT_ATTENTION_PATTERN =
+  /(?:实例料号冲突|实例值冲突|实例封装冲突|与实例封装冲突)：/u
+
+/** Whether a needsAttention entry describes an unresolved field conflict. */
+export function isNetlistConflictAttention(message: string): boolean {
+  return NETLIST_CONFLICT_ATTENTION_PATTERN.test(message)
+}
+
+/** Field conflicts within one candidate row that must block applying it. */
+export function netlistComponentFieldConflicts(
+  packageName: string,
+  instances: readonly {
+    readonly partName?: string
+    readonly value?: string
+    readonly packageName?: string
+  }[]
+): string[] {
+  const partNames = new Set<string>()
+  const values = new Set<string>()
+  const packageNames = new Set<string>()
+  for (const instance of instances) {
+    const partName = instance.partName?.trim() ?? ""
+    const value = instance.value?.trim() ?? ""
+    const instancePackage = instance.packageName?.trim() ?? ""
+    if (partName) partNames.add(partName)
+    if (value) values.add(value)
+    if (instancePackage) packageNames.add(instancePackage)
+  }
+  const conflicts: string[] = []
+  if (partNames.size > 1) {
+    conflicts.push(`实例料号冲突：${[...partNames].join("、")}`)
+  }
+  if (values.size > 1) {
+    conflicts.push(`实例值冲突：${[...values].join("、")}`)
+  }
+  if (packageNames.size > 1) {
+    conflicts.push(`实例封装冲突：${[...packageNames].join("、")}`)
+  }
+  const candidatePackage = packageName.trim()
+  if (
+    candidatePackage &&
+    packageNames.size > 0 &&
+    [...packageNames].some((name) => name !== candidatePackage)
+  ) {
+    conflicts.push(`候选封装 ${candidatePackage} 与实例封装冲突：${[...packageNames].join("、")}`)
+  }
+  return conflicts
+}
+
 /** Parse a candidate package and report structural and business-rule errors. */
 export function validateNetlistCandidatePackage(input: unknown): NetlistCandidateValidation {
   const parsed = netlistCandidatePackageSchema.parse(input)
@@ -145,9 +194,7 @@ export function validateNetlistCandidatePackage(input: unknown): NetlistCandidat
     }
     const seen = new Set<string>()
     let total = 0
-    const partNames = new Set<string>()
-    const values = new Set<string>()
-    const packageNames = new Set<string>()
+    const componentInstances: NetlistInstance[] = []
     for (const designator of component.designators) {
       if (seen.has(designator)) continue
       seen.add(designator)
@@ -156,13 +203,11 @@ export function validateNetlistCandidatePackage(input: unknown): NetlistCandidat
         errors.push(`候选 ${component.id} 引用了不存在的实例 ${designator}。`)
         continue
       }
+      componentInstances.push(instance)
       total += instance.quantity
       if (!instance.partName.trim() && !instance.value.trim()) {
         addAttention(`实例 ${designator} 缺少料号与值`)
       }
-      if (instance.partName.trim()) partNames.add(instance.partName.trim())
-      if (instance.value.trim()) values.add(instance.value.trim())
-      if (instance.packageName.trim()) packageNames.add(instance.packageName.trim())
       if (!instance.evidence.excerpt.trim() && !(instance.evidence.locator?.trim() ?? "")) {
         errors.push(`实例 ${designator} 的证据缺少 excerpt 或 locator。`)
       }
@@ -171,23 +216,11 @@ export function validateNetlistCandidatePackage(input: unknown): NetlistCandidat
         addAttention(`位号 ${designator} 同时出现在多个候选中：${conflicts.join("、")}`)
       }
     }
-    if (partNames.size > 1) {
-      addAttention(`实例料号冲突：${[...partNames].join("、")}`)
-    }
-    if (values.size > 1) {
-      addAttention(`实例值冲突：${[...values].join("、")}`)
-    }
-    if (packageNames.size > 1) {
-      addAttention(`实例封装冲突：${[...packageNames].join("、")}`)
-    }
-    if (
-      component.packageName.trim() &&
-      packageNames.size > 0 &&
-      [...packageNames].some((name) => name !== component.packageName.trim())
-    ) {
-      addAttention(
-        `候选封装 ${component.packageName.trim()} 与实例封装冲突：${[...packageNames].join("、")}`
-      )
+    for (const conflict of netlistComponentFieldConflicts(
+      component.packageName,
+      componentInstances
+    )) {
+      addAttention(conflict)
     }
     if (total !== component.quantity) {
       errors.push(

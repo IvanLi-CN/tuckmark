@@ -278,7 +278,31 @@ describe("assistant attachments", () => {
     )
     expect(attachment.truncated).toBe(true)
     expect(attachment.text).toContain("已截断")
-    expect(attachment.text?.length).toBeLessThan(ATTACHMENT_LIMITS.maxTextCharsPerFile + 100)
+    expect(attachment.text?.length).toBeLessThanOrEqual(ATTACHMENT_LIMITS.maxTextCharsPerFile)
+  })
+
+  it("rejects a workbook whose forged sizes hide a huge deflated part", async () => {
+    // A tiny deflate stream can expand far past the budget. The directory and
+    // local header both claim a 100-byte XML part, so a metadata-only guard
+    // would pass while fflate keeps decoding the whole stream.
+    const xml = `<worksheet>${"a".repeat(9_000_000)}</worksheet>`
+    const bytes = zipSync({ "xl/worksheets/sheet1.xml": strToU8(xml) }, { level: 9 })
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    let endOfDirectory = bytes.length - 22
+    while (endOfDirectory >= 0 && view.getUint32(endOfDirectory, true) !== 0x06054b50) {
+      endOfDirectory -= 1
+    }
+    expect(endOfDirectory).toBeGreaterThanOrEqual(0)
+    const directoryOffset = view.getUint32(endOfDirectory + 16, true)
+    expect(view.getUint32(directoryOffset, true)).toBe(0x02014b50)
+    const localOffset = view.getUint32(directoryOffset + 42, true)
+    expect(view.getUint32(localOffset, true)).toBe(0x04034b50)
+    view.setUint32(directoryOffset + 24, 100, true)
+    view.setUint32(localOffset + 22, 100, true)
+    const file = new File([bytes], "forged-sizes.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    })
+    await expect(readAttachment(file)).rejects.toThrow(/解析上限/)
   })
 
   it("refuses a workbook whose sheets expand past the parse budget", async () => {

@@ -63,7 +63,7 @@ describe("assistant PDF partial coverage", () => {
     )
     expect(attachment.truncated).toBe(true)
     expect(attachment.unprocessed).toEqual(expect.arrayContaining(["第 1 页尾部", "第 2-5 页"]))
-    expect(attachment.text?.length).toBeLessThan(200_100)
+    expect(attachment.text?.length).toBeLessThanOrEqual(200_000)
     expect(attachment.text).not.toContain("page 2")
   })
 
@@ -86,6 +86,54 @@ describe("assistant PDF partial coverage", () => {
       expect(attachment.truncated).toBe(true)
       expect(attachment.unprocessed).toEqual(
         expect.arrayContaining(["第 2 页（解析超时）", "第 3 页"])
+      )
+      expect(mocks.destroy).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("keeps earlier pages when a later page fails to parse", async () => {
+    mocks.getDocumentProxy.mockResolvedValueOnce({ numPages: 3, destroy: mocks.destroy })
+    mocks.extractText.mockImplementation(async (_pdf, options) => {
+      const page = options.pages?.[0] ?? 0
+      if (page === 2) throw new Error("bad page stream")
+      return { totalPages: 3, text: `page ${page}` }
+    })
+    const attachment = await readAttachment(
+      new File([new Uint8Array([1, 2, 3])], "broken-page.pdf", { type: "application/pdf" })
+    )
+    expect(attachment.text).toContain("page 1")
+    expect(attachment.text).not.toContain("page 3")
+    expect(attachment.truncated).toBe(true)
+    expect(attachment.unprocessed).toEqual(
+      expect.arrayContaining(["第 2 页（解析失败）", "第 3 页"])
+    )
+    expect(mocks.destroy).toHaveBeenCalled()
+  })
+
+  it("stops at the total extraction budget and keeps earlier pages", async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.getDocumentProxy.mockResolvedValueOnce({ numPages: 10, destroy: mocks.destroy })
+      mocks.extractText.mockImplementation((_pdf, options) => {
+        const page = options.pages?.[0] ?? 0
+        const deferred = Promise.withResolvers<{ totalPages: number; text: string }>()
+        setTimeout(() => deferred.resolve({ totalPages: 10, text: `page ${page}` }), 10_000)
+        return deferred.promise
+      })
+      const pending = readAttachment(
+        new File([new Uint8Array([1, 2, 3])], "slow.pdf", { type: "application/pdf" })
+      )
+      for (let index = 0; index < 20; index += 1) await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(45_000)
+      const attachment = await pending
+      expect(attachment.text).toContain("page 1")
+      expect(attachment.text).toContain("page 4")
+      expect(attachment.text).not.toContain("page 5")
+      expect(attachment.truncated).toBe(true)
+      expect(attachment.unprocessed).toEqual(
+        expect.arrayContaining(["第 5 页（解析超时）", "第 6-10 页"])
       )
       expect(mocks.destroy).toHaveBeenCalled()
     } finally {

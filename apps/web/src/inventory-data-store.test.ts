@@ -13,6 +13,10 @@ const dataDirectoryServiceMocks = vi.hoisted(() => ({
 vi.mock("./data-directory-service.js", () => dataDirectoryServiceMocks)
 
 import {
+  readBrowserLocalInventorySnapshot,
+  writeBrowserLocalInventorySnapshot,
+} from "./inventory-browser-storage.js"
+import {
   activateInventoryDemandById,
   adjustInventoryDemandReservation,
   applyInventoryMaterialAdjustment,
@@ -20,6 +24,7 @@ import {
   listInventoryAdjustments,
   listInventoryDemands,
   listInventoryMaterials,
+  readInventoryDemand,
   saveInventoryDemandDraft,
   saveInventoryMaterial,
 } from "./inventory-data-store.js"
@@ -685,6 +690,100 @@ describe("inventory-data-store", () => {
     ).rejects.toThrow(/只有出库可以关联需求行/)
     expect(await listInventoryAdjustments(material.id)).toHaveLength(0)
     expect((await listInventoryMaterials())[0]?.currentQuantity).toBe(0)
+  })
+
+  it("rejects invalid demand reservation aggregates in browser-local demand reads", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    await expect(listInventoryDemands()).resolves.toEqual([])
+    const material = await saveInventoryMaterial({
+      fullName: "LOCAL-AGGREGATE-PART",
+      labelBindings: [],
+    })
+    await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input: { kind: "in", quantity: 2, note: "", actor: "web" },
+    })
+    const draft = await saveInventoryDemandDraft({
+      name: "本地聚合校验",
+      lines: [{ materialId: material.id, fullName: material.fullName, baseQuantity: 5 }],
+    })
+    const active = await activateInventoryDemandById(draft.id, "web")
+    expect(active.lines[0]?.activeReservedQuantity).toBe(2)
+
+    const snapshot = readBrowserLocalInventorySnapshot()
+    writeBrowserLocalInventorySnapshot({
+      ...snapshot,
+      demands: snapshot.demands.map((demand) => ({
+        ...demand,
+        lines: demand.lines.map((line) => ({ ...line, activeReservedQuantity: 3 })),
+      })),
+    })
+    await expect(listInventoryDemands()).rejects.toThrow(/有效预留超过当前库存/)
+    await expect(readInventoryDemand(active.id)).rejects.toThrow(/有效预留超过当前库存/)
+  })
+
+  it("rejects invalid demand reservation aggregates in data-directory demand reads", async () => {
+    const handle = {
+      queryPermission: vi.fn().mockResolvedValue("granted"),
+    } as unknown as FileSystemDirectoryHandle
+    const material = {
+      id: "inventory-material-directory-aggregate",
+      fullName: "DIRECTORY-AGGREGATE-PART",
+      description: "",
+      deviceDetails: "",
+      packagingRemark: "",
+      currentQuantity: 2,
+      createdAt: "2026-07-20T09:00:00.000Z",
+      updatedAt: "2026-07-20T09:00:00.000Z",
+      archivedAt: null,
+      labelBindings: [],
+    }
+    const demand = {
+      id: "inventory-demand-directory-aggregate",
+      name: "目录聚合校验",
+      buildQuantity: 1,
+      status: "active" as const,
+      lines: [
+        {
+          id: "inventory-demand-line-directory-aggregate",
+          demandId: "inventory-demand-directory-aggregate",
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 5,
+          requiredQuantity: 5,
+          fulfilledQuantity: 0,
+          activeReservedQuantity: 3,
+          releasedQuantity: 0,
+          createdAt: "2026-07-20T09:00:00.000Z",
+          updatedAt: "2026-07-20T09:00:00.000Z",
+        },
+      ],
+      createdAt: "2026-07-20T09:00:00.000Z",
+      updatedAt: "2026-07-20T09:00:00.000Z",
+    }
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(handle)
+    dataDirectoryServiceMocks.resolveDirectoryHandleFromDirectoryHandle.mockImplementation(
+      async (_handle: FileSystemDirectoryHandle, root: string) => {
+        if (root === "inventory/agent-import-transactions" || root === "inventory/transactions") {
+          throw Object.assign(new Error("missing"), { name: "NotFoundError" })
+        }
+        return {} as FileSystemDirectoryHandle
+      }
+    )
+    dataDirectoryServiceMocks.collectDirectoryFilesFromDirectoryHandle.mockImplementation(
+      async (_directory: FileSystemDirectoryHandle, root: string) => {
+        if (root === "inventory/materials") {
+          return new Map([[`inventory/materials/${material.id}.json`, JSON.stringify(material)]])
+        }
+        if (root === "inventory/demands") {
+          return new Map([[`inventory/demands/${demand.id}.json`, JSON.stringify(demand)]])
+        }
+        return new Map()
+      }
+    )
+
+    await expect(listInventoryDemands()).rejects.toThrow(/有效预留超过当前库存/)
+    await expect(readInventoryDemand(demand.id)).rejects.toThrow(/有效预留超过当前库存/)
   })
 
   it("serializes concurrent demand activation and linked outbound consumption", async () => {

@@ -209,6 +209,7 @@ function approval(
     tool: input.tool,
     title: input.title,
     summary: input.summary,
+    target: input.target ?? "浏览器本地",
     inputDigest: input.inputDigest,
     status: input.status,
     createdAt,

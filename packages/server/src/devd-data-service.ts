@@ -970,7 +970,7 @@ export class DevdDataService {
     const snapshot = await this.runtimeSnapshot(false)
     const materials = await this.listMaterials("", true, false)
     const adjustments = await this.listAdjustments(undefined, false)
-    const demands = await this.listDemands(false)
+    const demands = await this.listDemandsWithMaterials(materials)
     return {
       configured: true,
       health: "healthy" as const,
@@ -1128,12 +1128,26 @@ export class DevdDataService {
 
   async listDemands(recover = true): Promise<InventoryDemand[]> {
     if (recover) await this.recoverTransactions()
-    const demands = await Promise.all(
+    const [materials, demands] = await Promise.all([
+      this.listMaterials("", true, false),
+      this.readDemandRecords(),
+    ])
+    return validateInventoryDemands(materials, demands).sort(sortInventoryDemandsNewestFirst)
+  }
+
+  private async readDemandRecords(): Promise<InventoryDemand[]> {
+    return await Promise.all(
       (await listJsonFiles(path.join(this.dataDir, "inventory", "demands"))).map(async (filePath) =>
         inventoryDemandSchema.parse(JSON.parse(await readFile(filePath, "utf8")))
       )
     )
-    return demands.sort(sortInventoryDemandsNewestFirst)
+  }
+
+  private async listDemandsWithMaterials(
+    materials: readonly InventoryMaterial[]
+  ): Promise<InventoryDemand[]> {
+    const demands = await this.readDemandRecords()
+    return validateInventoryDemands(materials, demands).sort(sortInventoryDemandsNewestFirst)
   }
 
   async mutateRuntime(input: RuntimeMutation): Promise<{ revision: number; data: any }> {
@@ -1169,7 +1183,7 @@ export class DevdDataService {
       await this.assertRevision(input.expectedRevision)
       const materials = await this.listMaterials("", true, false)
       const adjustments = await this.listAdjustments(undefined, false)
-      const demands = await this.listDemands(false)
+      const demands = await this.listDemandsWithMaterials(materials)
       const result = this.applyInventoryCommand(
         materials,
         adjustments,
@@ -2317,6 +2331,7 @@ export class DevdDataService {
     const snapshot = await this.runtimeSnapshot(false)
     const materials = await this.listMaterials("", true, false)
     const adjustments = await this.listAdjustments(undefined, false)
+    const demands = await this.readDemandRecords()
     const now = new Date().toISOString()
     const existing = await readJsonIfPresent<any>(path.join(this.dataDir, "manifest.json"))
     await writeJsonAtomic(path.join(this.dataDir, "manifest.json"), {
@@ -2337,6 +2352,7 @@ export class DevdDataService {
         workingCopies: snapshot.workingCopies.length,
         materials: materials.length,
         adjustments: adjustments.length,
+        demands: demands.length,
       },
     })
   }
