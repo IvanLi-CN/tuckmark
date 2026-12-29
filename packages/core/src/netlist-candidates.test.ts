@@ -165,4 +165,46 @@ describe("netlist candidate contract", () => {
     expect(result.package.coverage.partial).toBe(true)
     expect(result.warnings.some((warning) => warning.includes("自动标记为部分覆盖"))).toBe(true)
   })
+
+  it("validates a maximum-size package without losing instances", () => {
+    const instances = Array.from({ length: 2_000 }, (_, index) => ({
+      designator: `R${index + 1}`,
+      partName: "",
+      value: "10k",
+      packageName: "0402",
+      quantity: 1,
+      evidence: {
+        sourceName: "board.enet",
+        locator: `line ${index + 1}`,
+        excerpt: `R${index + 1} 10k`,
+      },
+    }))
+    const components = Array.from({ length: 1_000 }, (_, index) => ({
+      id: `c${index + 1}`,
+      fullName: "10kΩ/0402",
+      packageName: "0402",
+      quantity: 2,
+      designators: [`R${index * 2 + 1}`, `R${index * 2 + 2}`],
+      evidence: [],
+      needsAttention: [],
+    }))
+    const result = validateNetlistCandidatePackage(
+      packageWith({
+        instances,
+        components,
+        coverage: {
+          format: "enet",
+          formatConfidence: 1,
+          instanceCount: 2_000,
+          componentCount: 1_000,
+          declaredCount: 2_000,
+          partial: false,
+          unprocessed: [],
+        },
+      })
+    )
+    expect(result.errors).toEqual([])
+    expect(result.package.instances).toHaveLength(2_000)
+    expect(result.package.components).toHaveLength(1_000)
+  })
 })

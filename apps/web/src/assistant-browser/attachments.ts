@@ -612,8 +612,9 @@ async function readPdf(file: File, limit: number) {
       })) as { totalPages: number; text: string }
       const text = result.text.trim()
       if (text.length === 0) continue
-      chunks.push(text)
-      extracted += text.length
+      const marker = `## 第 ${page} 页`
+      chunks.push(`${marker}\n${text}`)
+      extracted += text.length + marker.length
       if (extracted >= limit) break
     }
   } catch (error) {

@@ -65,6 +65,12 @@ describe("assistant demo presets", () => {
     expect(noPreview?.status).toBe("pending")
     expect(noPreview?.preview).toBeNull()
 
+    // Netlist review: a pending structured candidate batch with instances.
+    const netlist = byId.get("netlist-review")?.snapshots["demo-netlist"]?.approvals[0]
+    expect(netlist?.status).toBe("pending")
+    expect(netlist?.batch?.kind).toBe("netlist-candidates")
+    expect(netlist?.batch?.items).toHaveLength(2)
+
     // Unconfigured: disabled composer.
     expect(byId.get("unconfigured")?.status.configured).toBe(false)
 
