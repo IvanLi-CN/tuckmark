@@ -77,6 +77,16 @@ import { type BrowserChatTransport, createBrowserChatTransport } from "./transpo
 const APPROVAL_TTL_MS = 2 * 60 * 60 * 1000
 /** Shown when a claimed manual retry never reported a result (page reload/crash). */
 const RETRY_INTERRUPTED_MESSAGE = "上次重试已中断，请重新提交。"
+/** A retry claim older than this is treated as abandoned by a crashed page. */
+const RETRY_STALE_MS = 2 * 60 * 1000
+const RETRY_IN_PROGRESS_MESSAGE = "该审批正在重试中，请稍候。"
+
+function isRecentRetryClaim(
+  approval: Pick<BrowserApproval, "retryingAt">,
+  now = Date.now()
+): boolean {
+  return typeof approval.retryingAt === "number" && now - approval.retryingAt < RETRY_STALE_MS
+}
 const WRITE_TOOL_TITLES: Record<string, string> = {
   templates_save: "保存模板候选",
   inventory_save_material: "保存物料",
@@ -1017,7 +1027,7 @@ export class BrowserAssistantClient implements AssistantClient {
         let status: BrowserApproval["status"]
         let result: string | null
         if (previous?.status === "retrying") {
-          if (this.confirming.has(approvalId)) {
+          if (this.confirming.has(approvalId) || isRecentRetryClaim(previous)) {
             status = "retrying"
             result = previous.result
           } else {
@@ -1095,6 +1105,7 @@ export class BrowserAssistantClient implements AssistantClient {
           result,
           input: previous?.input ?? retainedInput,
           ...(retriedSucceeded ? { retried: true } : {}),
+          retryingAt: status === "retrying" ? (previous?.retryingAt ?? now) : null,
           batch: await batchForTool(tool, part.input),
         })
         if (
@@ -1119,27 +1130,31 @@ export class BrowserAssistantClient implements AssistantClient {
         approval.expiresAt <= now && (approval.status === "pending" || approval.status === "failed")
       // A retry claim that never produced a result is an interruption, not a
       // confirmation. This also covers rows persisted before claims used the
-      // explicit "retrying" status.
+      // explicit "retrying" status. A recent claim may belong to another live
+      // tab, so only stale claims are handed back as retryable failures.
+      const retryingRecent = approval.status === "retrying" && isRecentRetryClaim(approval, now)
       const interruptedRetry =
-        approval.status === "retrying" ||
+        (approval.status === "retrying" && !retryingRecent) ||
         (approval.status === "confirmed" && approval.result === null && approval.retried === true)
       let status: AssistantApproval["status"]
       if (expired) status = "expired"
-      else if (interruptedRetry) status = "failed"
+      else if (interruptedRetry || approval.status === "retrying") status = "failed"
       else status = approval.status
       const result: AssistantApproval["result"] = interruptedRetry
         ? { status: "error", code: "interrupted", message: RETRY_INTERRUPTED_MESSAGE }
-        : approval.result === null
-          ? undefined
-          : approval.status === "confirmed"
-            ? { status: "ok", data: approval.result }
-            : {
-                status: "error",
-                code: (approval.status === "expired" || expired
-                  ? "approval-expired"
-                  : "tool-error") as AssistantErrorCode,
-                message: approval.result,
-              }
+        : retryingRecent
+          ? { status: "error", code: "interrupted", message: RETRY_IN_PROGRESS_MESSAGE }
+          : approval.result === null
+            ? undefined
+            : approval.status === "confirmed"
+              ? { status: "ok", data: approval.result }
+              : {
+                  status: "error",
+                  code: (approval.status === "expired" || expired
+                    ? "approval-expired"
+                    : "tool-error") as AssistantErrorCode,
+                  message: approval.result,
+                }
       return {
         id: approval.id,
         conversationId,
@@ -1764,14 +1779,14 @@ export class BrowserAssistantClient implements AssistantClient {
       throw new AssistantClientError("invalid-request", "审批不属于当前会话。", false, 409)
     }
     if (approval.status === "retrying") {
-      if (this.confirming.has(approvalId)) {
+      if (this.confirming.has(approvalId) || isRecentRetryClaim(approval)) {
         throw new AssistantClientError("invalid-request", "该审批正在重试中。", false, 409)
       }
       // A claim left by a page that never settled (reload/crash) is an
       // interruption; hand it back as a retryable failure instead of stuck.
       const recovered = await this.store.updateApproval(
         approvalId,
-        { status: "failed", result: RETRY_INTERRUPTED_MESSAGE, retried: false },
+        { status: "failed", result: RETRY_INTERRUPTED_MESSAGE, retried: false, retryingAt: null },
         "retrying"
       )
       if (!recovered) {
@@ -1792,7 +1807,7 @@ export class BrowserAssistantClient implements AssistantClient {
     if (approval.status === "confirmed" && approval.result === null && approval.retried === true) {
       const recovered = await this.store.updateApproval(
         approvalId,
-        { status: "failed", result: RETRY_INTERRUPTED_MESSAGE, retried: false },
+        { status: "failed", result: RETRY_INTERRUPTED_MESSAGE, retried: false, retryingAt: null },
         "confirmed"
       )
       if (!recovered) {
@@ -1858,7 +1873,7 @@ export class BrowserAssistantClient implements AssistantClient {
       }
       const claimed = await this.store.updateApproval(
         approvalId,
-        { status: "retrying", result: null, retried: false },
+        { status: "retrying", result: null, retried: false, retryingAt: Date.now() },
         "failed"
       )
       if (!claimed) {
@@ -1881,6 +1896,7 @@ export class BrowserAssistantClient implements AssistantClient {
             status: "failed",
             result: message,
             retried: false,
+            retryingAt: null,
           },
           "retrying"
         )
@@ -1889,7 +1905,7 @@ export class BrowserAssistantClient implements AssistantClient {
           if (current?.status === "failed") {
             await this.store.updateApproval(
               approvalId,
-              { status: "failed", result: message, retried: false },
+              { status: "failed", result: message, retried: false, retryingAt: null },
               "failed"
             )
           }
@@ -1914,6 +1930,7 @@ export class BrowserAssistantClient implements AssistantClient {
           status: "confirmed",
           result: digest(output),
           retried: true,
+          retryingAt: null,
         })
         await this.clearReviewDraft(approvalId)
         await this.store.addAudit({

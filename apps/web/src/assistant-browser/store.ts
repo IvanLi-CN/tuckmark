@@ -427,7 +427,7 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
 
   async updateApproval(
     id: string,
-    patch: Partial<Pick<BrowserApproval, "status" | "result" | "retried">>,
+    patch: Partial<Pick<BrowserApproval, "status" | "result" | "retried" | "retryingAt">>,
     expectedStatus?: BrowserApproval["status"]
   ): Promise<BrowserApproval | null> {
     const { store, transaction } = await this.store("approvals", "readwrite")

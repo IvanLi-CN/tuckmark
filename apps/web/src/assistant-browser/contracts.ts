@@ -84,6 +84,8 @@ export type BrowserApproval = {
   readonly input?: Record<string, unknown> | null
   /** True after an explicit manual retry succeeded despite the original tool error. */
   readonly retried?: boolean
+  /** Timestamp of the in-flight retry claim, used to avoid cross-tab duplicate retries. */
+  readonly retryingAt?: number | null
   /** Rows of a multi-write; null for single-value writes. */
   readonly batch: AssistantApprovalBatch | null
 }
@@ -162,7 +164,7 @@ export interface BrowserAssistantStore {
   clearReviewDrafts(): Promise<void>
   updateApproval(
     id: string,
-    patch: Partial<Pick<BrowserApproval, "status" | "result" | "retried">>,
+    patch: Partial<Pick<BrowserApproval, "status" | "result" | "retried" | "retryingAt">>,
     /** Refuses the write unless the stored status still equals this one. */
     expectedStatus?: BrowserApproval["status"]
   ): Promise<BrowserApproval | null>

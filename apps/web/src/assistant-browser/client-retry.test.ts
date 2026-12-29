@@ -618,7 +618,28 @@ describe("browser assistant netlist retry", () => {
     await claimed.promise
     expect((await store.getApproval("approval-claim"))?.status).toBe("retrying")
 
-    // A fresh client represents the reloaded page; the old page's claim is gone.
+    // Another live tab must not steal a recent claim.
+    const otherTab = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    await expect(
+      otherTab.retryApproval(conversationId, "approval-claim", [])
+    ).rejects.toMatchObject({ code: "invalid-request" })
+    otherTab.close()
+
+    // A fresh client represents the reloaded page; a stale claim is recovered.
     const reloaded = new BrowserAssistantClient({
       store,
       surface: "browser-static",
@@ -635,6 +656,19 @@ describe("browser assistant netlist retry", () => {
       },
     })
     try {
+      const recentSnapshot = await reloaded.getSnapshot(conversationId)
+      const recent = recentSnapshot.approvals.find((entry) => entry.id === "approval-claim")
+      expect(recent?.result).toMatchObject({
+        status: "error",
+        message: "该审批正在重试中，请稍候。",
+      })
+      expect(await store.getApproval("approval-claim")).toMatchObject({ status: "retrying" })
+      const stale = await store.updateApproval(
+        "approval-claim",
+        { retryingAt: Date.now() - 120_000 },
+        "retrying"
+      )
+      expect(stale?.status).toBe("retrying")
       const snapshot = await reloaded.getSnapshot(conversationId)
       const approval = snapshot.approvals.find((entry) => entry.id === "approval-claim")
       expect(approval?.status).toBe("failed")
