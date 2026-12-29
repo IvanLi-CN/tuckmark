@@ -322,7 +322,10 @@ export function validateInventoryDemands(
   const materialMap = new Map(materials.map((material) => [material.id, material]))
   const demandIds = new Set<string>()
   const lineIds = new Set<string>()
-  const reservedByMaterial = new Map<string, number>()
+  const reservedByMaterial = new Map<
+    string,
+    Array<{ readonly demandId: string; readonly lineId: string; readonly quantity: number }>
+  >()
 
   for (const demand of parsedDemands) {
     if (demandIds.has(demand.id)) {
@@ -344,17 +347,24 @@ export function validateInventoryDemands(
       if ((demand.status === "draft" || demand.status === "active") && material.archivedAt) {
         throw new Error(`物料 ${material.fullName} 已归档，不能绑定到草稿或进行中的需求单。`)
       }
-      reservedByMaterial.set(
-        material.id,
-        (reservedByMaterial.get(material.id) ?? 0) + line.activeReservedQuantity
-      )
+      const entries = reservedByMaterial.get(material.id) ?? []
+      entries.push({
+        demandId: demand.id,
+        lineId: line.id,
+        quantity: line.activeReservedQuantity,
+      })
+      reservedByMaterial.set(material.id, entries)
     }
   }
 
-  for (const [materialId, reserved] of reservedByMaterial) {
+  for (const [materialId, entries] of reservedByMaterial) {
     const material = materialMap.get(materialId)
+    const reserved = entries.reduce((sum, entry) => sum + entry.quantity, 0)
     if (material && reserved > material.currentQuantity) {
-      throw new Error(`物料 ${material.fullName} 的有效预留超过当前库存。`)
+      const lines = entries
+        .map((entry) => `${entry.demandId}/${entry.lineId}（${entry.quantity}）`)
+        .join("、")
+      throw new Error(`物料 ${material.fullName} 的有效预留超过当前库存：${lines}。`)
     }
   }
   return parsedDemands
@@ -579,14 +589,18 @@ export function updateInventoryDemand(args: {
       releaseNeeded
     )
   }
-  const next = inventoryDemandSchema.parse({
-    ...demand,
-    name,
-    source,
-    buildQuantity,
-    lines,
-    updatedAt: now,
-  })
+  const next = maybeAutoCompleteInventoryDemand(
+    inventoryDemandSchema.parse({
+      ...demand,
+      name,
+      source,
+      buildQuantity,
+      lines,
+      updatedAt: now,
+    }),
+    args.actor,
+    now
+  )
   const allDemands = args.demands.some((item) => item.id === demand.id)
     ? args.demands.map((item) => (item.id === demand.id ? next : item))
     : [...args.demands, next]
@@ -871,6 +885,16 @@ export function applyInventoryAdjustment(args: {
   demand?: InventoryDemand
 } {
   const material = inventoryMaterialSchema.parse(args.material)
+  const rawInput = args.input as InventoryAdjustmentInput & {
+    demandId?: unknown
+    demandLineId?: unknown
+  }
+  if (
+    rawInput.kind !== "out" &&
+    (rawInput.demandId !== undefined || rawInput.demandLineId !== undefined)
+  ) {
+    throw new Error("只有出库可以关联需求行。")
+  }
   const input = inventoryAdjustmentInputSchema.parse(args.input)
   const createdAt = createTimestamp(input.createdAt)
   const reserved = getInventoryReservedQuantity(args.demands ?? [], material.id)

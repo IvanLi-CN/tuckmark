@@ -169,7 +169,7 @@ export default function WorkbenchInventoryDemands({
   const [draft, setDraft] = React.useState<DemandDraftState>(createEmptyDemandDraft)
   const [loadedDraftId, setLoadedDraftId] = React.useState<string | null>(null)
   const [lineValues, setLineValues] = React.useState<Record<string, string>>({})
-  const [editingActive, setEditingActive] = React.useState(false)
+  const [editingDemandId, setEditingDemandId] = React.useState<string | null>(null)
   const [listPage, setListPage] = React.useState(0)
   const [linePage, setLinePage] = React.useState(0)
   const { confirm, dialog: confirmDialog } = useConfirmDialog()
@@ -182,6 +182,7 @@ export default function WorkbenchInventoryDemands({
     () => new Map(materials.map((material) => [material.id, material])),
     [materials]
   )
+  const editingActive = selectedDemand?.status === "active" && editingDemandId === selectedDemand.id
   const isEditorOpen = isNew || selectedDemand?.status === "draft" || editingActive
   const detailUnavailable = Boolean(demandId && !isNew && !loading && !busy && !selectedDemand)
   const listPageCount = Math.max(1, Math.ceil(demands.length / DEMAND_LIST_PAGE_SIZE))
@@ -203,6 +204,7 @@ export default function WorkbenchInventoryDemands({
     : []
 
   const refresh = React.useCallback(async () => {
+    setError(null)
     if (storyState) {
       setDemands(storyState.demands ?? [])
       setMaterials(storyState.materials)
@@ -211,7 +213,6 @@ export default function WorkbenchInventoryDemands({
     }
     const requestedGeneration = runtimeDataGenerationRef.current
     setLoading(true)
-    setError(null)
     try {
       const [nextDemands, nextMaterials] = await Promise.all([
         listInventoryDemands(),
@@ -254,6 +255,16 @@ export default function WorkbenchInventoryDemands({
     return () => window.removeEventListener("tuckmark:devd-data-revision", onRevision)
   }, [controller.context?.surface, refresh])
 
+  const lastDemandId = React.useRef(demandId)
+  React.useEffect(() => {
+    if (lastDemandId.current === demandId) return
+    lastDemandId.current = demandId
+    setEditingDemandId(null)
+    setListPage(0)
+    setLinePage(0)
+    setError(null)
+  }, [demandId])
+
   React.useEffect(() => {
     if (isNew) {
       if (loadedDraftId !== "__new__") {
@@ -262,10 +273,7 @@ export default function WorkbenchInventoryDemands({
       }
       return
     }
-    if (
-      selectedDemand?.status === "draft" ||
-      (selectedDemand?.status === "active" && editingActive)
-    ) {
+    if (selectedDemand?.status === "draft" || editingActive) {
       if (loadedDraftId !== selectedDemand.id) {
         setDraft(demandToDraft(selectedDemand))
         setLoadedDraftId(selectedDemand.id)
@@ -370,7 +378,7 @@ export default function WorkbenchInventoryDemands({
       if (isNew) {
         await navigate(`/inventory/demands/${encodeURIComponent(saved.id)}`)
       } else {
-        setEditingActive(false)
+        setEditingDemandId(null)
         setDraft(demandToDraft(saved))
       }
     } catch (cause) {
@@ -394,7 +402,7 @@ export default function WorkbenchInventoryDemands({
     try {
       const next = await activateInventoryDemandById(selectedDemand.id, "web")
       replaceDemand(next)
-      setEditingActive(false)
+      setEditingDemandId(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -706,7 +714,7 @@ export default function WorkbenchInventoryDemands({
                           size="sm"
                           variant="outline"
                           disabled={safeListPage <= 0}
-                          onClick={() => setListPage((current) => Math.max(0, current - 1))}
+                          onClick={() => setListPage(Math.max(0, safeListPage - 1))}
                         >
                           <ChevronLeft className="size-4" />
                           上一页
@@ -719,7 +727,7 @@ export default function WorkbenchInventoryDemands({
                           size="sm"
                           variant="outline"
                           disabled={safeListPage >= listPageCount - 1}
-                          onClick={() => setListPage((current) => current + 1)}
+                          onClick={() => setListPage(Math.min(listPageCount - 1, safeListPage + 1))}
                         >
                           下一页
                           <ChevronRight className="size-4" />
@@ -929,7 +937,7 @@ export default function WorkbenchInventoryDemands({
                             updateDraftLine(index, {
                               quantityOverridden: event.target.checked,
                               requiredQuantity: event.target.checked
-                                ? line.requiredQuantity || String(computedRequired)
+                                ? String(computedRequired)
                                 : line.requiredQuantity,
                             })
                           }
@@ -1002,7 +1010,7 @@ export default function WorkbenchInventoryDemands({
                   variant="outline"
                   disabled={busy}
                   onClick={() => {
-                    setEditingActive(false)
+                    setEditingDemandId(null)
                     setLoadedDraftId(null)
                   }}
                 >
@@ -1033,7 +1041,7 @@ export default function WorkbenchInventoryDemands({
                     disabled={busy}
                     onClick={() => {
                       setLoadedDraftId(null)
-                      setEditingActive(true)
+                      setEditingDemandId(selectedDemand.id)
                     }}
                   >
                     <Save className="size-4" />
@@ -1173,7 +1181,7 @@ export default function WorkbenchInventoryDemands({
                   size="sm"
                   variant="outline"
                   disabled={busy || safeLinePage <= 0}
-                  onClick={() => setLinePage((current) => Math.max(0, current - 1))}
+                  onClick={() => setLinePage(Math.max(0, safeLinePage - 1))}
                 >
                   <ChevronLeft className="size-4" />
                   上一页
@@ -1187,7 +1195,7 @@ export default function WorkbenchInventoryDemands({
                   size="sm"
                   variant="outline"
                   disabled={busy || safeLinePage >= linePageCount - 1}
-                  onClick={() => setLinePage((current) => current + 1)}
+                  onClick={() => setLinePage(Math.min(linePageCount - 1, safeLinePage + 1))}
                 >
                   下一页
                   <ChevronRight className="size-4" />

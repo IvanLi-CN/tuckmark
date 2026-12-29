@@ -93,16 +93,37 @@ export function validateNetlistCandidatePackage(input: unknown): NetlistCandidat
     coverage: { ...parsed.coverage, partial, unprocessed },
   }
   const componentIds = new Set<string>()
-  const designators = new Map<string, number>()
+  const instanceByDesignator = new Map<string, NetlistInstance>()
 
   for (const instance of normalized.instances) {
-    if (designators.has(instance.designator)) {
-      warnings.add(`实例位号重复：${instance.designator}，请核对冲突。`)
+    if (instanceByDesignator.has(instance.designator)) {
+      errors.push(`实例位号重复：${instance.designator}。`)
+      continue
     }
-    designators.set(instance.designator, instance.quantity)
+    instanceByDesignator.set(instance.designator, instance)
   }
 
+  const claimed = new Map<string, string[]>()
   for (const component of normalized.components) {
+    const seen = new Set<string>()
+    for (const designator of component.designators) {
+      if (seen.has(designator)) {
+        errors.push(`候选 ${component.id} 的位号重复：${designator}。`)
+        continue
+      }
+      seen.add(designator)
+      const list = claimed.get(designator) ?? []
+      if (!list.includes(component.id)) list.push(component.id)
+      claimed.set(designator, list)
+    }
+  }
+  for (const [designator, ids] of claimed) {
+    if (ids.length > 1) {
+      warnings.add(`位号 ${designator} 同时出现在多个候选中：${ids.join(", ")}。`)
+    }
+  }
+
+  const components = normalized.components.map((component) => {
     if (componentIds.has(component.id)) {
       errors.push(`候选 ID 重复：${component.id}。`)
     }
@@ -110,42 +131,74 @@ export function validateNetlistCandidatePackage(input: unknown): NetlistCandidat
     if (!component.fullName.trim()) {
       warnings.add(`候选 ${component.id} 缺少 fullName，应用前需要补全。`)
     }
+    const attention = [...component.needsAttention]
+    const addAttention = (message: string) => {
+      if (!attention.includes(message)) attention.push(message)
+    }
+    if (component.evidence.length === 0) {
+      errors.push(`候选 ${component.id} 缺少证据。`)
+    }
+    for (const [index, evidence] of component.evidence.entries()) {
+      if (!evidence.excerpt.trim() && !(evidence.locator?.trim() ?? "")) {
+        errors.push(`候选 ${component.id} 的第 ${index + 1} 条证据缺少 excerpt 或 locator。`)
+      }
+    }
     const seen = new Set<string>()
     let total = 0
+    const partNames = new Set<string>()
+    const packageNames = new Set<string>()
     for (const designator of component.designators) {
-      if (seen.has(designator)) {
-        errors.push(`候选 ${component.id} 的位号重复：${designator}。`)
-        continue
-      }
+      if (seen.has(designator)) continue
       seen.add(designator)
-      const quantity = designators.get(designator)
-      if (quantity === undefined) {
+      const instance = instanceByDesignator.get(designator)
+      if (!instance) {
         errors.push(`候选 ${component.id} 引用了不存在的实例 ${designator}。`)
         continue
       }
-      total += quantity
+      total += instance.quantity
+      if (!instance.partName.trim() && !instance.value.trim()) {
+        addAttention(`实例 ${designator} 缺少料号与值`)
+      }
+      if (instance.partName.trim()) partNames.add(instance.partName.trim())
+      if (instance.packageName.trim()) packageNames.add(instance.packageName.trim())
+      if (!instance.evidence.excerpt.trim() && !(instance.evidence.locator?.trim() ?? "")) {
+        errors.push(`实例 ${designator} 的证据缺少 excerpt 或 locator。`)
+      }
+      const conflicts = claimed.get(designator) ?? []
+      if (conflicts.length > 1) {
+        addAttention(`位号 ${designator} 同时出现在多个候选中：${conflicts.join("、")}`)
+      }
+    }
+    if (partNames.size > 1) {
+      addAttention(`实例料号冲突：${[...partNames].join("、")}`)
+    }
+    if (packageNames.size > 1) {
+      addAttention(`实例封装冲突：${[...packageNames].join("、")}`)
+    }
+    if (
+      component.packageName.trim() &&
+      packageNames.size > 0 &&
+      [...packageNames].some((name) => name !== component.packageName.trim())
+    ) {
+      addAttention(
+        `候选封装 ${component.packageName.trim()} 与实例封装冲突：${[...packageNames].join("、")}`
+      )
     }
     if (total !== component.quantity) {
       errors.push(
         `候选 ${component.id} 的数量 ${component.quantity} 与位号实例合计 ${total} 不一致。`
       )
     }
-    if (component.needsAttention.length > 0) {
-      warnings.add(`候选 ${component.id} 需要关注：${component.needsAttention.join("；")}`)
+    if (attention.length > 0) {
+      warnings.add(`候选 ${component.id} 需要关注：${attention.join("；")}`)
     }
-  }
-
-  const claimed = new Map<string, string[]>()
-  for (const component of normalized.components) {
-    for (const designator of component.designators) {
-      const list = claimed.get(designator) ?? []
-      list.push(component.id)
-      claimed.set(designator, list)
-    }
-  }
-  for (const [designator, ids] of claimed) {
-    if (ids.length > 1) {
-      warnings.add(`位号 ${designator} 同时出现在多个候选中：${ids.join(", ")}。`)
+    return attention.length === component.needsAttention.length
+      ? component
+      : { ...component, needsAttention: attention }
+  })
+  for (const designator of instanceByDesignator.keys()) {
+    if (!claimed.has(designator)) {
+      errors.push(`实例 ${designator} 未被任何候选引用。`)
     }
   }
 
@@ -171,7 +224,8 @@ export function validateNetlistCandidatePackage(input: unknown): NetlistCandidat
     warnings.add("识别结果标记为部分覆盖，但未列出未处理内容。")
   }
 
-  return { package: normalized, errors, warnings: [...warnings] }
+  const finalPackage = { ...normalized, components, warnings: [...warnings] }
+  return { package: finalPackage, errors, warnings: [...warnings] }
 }
 
 /** Apply the package's skipped flags and return only rows that would be applied. */

@@ -6,6 +6,7 @@ import type { ApiClient } from "../api-client.js"
 import {
   applyInventoryMaterialAdjustment,
   type InventoryMaterialSaveArgs,
+  listInventoryAdjustments,
   listInventoryDemands,
   listInventoryMaterials,
   readInventoryMaterial,
@@ -82,6 +83,8 @@ export type AssistantToolRuntime = {
    * rejects an id the server never produced.
    */
   getArtifact?: (artifactId: string) => Promise<PreviewArtifact | null>
+  /** Resolve the approval id for one tool call so retries can be idempotent. */
+  getApprovalId?: (toolCallId: string) => Promise<string | undefined> | string | undefined
 }
 
 function json(value: unknown): Record<string, unknown> {
@@ -682,6 +685,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         }
         const materials = await listInventoryMaterials("", { includeArchived: true })
         const resolved = resolveNetlistCandidateVerdicts({ toolArgs, verdicts, materials })
+        const approvalId = await runtime.getApprovalId?.(options.toolCallId)
         if (resolved.action === "create-demand") {
           const activeByName = new Map(
             materials
@@ -743,36 +747,72 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
             .filter((material) => !material.archivedAt)
             .map((material) => [material.fullName.trim(), material] as const)
         )
-        const saved = []
-        for (const row of resolved.selected) {
+        const saved: Array<{
+          id: string
+          fullName: string
+          quantity: number
+          link: string
+        }> = []
+        for (const [index, row] of resolved.selected.entries()) {
           const existing = activeByName.get(row.fullName)
-          let material = await saveInventoryMaterial({
-            ...(existing ? { id: existing.id } : {}),
-            fullName: row.fullName,
-            ...(row.baseName ? { baseName: row.baseName } : {}),
-            ...(row.variantName ? { variantName: row.variantName } : {}),
-            ...(row.packageName ? { packageName: row.packageName } : {}),
-            ...(row.description ? { description: row.description } : {}),
-            ...(row.deviceDetails ? { deviceDetails: row.deviceDetails } : {}),
-          })
-          if (row.inboundQuantity !== null) {
-            const adjusted = await applyInventoryMaterialAdjustment({
-              materialId: material.id,
-              input: {
-                kind: "in",
-                quantity: row.inboundQuantity,
-                note: `网表 ${toolArgs.source ?? toolArgs.name}`,
-                actor: "assistant",
-              },
+          try {
+            const materialArgs: InventoryMaterialSaveArgs = existing
+              ? {
+                  id: existing.id,
+                  fullName: row.fullName,
+                  baseName: row.baseName || existing.baseName,
+                  variantName: row.variantName || existing.variantName,
+                  packageName: row.packageName || existing.packageName,
+                  description: row.description || existing.description,
+                  deviceDetails: row.deviceDetails || existing.deviceDetails,
+                  matrixCode: existing.matrixCode,
+                  packagingRemark: existing.packagingRemark,
+                  labelBindings: existing.labelBindings,
+                }
+              : {
+                  fullName: row.fullName,
+                  ...(row.baseName ? { baseName: row.baseName } : {}),
+                  ...(row.variantName ? { variantName: row.variantName } : {}),
+                  ...(row.packageName ? { packageName: row.packageName } : {}),
+                  ...(row.description ? { description: row.description } : {}),
+                  ...(row.deviceDetails ? { deviceDetails: row.deviceDetails } : {}),
+                }
+            let material = await saveInventoryMaterial(materialArgs)
+            if (row.inboundQuantity !== null) {
+              const note = approvalId
+                ? `网表 ${toolArgs.source ?? toolArgs.name}（审批 ${approvalId} / ${row.id}）`
+                : `网表 ${toolArgs.source ?? toolArgs.name}`
+              const alreadyApplied = approvalId
+                ? (await listInventoryAdjustments(material.id)).some(
+                    (adjustment) => adjustment.kind === "in" && adjustment.note === note
+                  )
+                : false
+              if (!alreadyApplied) {
+                const adjusted = await applyInventoryMaterialAdjustment({
+                  materialId: material.id,
+                  input: {
+                    kind: "in",
+                    quantity: row.inboundQuantity,
+                    note,
+                    actor: "assistant",
+                  },
+                })
+                material = adjusted.material
+              }
+            }
+            saved.push({
+              id: material.id,
+              fullName: material.fullName,
+              quantity: material.currentQuantity,
+              link: `/inventory/${encodeURIComponent(material.id)}`,
             })
-            material = adjusted.material
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error)
+            throw new Error(
+              `第 ${index + 1} 行「${row.fullName}」写入失败：${detail}。` +
+                `此前已写入 ${saved.length} 项，本批其余行未写入。请核对物料列表后再决定是否重试。`
+            )
           }
-          saved.push({
-            id: material.id,
-            fullName: material.fullName,
-            quantity: material.currentQuantity,
-            link: `/inventory/${encodeURIComponent(material.id)}`,
-          })
         }
         return json({
           action: resolved.action,

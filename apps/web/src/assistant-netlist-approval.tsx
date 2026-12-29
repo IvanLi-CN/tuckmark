@@ -15,6 +15,7 @@ import { Button } from "./components/ui/button.js"
 import { Input } from "./components/ui/input.js"
 
 type EditableInstance = {
+  readonly id: string
   designator: string
   partName: string
   value: string
@@ -67,10 +68,22 @@ const DECISION_LABELS: Record<AssistantApprovalItemDecision, string> = {
   problem: "有问题",
 }
 
+function isDecision(value: unknown): value is AssistantApprovalItemDecision {
+  return value === "add" || value === "skip" || value === "problem"
+}
+
+let instanceSequence = 0
+
+function createInstanceId(): string {
+  instanceSequence += 1
+  return `instance-${Date.now()}-${instanceSequence}`
+}
+
 function toEditable(item: AssistantNetlistCandidate): EditableCandidate {
   const instances =
     item.instances && item.instances.length > 0
       ? item.instances.map((instance) => ({
+          id: createInstanceId(),
           designator: instance.designator,
           partName: instance.partName,
           value: instance.value,
@@ -128,8 +141,14 @@ function createInstances(
   return designators.map((designator, index) => {
     const existing = previousByDesignator.get(designator)
     return existing
-      ? { ...existing, designator, quantity: String(quantities[index] ?? 1) }
+      ? {
+          ...existing,
+          id: existing.id || createInstanceId(),
+          designator,
+          quantity: String(quantities[index] ?? 1),
+        }
       : {
+          id: createInstanceId(),
           designator,
           partName: "",
           value: "",
@@ -137,6 +156,45 @@ function createInstances(
           quantity: String(quantities[index] ?? 1),
           evidence: [],
         }
+  })
+}
+
+function reconcileInstances(
+  designators: readonly string[],
+  packageName: string,
+  previous: readonly EditableInstance[],
+  fallbackTotal: number
+): EditableInstance[] {
+  if (previous.length === 0) {
+    return createInstances(designators, fallbackTotal, packageName, [])
+  }
+  const byDesignator = new Map<string, number>()
+  previous.forEach((instance, index) => {
+    const designator = instance.designator.trim()
+    if (!byDesignator.has(designator)) byDesignator.set(designator, index)
+  })
+  const used = new Set<number>()
+  return designators.map((designator, index) => {
+    const exact = byDesignator.get(designator)
+    if (exact !== undefined && !used.has(exact)) {
+      used.add(exact)
+      const existing = previous[exact]
+      if (existing) return { ...existing, id: existing.id || createInstanceId(), designator }
+    }
+    const positional = index < previous.length && !used.has(index) ? previous[index] : undefined
+    if (positional) {
+      used.add(index)
+      return { ...positional, id: positional.id || createInstanceId(), designator }
+    }
+    return {
+      id: createInstanceId(),
+      designator,
+      partName: "",
+      value: "",
+      packageName,
+      quantity: "1",
+      evidence: [],
+    }
   })
 }
 
@@ -175,12 +233,25 @@ function validateRows(
   if (new Set(rows.map((row) => row.id)).size !== rows.length) {
     errors.push("候选行标识重复，请重新生成候选。")
   }
-  const seenDesignators = new Set<string>()
-  for (const row of selected) {
+  for (const row of rows) {
     if (row.decision !== "add" && row.decision !== "skip" && row.decision !== "problem") {
       errors.push(`候选 ${row.id} 的决定无法识别。`)
     }
-    if (!row.fullName.trim()) errors.push(`候选 ${row.id} 缺少 fullName。`)
+  }
+  const seenDesignators = new Set<string>()
+  const seenFullNames = new Map<string, string>()
+  for (const row of selected) {
+    const fullName = row.fullName.trim()
+    if (!fullName) {
+      errors.push(`候选 ${row.id} 缺少 fullName。`)
+    } else {
+      const previous = seenFullNames.get(fullName)
+      if (previous) {
+        errors.push(`候选 ${row.id} 与候选 ${previous} 的 fullName 重复：${fullName}。`)
+      } else {
+        seenFullNames.set(fullName, row.id)
+      }
+    }
     const quantity = Number(row.quantity)
     if (!row.quantity.trim() || !Number.isSafeInteger(quantity) || quantity < 1) {
       errors.push(`候选 ${row.id} 的数量必须是正整数。`)
@@ -270,7 +341,7 @@ function parseStoredReview(
         typeof candidate.quantity !== "string" ||
         typeof candidate.designators !== "string" ||
         typeof candidate.inboundQuantity !== "string" ||
-        typeof candidate.decision !== "string" ||
+        !isDecision(candidate.decision) ||
         typeof candidate.reason !== "string"
       ) {
         return null
@@ -296,6 +367,10 @@ function parseStoredReview(
               return null
             }
             return {
+              id:
+                typeof instance.id === "string" && instance.id.length > 0
+                  ? instance.id
+                  : createInstanceId(),
               designator: instance.designator,
               partName: instance.partName,
               value: instance.value,
@@ -344,7 +419,7 @@ function parseStoredReview(
         designators: candidate.designators,
         instances,
         inboundQuantity: candidate.inboundQuantity,
-        decision: candidate.decision as AssistantApprovalItemDecision,
+        decision: candidate.decision,
         reason: candidate.reason,
       }
     })
@@ -368,8 +443,9 @@ function readStoredReview(
   if (initialDraft !== undefined && initialDraft !== null) {
     return parseStoredReview(initialDraft, batch)
   }
-  if (!approvalId || typeof localStorage === "undefined") return null
+  if (!approvalId) return null
   try {
+    if (typeof localStorage === "undefined") return null
     const raw = localStorage.getItem(netlistReviewStorageKey(approvalId))
     return raw ? parseStoredReview(raw, batch) : null
   } catch {
@@ -418,8 +494,9 @@ export function AssistantNetlistApproval({
       onDraftChangeRef.current(draft)
       return
     }
-    if (!approvalId || typeof localStorage === "undefined") return
+    if (!approvalId) return
     try {
+      if (typeof localStorage === "undefined") return
       localStorage.setItem(netlistReviewStorageKey(approvalId), JSON.stringify(draft))
     } catch {
       // Storage quota is not a reason to block review; the approval still works in memory.
@@ -437,12 +514,22 @@ export function AssistantNetlistApproval({
         if (patch.designators !== undefined) {
           const designators = splitDesignators(patch.designators)
           const quantity = Number(next.quantity)
-          const total =
+          const fallbackTotal =
             Number.isSafeInteger(quantity) && quantity >= designators.length
               ? quantity
               : designators.length
+          const instances = reconcileInstances(
+            designators,
+            next.packageName,
+            row.instances,
+            fallbackTotal
+          )
+          const quantities = instances.map((instance) => Number(instance.quantity))
+          const total = quantities.every((entry) => Number.isSafeInteger(entry) && entry >= 1)
+            ? quantities.reduce((sum, entry) => sum + entry, 0)
+            : fallbackTotal
+          next.instances = instances
           next.quantity = String(total)
-          next.instances = createInstances(designators, total, next.packageName, row.instances)
         } else if (patch.quantity !== undefined) {
           const quantity = Number(patch.quantity)
           if (Number.isSafeInteger(quantity) && quantity >= row.instances.length) {
@@ -530,6 +617,17 @@ export function AssistantNetlistApproval({
       setError("合并失败：合并后的数量不是安全整数。")
       return
     }
+    const previousInbound = previous.inboundQuantity.trim()
+    const rowInbound = row.inboundQuantity.trim()
+    if (previousInbound && rowInbound && previousInbound !== rowInbound) {
+      setError("合并失败：两个候选的入库数量不同，请先统一后再合并。")
+      return
+    }
+    const decision = previous.decision === "add" ? row.decision : previous.decision
+    const reasons = [previous.reason.trim(), row.reason.trim()].filter(
+      (reason) => reason.length > 0
+    )
+    const reason = [...new Set(reasons)].join("；")
     setRows((current) =>
       current
         .map((entry, entryIndex) =>
@@ -539,6 +637,9 @@ export function AssistantNetlistApproval({
                 designators: designators.join(", "),
                 instances,
                 quantity: String(quantity),
+                decision,
+                reason,
+                inboundQuantity: previousInbound || rowInbound,
               }
             : entry
         )
@@ -579,6 +680,7 @@ export function AssistantNetlistApproval({
       const instance: EditableInstance = existing
         ? { ...existing, designator, quantity: String(quantity) }
         : {
+            id: createInstanceId(),
             designator,
             partName: "",
             value: "",
@@ -649,9 +751,11 @@ export function AssistantNetlistApproval({
     const draft = { rows, partialConfirmed } satisfies StoredNetlistReview
     if (onDraftChange) {
       onDraftChange(draft)
-    } else if (approvalId && typeof localStorage !== "undefined") {
+    } else if (approvalId) {
       try {
-        localStorage.setItem(netlistReviewStorageKey(approvalId), JSON.stringify(draft))
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem(netlistReviewStorageKey(approvalId), JSON.stringify(draft))
+        }
       } catch {
         // Keep the in-memory review usable even if storage is full.
       }
@@ -666,7 +770,7 @@ export function AssistantNetlistApproval({
       sectionRef.current?.querySelectorAll<HTMLElement>("[data-netlist-row]") ?? []
     ).find((entry) => entry.dataset.netlistRow === focusRequest)
     if (!row) return
-    row.querySelector<HTMLElement>("input, button")?.focus()
+    row.focus()
     setFocusRequest(null)
   }, [focusRequest])
 
@@ -691,9 +795,10 @@ export function AssistantNetlistApproval({
     }
     const activeRow =
       event.target instanceof HTMLElement
-        ? event.target.closest<HTMLElement>("[data-netlist-row]")
+        ? (event.target.closest<HTMLElement>("[data-netlist-row]") ??
+          event.target.closest<HTMLElement>("[data-netlist-detail-for]"))
         : null
-    const activeId = activeRow?.dataset.netlistRow
+    const activeId = activeRow?.dataset.netlistRow ?? activeRow?.dataset.netlistDetailFor
     const activeIndex = activeId ? rows.findIndex((row) => row.id === activeId) : -1
     const index = activeIndex >= 0 ? activeIndex : cursor
     const row = rows[index]
@@ -785,7 +890,7 @@ export function AssistantNetlistApproval({
               const index = rows.findIndex((entry) => entry.id === row.id)
               return (
                 <React.Fragment key={row.id}>
-                  <tr data-netlist-row={row.id}>
+                  <tr data-netlist-row={row.id} tabIndex={-1}>
                     <td data-label="候选 / 位号">
                       <Input
                         aria-label={`候选 ${row.id} fullName`}
@@ -867,6 +972,8 @@ export function AssistantNetlistApproval({
                             type="button"
                             size="sm"
                             variant={row.decision === decision ? "default" : "outline"}
+                            aria-pressed={row.decision === decision}
+                            aria-label={`候选 ${row.id} ${DECISION_LABELS[decision]}`}
                             disabled={disabled}
                             onClick={() => update(row.id, { decision })}
                           >
@@ -889,7 +996,7 @@ export function AssistantNetlistApproval({
                   row.deviceDetails ||
                   row.evidence.length > 0 ||
                   row.instances.length > 0 ? (
-                    <tr className="tm-netlist-review__detail">
+                    <tr className="tm-netlist-review__detail" data-netlist-detail-for={row.id}>
                       <td colSpan={4}>
                         <details>
                           <summary>说明与证据</summary>
@@ -897,10 +1004,7 @@ export function AssistantNetlistApproval({
                             <div className="tm-netlist-review__instances">
                               <p>designator 级实例</p>
                               {row.instances.map((instance, instanceIndex) => (
-                                <div
-                                  key={`${row.id}-${instance.designator}`}
-                                  className="tm-netlist-review__instance"
-                                >
+                                <div key={instance.id} className="tm-netlist-review__instance">
                                   <Input
                                     aria-label={`候选 ${row.id} 实例 ${instanceIndex + 1} 位号`}
                                     value={instance.designator}
@@ -959,9 +1063,7 @@ export function AssistantNetlistApproval({
                                   {instance.evidence.length > 0 ? (
                                     <ul>
                                       {instance.evidence.map((evidence) => (
-                                        <li key={`${row.id}-${instance.designator}-${evidence}`}>
-                                          {evidence}
-                                        </li>
+                                        <li key={`${instance.id}-${evidence}`}>{evidence}</li>
                                       ))}
                                     </ul>
                                   ) : null}
@@ -996,7 +1098,7 @@ export function AssistantNetlistApproval({
             size="sm"
             variant="outline"
             disabled={disabled || safePage <= 0}
-            onClick={() => setPage((current) => Math.max(0, current - 1))}
+            onClick={() => setPage(Math.max(0, safePage - 1))}
           >
             <ChevronLeft className="size-4" />
             上一页
@@ -1009,7 +1111,7 @@ export function AssistantNetlistApproval({
             size="sm"
             variant="outline"
             disabled={disabled || safePage >= pageCount - 1}
-            onClick={() => setPage((current) => Math.min(pageCount - 1, current + 1))}
+            onClick={() => setPage(Math.min(pageCount - 1, safePage + 1))}
           >
             下一页
             <ChevronRight className="size-4" />

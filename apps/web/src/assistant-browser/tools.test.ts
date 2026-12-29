@@ -39,14 +39,22 @@ const inventoryStore = vi.hoisted(() => ({
   listDemands: vi.fn(
     async () => [] as Array<{ id: string; name: string; status: string; source: string | null }>
   ),
+  listAdjustments: vi.fn(async () => [] as Array<{ kind: string; note: string }>),
   list: vi.fn(
     async (): Promise<
       Array<{
         id: string
         fullName: string
+        baseName?: string
+        variantName?: string
         packageName?: string
         description?: string
         deviceDetails?: string
+        matrixCode?: string
+        packagingRemark?: string
+        labelBindings?: unknown[]
+        currentQuantity?: number
+        archivedAt?: string | null
       }>
     > => []
   ),
@@ -56,6 +64,7 @@ vi.mock("../inventory-data-store.js", () => ({
   saveInventoryMaterial: inventoryStore.save,
   saveInventoryDemandDraft: inventoryStore.saveDemand,
   applyInventoryMaterialAdjustment: inventoryStore.adjust,
+  listInventoryAdjustments: inventoryStore.listAdjustments,
   listInventoryDemands: inventoryStore.listDemands,
   listInventoryMaterials: inventoryStore.list,
   readInventoryMaterial: vi.fn(async () => null),
@@ -399,7 +408,7 @@ describe("browser assistant tools", () => {
           packageName: "0402",
           quantity: 1,
           designators: ["R1"],
-          evidence: [],
+          evidence: [{ sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" }],
           needsAttention: [],
         },
       ],
@@ -436,6 +445,139 @@ describe("browser assistant tools", () => {
     )
     expect(inventoryStore.adjust).not.toHaveBeenCalled()
     expect(result).toMatchObject({ action: "write-materials" })
+  })
+
+  it("preserves existing material metadata and skips an already-applied inbound adjustment", async () => {
+    const existing = {
+      id: "material-existing",
+      fullName: "10kΩ/0402",
+      baseName: "10kΩ",
+      variantName: "0402",
+      packageName: "0402",
+      description: "厚膜电阻",
+      deviceDetails: "旧说明",
+      matrixCode: "DM-1",
+      packagingRemark: "半卷",
+      currentQuantity: 5,
+      labelBindings: [],
+      archivedAt: null,
+    }
+    const packageValue = {
+      schema: "tuckmark.netlist-components.v1",
+      source: { name: "board.enet", inputType: "text", format: "enet" },
+      instances: [
+        {
+          designator: "R1",
+          partName: "",
+          value: "10k",
+          packageName: "0402",
+          quantity: 1,
+          evidence: { sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" },
+        },
+      ],
+      components: [
+        {
+          id: "c1",
+          fullName: "10kΩ/0402",
+          packageName: "0402",
+          quantity: 1,
+          designators: ["R1"],
+          evidence: [{ sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" }],
+          needsAttention: [],
+        },
+      ],
+      coverage: {
+        format: "enet",
+        formatConfidence: 1,
+        instanceCount: 1,
+        componentCount: 1,
+        declaredCount: 1,
+        partial: false,
+        unprocessed: [],
+      },
+      warnings: [],
+    }
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+      getApprovalId: async () => "approval-1",
+    })
+    const execute = tools.inventory_netlist_candidates?.execute as
+      | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
+      | undefined
+    const verdict = {
+      itemId: "c1",
+      decision: "add" as const,
+      reason: null,
+      action: "write-materials" as const,
+      edits: {
+        fullName: "10kΩ/0402",
+        quantity: 1,
+        designators: ["R1"],
+        inboundQuantity: 2,
+      },
+    }
+    inventoryStore.list.mockResolvedValueOnce([existing])
+    inventoryStore.save.mockResolvedValueOnce({
+      id: "material-existing",
+      fullName: "10kΩ/0402",
+      currentQuantity: 5,
+    })
+    inventoryStore.listAdjustments.mockResolvedValueOnce([])
+    inventoryStore.adjust.mockResolvedValueOnce({
+      material: { id: "material-existing", fullName: "10kΩ/0402", currentQuantity: 7 },
+      adjustment: { id: "adjustment-1" },
+    })
+    inventoryStore.save.mockClear()
+    inventoryStore.adjust.mockClear()
+    setApprovalVerdicts("call-netlist-inbound", [verdict])
+    const first = await execute?.(
+      { name: "控制板", package: packageValue },
+      { toolCallId: "call-netlist-inbound" }
+    )
+    expect(inventoryStore.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "material-existing",
+        baseName: "10kΩ",
+        variantName: "0402",
+        packageName: "0402",
+        description: "厚膜电阻",
+        deviceDetails: "旧说明",
+        matrixCode: "DM-1",
+        packagingRemark: "半卷",
+        labelBindings: [],
+      })
+    )
+    const note = (
+      inventoryStore.adjust.mock.calls[0]?.[0] as
+        | {
+            input?: { note?: string }
+          }
+        | undefined
+    )?.input?.note
+    expect(note).toContain("审批 approval-1")
+    expect(first).toMatchObject({ saved: [{ quantity: 7 }] })
+
+    inventoryStore.list.mockResolvedValueOnce([{ ...existing, currentQuantity: 7 }])
+    inventoryStore.save.mockResolvedValueOnce({
+      id: "material-existing",
+      fullName: "10kΩ/0402",
+      currentQuantity: 7,
+    })
+    inventoryStore.listAdjustments.mockResolvedValueOnce([{ kind: "in", note: note ?? "" }])
+    inventoryStore.adjust.mockClear()
+    setApprovalVerdicts("call-netlist-inbound-retry", [verdict])
+    const retried = await execute?.(
+      { name: "控制板", package: packageValue },
+      { toolCallId: "call-netlist-inbound-retry" }
+    )
+    expect(inventoryStore.adjust).not.toHaveBeenCalled()
+    expect(retried).toMatchObject({ saved: [{ quantity: 7 }] })
   })
 
   it("reuses an existing draft with the same source and name", async () => {
@@ -479,7 +621,7 @@ describe("browser assistant tools", () => {
           packageName: "0402",
           quantity: 1,
           designators: ["R1"],
-          evidence: [],
+          evidence: [{ sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" }],
           needsAttention: [],
         },
       ],

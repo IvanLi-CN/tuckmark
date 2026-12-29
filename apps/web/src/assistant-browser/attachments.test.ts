@@ -69,6 +69,16 @@ describe("assistant attachments", () => {
     }
   })
 
+  it("rejects netlist text over the 200k per-file cap instead of truncating it", async () => {
+    const text = "R1 10k 0603\n".repeat(20_000)
+    await expect(
+      readAttachment(new File([text], "board.net", { type: "text/plain" }))
+    ).rejects.toThrow(/200000/)
+    await expect(readAttachment(new File([text], "bom.csv", { type: "text/csv" }))).rejects.toThrow(
+      /200000/
+    )
+  })
+
   it("compacts EasyEDA .enet netlists into grouped component lines", async () => {
     const enet = JSON.stringify({
       components: {
@@ -189,6 +199,32 @@ describe("assistant attachments", () => {
     expect(attachment.text).toContain(
       "- 2.2uH/SMD,11.6x10.1mm/±20%/14A/饱和16A/DCR6mΩ | 数量 1 | 位号 U17 | 参考料号 CYA1040-2.2UH"
     )
+  })
+
+  it("does not merge megaohm and milliohm resistors", async () => {
+    const enet = JSON.stringify({
+      components: {
+        mega: {
+          props: {
+            Designator: "R1",
+            Value: "1M",
+            "Supplier Footprint": "0402",
+            Description: "阻值:1M;",
+          },
+        },
+        milli: {
+          props: {
+            Designator: "R2",
+            Value: "1m",
+            "Supplier Footprint": "0402",
+            Description: "阻值:1m;",
+          },
+        },
+      },
+    })
+    const attachment = await readAttachment(new File([enet], "board.enet", { type: "" }))
+    expect(attachment.text).toContain("- 1MΩ/0402 | 数量 1 | 位号 R1")
+    expect(attachment.text).toContain("- 1mΩ/0402 | 数量 1 | 位号 R2")
   })
 
   it("extracts an xlsx sheet into tab separated text", async () => {

@@ -5,7 +5,7 @@
 ## Lifecycle / Compatibility
 
 - 新主题，需求合同建立时尚未实现。
-- 复用内置助手的 browser harness、BYOK、附件解析、会话存储与审批门禁；不改变既有 `in-product-assistant` 主题的写工具边界。
+- 复用内置助手的 browser harness、BYOK、附件解析、会话存储与审批门禁；通过审批门禁扩展 `inventory_create_demand_draft` 与 `inventory_netlist_candidates` 两个写工具，并同步更新 `in-product-assistant` 的写工具白名单。
 - 库存仍由既有 `material` 与 `inventory adjustment` 模型管理；本主题自身不引入需求单、库存预占或库存锁定实体，需求与预留由 `../inventory-demand-reservations/SPEC.md` 拥有。
 
 ## Replacements / Background

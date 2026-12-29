@@ -134,18 +134,19 @@ export function AssistantApprovalCard({
   const preview = readApprovalPreview(approval.preview, apiBasePath)
   const batch = approval.batch ?? null
   const canRetryNetlist =
-    approval.status === "failed" && batch?.kind === "netlist-candidates" && onRetry !== undefined
+    approval.status === "failed" &&
+    approval.expiresAt > Date.now() &&
+    batch?.kind === "netlist-candidates" &&
+    onRetry !== undefined
   const [previewFailed, setPreviewFailed] = React.useState(false)
   React.useEffect(() => {
     if (batch?.kind !== "netlist-candidates") return
-    if (
-      approval.status === "confirmed" ||
+    const settled =
       approval.status === "cancelled" ||
-      approval.status === "expired"
-    ) {
-      clearNetlistReviewDraft(approval.id)
-    }
-  }, [approval.id, approval.status, batch?.kind])
+      approval.status === "expired" ||
+      (approval.status === "confirmed" && result !== undefined && result !== null)
+    if (settled) clearNetlistReviewDraft(approval.id)
+  }, [approval.id, approval.status, batch?.kind, result])
   // A batch carries its own rows; the artifact preview block would only repeat
   // "no preview" above them, so a batch shows the block only when there is
   // something to say about its own preview.

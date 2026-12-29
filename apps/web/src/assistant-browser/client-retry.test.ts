@@ -9,6 +9,7 @@ import { createBrowserAssistantStore } from "./store.js"
 const inventoryMocks = vi.hoisted(() => ({
   listInventoryMaterials: vi.fn(),
   listInventoryDemands: vi.fn(),
+  listInventoryAdjustments: vi.fn(),
   saveInventoryDemandDraft: vi.fn(),
   saveInventoryMaterial: vi.fn(),
   applyInventoryMaterialAdjustment: vi.fn(),
@@ -18,6 +19,7 @@ const inventoryMocks = vi.hoisted(() => ({
 vi.mock("../inventory-data-store.js", () => ({
   listInventoryMaterials: inventoryMocks.listInventoryMaterials,
   listInventoryDemands: inventoryMocks.listInventoryDemands,
+  listInventoryAdjustments: inventoryMocks.listInventoryAdjustments,
   saveInventoryDemandDraft: inventoryMocks.saveInventoryDemandDraft,
   saveInventoryMaterial: inventoryMocks.saveInventoryMaterial,
   applyInventoryMaterialAdjustment: inventoryMocks.applyInventoryMaterialAdjustment,
@@ -83,7 +85,7 @@ function packageValue() {
         packageName: "0402",
         quantity: 1,
         designators: ["R1"],
-        evidence: [],
+        evidence: [{ sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" }],
         needsAttention: [],
       },
     ],
@@ -108,6 +110,7 @@ describe("browser assistant netlist retry", () => {
     client = null
     inventoryMocks.listInventoryMaterials.mockReset()
     inventoryMocks.listInventoryDemands.mockReset()
+    inventoryMocks.listInventoryAdjustments.mockReset()
     inventoryMocks.saveInventoryDemandDraft.mockReset()
     inventoryMocks.saveInventoryMaterial.mockReset()
     inventoryMocks.applyInventoryMaterialAdjustment.mockReset()

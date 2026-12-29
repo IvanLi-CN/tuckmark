@@ -837,9 +837,7 @@ function AssistantPanelBody({
         failureNoticeOverride === undefined
           ? composeAttachmentFailureNotice(attachmentError, pending.length)
           : failureNoticeOverride
-      const contentToSend = failureNotice
-        ? `${trimmed}${trimmed ? "\n\n" : ""}${failureNotice}`
-        : trimmed
+      const contentToSend = composeSubmissionText(trimmed, failureNotice)
       setSubmitting(true)
       setActionError(null)
       setLastSubmission({
@@ -1072,7 +1070,10 @@ function AssistantPanelBody({
   // The stored user message is the serialized turn, attachments included, so
   // the retry comparison has to serialize the last submission the same way.
   const lastSubmissionText = lastSubmission
-    ? composeMessageText(lastSubmission.content, lastSubmission.attachments)
+    ? composeMessageText(
+        composeSubmissionText(lastSubmission.content, lastSubmission.failureNotice),
+        lastSubmission.attachments
+      )
     : null
   const fillFailedTurn = React.useCallback(() => {
     if (failedTurnProse) {
@@ -1654,6 +1655,10 @@ function useAssistantPanelTop(open: boolean): number {
     }
   }, [open])
   return top
+}
+
+function composeSubmissionText(content: string, failureNotice: string | null): string {
+  return failureNotice ? `${content}${content ? "\n\n" : ""}${failureNotice}` : content
 }
 
 export type AssistantPanelProps = {

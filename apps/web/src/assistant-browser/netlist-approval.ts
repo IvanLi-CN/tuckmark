@@ -12,6 +12,7 @@ import {
   NETLIST_MAX_INSTANCES,
   type NetlistCandidatePackage,
   type NetlistComponent,
+  selectableNetlistComponents,
   validateNetlistCandidatePackage,
 } from "../../../../packages/core/src/web.js"
 
@@ -68,7 +69,7 @@ export function readNetlistCandidateToolArgs(input: unknown): NetlistCandidateTo
     name,
     source: text(args.source) || null,
     buildQuantity,
-    package: validation.package,
+    package: { ...validation.package, warnings: [...validation.warnings] },
   }
 }
 
@@ -185,7 +186,7 @@ export function buildNetlistApprovalBatch(
     buildQuantity: args.buildQuantity,
     coverage: args.package.coverage,
     warnings: args.package.warnings,
-    items: args.package.components.map(
+    items: selectableNetlistComponents(args.package).map(
       (candidate): AssistantNetlistCandidate => ({
         id: candidate.id,
         fullName: candidate.fullName,
@@ -282,22 +283,38 @@ function deriveInstanceName(instances: readonly ParsedInstanceEdit[]): string {
   )
 }
 
-function instanceEditsFrom(value: unknown, rowId: string): ParsedInstanceEdit[] | null {
+function instanceEditsFrom(
+  value: unknown,
+  rowId: string,
+  originals: readonly {
+    readonly designator: string
+    readonly partName: string
+    readonly value: string
+    readonly packageName: string
+    readonly quantity: number
+  }[]
+): ParsedInstanceEdit[] | null {
   if (!Array.isArray(value) || value.length === 0) return null
   const seen = new Set<string>()
   return value.map((entry, index) => {
     const record = asRecord(entry)
     if (!record) throw new Error(`候选 ${rowId} 的第 ${index + 1} 个实例不是对象。`)
-    const designator = text(record.designator)
+    const fallback = originals[index]
+    const designator = text(record.designator) || fallback?.designator || ""
     if (!designator) throw new Error(`候选 ${rowId} 的第 ${index + 1} 个实例缺少位号。`)
     if (seen.has(designator)) throw new Error(`候选 ${rowId} 的实例位号重复：${designator}。`)
     seen.add(designator)
+    const source = originals.find((instance) => instance.designator === designator) ?? fallback
     return {
       designator,
-      partName: text(record.partName),
-      value: text(record.value),
-      packageName: text(record.packageName),
-      quantity: positiveInteger(record.quantity, `候选 ${rowId} 的实例 ${designator} 数量`),
+      partName: record.partName === undefined ? (source?.partName ?? "") : text(record.partName),
+      value: record.value === undefined ? (source?.value ?? "") : text(record.value),
+      packageName:
+        record.packageName === undefined ? (source?.packageName ?? "") : text(record.packageName),
+      quantity:
+        record.quantity === undefined
+          ? (source?.quantity ?? 1)
+          : positiveInteger(record.quantity, `候选 ${rowId} 的实例 ${designator} 数量`),
     }
   })
 }
@@ -374,7 +391,7 @@ export function resolveNetlistCandidateVerdicts(args: {
         continue
       }
       const edits = verdict.edits ?? null
-      const instanceEdits = instanceEditsFrom(edits?.instances, rowId)
+      const instanceEdits = instanceEditsFrom(edits?.instances, rowId, item.instances ?? [])
       const fullName =
         (edits?.fullName ?? item.fullName).trim() || deriveInstanceName(instanceEdits ?? [])
       if (!fullName) {

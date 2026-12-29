@@ -5,8 +5,9 @@ export function netlistReviewStorageKey(approvalId: string): string {
 }
 
 export function clearNetlistReviewDraft(approvalId: string | undefined): void {
-  if (!approvalId || typeof localStorage === "undefined") return
+  if (!approvalId) return
   try {
+    if (typeof localStorage === "undefined") return
     localStorage.removeItem(netlistReviewStorageKey(approvalId))
   } catch {
     // Storage cleanup must never block the approval flow.
@@ -14,8 +15,8 @@ export function clearNetlistReviewDraft(approvalId: string | undefined): void {
 }
 
 export function clearAllNetlistReviewDrafts(): void {
-  if (typeof localStorage === "undefined") return
   try {
+    if (typeof localStorage === "undefined") return
     const keys: string[] = []
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index)

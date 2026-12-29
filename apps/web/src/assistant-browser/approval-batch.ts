@@ -159,18 +159,33 @@ export function tallyVerdicts(
   items: readonly { readonly id: string }[],
   verdicts: readonly AssistantApprovalItemVerdict[]
 ): InventoryImportTally {
-  const byItem = new Map(verdicts.map((verdict) => [verdict.itemId, verdict]))
+  const byItem = new Map<string, AssistantApprovalItemVerdict[]>()
+  for (const verdict of verdicts) {
+    const entries = byItem.get(verdict.itemId) ?? []
+    entries.push(verdict)
+    byItem.set(verdict.itemId, entries)
+  }
+  const seenRows = new Set<string>()
   let add = 0
   let skip = 0
   let problem = 0
   for (const item of items) {
-    const decision = byItem.get(item.id)?.decision ?? "add"
-    if (decision === "skip") {
-      skip += 1
-    } else if (decision === "problem") {
-      problem += 1
-    } else {
+    const entries = byItem.get(item.id)
+    if (!entries || entries.length === 0) {
       add += 1
+      continue
+    }
+    for (const verdict of entries) {
+      const rowId = verdict.rowId?.trim() || verdict.itemId
+      if (seenRows.has(rowId)) continue
+      seenRows.add(rowId)
+      if (verdict.decision === "skip") {
+        skip += 1
+      } else if (verdict.decision === "problem") {
+        problem += 1
+      } else {
+        add += 1
+      }
     }
   }
   return { add, skip, problem }
@@ -300,7 +315,9 @@ export function describeVerdicts(
   const details = verdicts
     .filter((verdict) => verdict.decision !== "add")
     .map((verdict) => {
-      const label = labels.get(verdict.itemId) ?? verdict.itemId
+      const editedLabel =
+        batch.kind === "netlist-candidates" ? verdict.edits?.fullName?.trim() : undefined
+      const label = editedLabel || labels.get(verdict.itemId) || verdict.itemId
       const reason = cleanReason(verdict.reason)
       return reason
         ? `${label}（${verdict.decision === "skip" ? "跳过" : "有问题"}：${reason}）`

@@ -1730,29 +1730,28 @@ export class DevdDataService {
         quantityOverridden: line.quantityOverridden,
         requiredQuantity: line.requiredQuantity,
       }))
-      const demand =
-        existingDemand?.status === "active"
-          ? updateInventoryDemand({
-              demand: existingDemand,
-              name: args.name,
-              source: args.source,
-              buildQuantity: args.buildQuantity,
-              lines,
-              materials,
-              demands,
-              actor: args.actor ?? "web",
-              now,
-              confirmReservationRelease: args.confirmReservationRelease,
-            })
-          : createInventoryDemandDraft({
-              id,
-              name: args.name,
-              source: args.source ?? existingDemand?.source ?? null,
-              buildQuantity: args.buildQuantity ?? existingDemand?.buildQuantity ?? 1,
-              lines,
-              createdAt: existingDemand?.createdAt ?? now,
-              updatedAt: now,
-            } satisfies InventoryDemandDraftInput)
+      const demand = existingDemand
+        ? updateInventoryDemand({
+            demand: existingDemand,
+            name: args.name,
+            source: args.source,
+            buildQuantity: args.buildQuantity,
+            lines,
+            materials,
+            demands,
+            actor: args.actor ?? "web",
+            now,
+            confirmReservationRelease: args.confirmReservationRelease,
+          })
+        : createInventoryDemandDraft({
+            id,
+            name: args.name,
+            source: args.source ?? null,
+            buildQuantity: args.buildQuantity ?? 1,
+            lines,
+            createdAt: now,
+            updatedAt: now,
+          } satisfies InventoryDemandDraftInput)
       const nextDemands = existingDemand
         ? demands.map((item) => (item.id === demand.id ? demand : item))
         : [...demands, demand]

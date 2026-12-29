@@ -63,7 +63,7 @@ describe("netlist candidate contract", () => {
             packageName: "0402",
             quantity: 3,
             designators: ["R1", "R2"],
-            evidence: [],
+            evidence: [{ sourceName: "board.enet", locator: "line 1-2", excerpt: "R1 R2" }],
             needsAttention: [],
           },
         ],
@@ -82,7 +82,7 @@ describe("netlist candidate contract", () => {
             packageName: "0402",
             quantity: 1,
             designators: ["R1"],
-            evidence: [],
+            evidence: [{ sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" }],
             needsAttention: [],
           },
           {
@@ -91,7 +91,7 @@ describe("netlist candidate contract", () => {
             packageName: "0402",
             quantity: 2,
             designators: ["R1", "R2"],
-            evidence: [],
+            evidence: [{ sourceName: "board.enet", locator: "line 1-2", excerpt: "R1 R2" }],
             needsAttention: [],
           },
         ],
@@ -185,7 +185,13 @@ describe("netlist candidate contract", () => {
       packageName: "0402",
       quantity: 2,
       designators: [`R${index * 2 + 1}`, `R${index * 2 + 2}`],
-      evidence: [],
+      evidence: [
+        {
+          sourceName: "board.enet",
+          locator: `line ${index * 2 + 1}-${index * 2 + 2}`,
+          excerpt: `R${index * 2 + 1} R${index * 2 + 2} 10k`,
+        },
+      ],
       needsAttention: [],
     }))
     const result = validateNetlistCandidatePackage(
@@ -206,5 +212,116 @@ describe("netlist candidate contract", () => {
     expect(result.errors).toEqual([])
     expect(result.package.instances).toHaveLength(2_000)
     expect(result.package.components).toHaveLength(1_000)
+  })
+
+  it("rejects unreferenced and duplicate instances and propagates generated warnings", () => {
+    const result = validateNetlistCandidatePackage(
+      packageWith({
+        instances: [
+          {
+            designator: "R1",
+            partName: "",
+            value: "10k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" },
+          },
+          {
+            designator: "R1",
+            partName: "",
+            value: "10k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 2", excerpt: "R1 10k" },
+          },
+          {
+            designator: "R2",
+            partName: "",
+            value: "10k",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: "line 3", excerpt: "R2 10k" },
+          },
+        ],
+        components: [
+          {
+            id: "c1",
+            fullName: "",
+            packageName: "0402",
+            quantity: 1,
+            designators: ["R1"],
+            evidence: [{ sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" }],
+            needsAttention: [],
+          },
+        ],
+        coverage: {
+          format: "enet",
+          formatConfidence: 1,
+          instanceCount: 3,
+          componentCount: 1,
+          declaredCount: 3,
+          partial: false,
+          unprocessed: [],
+        },
+      })
+    )
+    expect(result.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("实例位号重复：R1"),
+        expect.stringContaining("实例 R2 未被任何候选引用"),
+      ])
+    )
+    expect(result.package.warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("缺少 fullName")])
+    )
+  })
+
+  it("requires evidence and flags instances without partName or value", () => {
+    const result = validateNetlistCandidatePackage(
+      packageWith({
+        instances: [
+          {
+            designator: "R1",
+            partName: "",
+            value: "",
+            packageName: "0402",
+            quantity: 1,
+            evidence: { sourceName: "board.enet", locator: null, excerpt: "" },
+          },
+        ],
+        components: [
+          {
+            id: "c1",
+            fullName: "10kΩ/0402",
+            packageName: "0402",
+            quantity: 1,
+            designators: ["R1"],
+            evidence: [],
+            needsAttention: [],
+          },
+        ],
+        coverage: {
+          format: "enet",
+          formatConfidence: 1,
+          instanceCount: 1,
+          componentCount: 1,
+          declaredCount: 1,
+          partial: false,
+          unprocessed: [],
+        },
+      })
+    )
+    expect(result.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("候选 c1 缺少证据"),
+        expect.stringContaining("实例 R1 的证据缺少 excerpt 或 locator"),
+      ])
+    )
+    expect(result.package.components[0]?.needsAttention).toEqual(
+      expect.arrayContaining([expect.stringContaining("缺少料号与值")])
+    )
+    expect(result.package.warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("需要关注")])
+    )
   })
 })

@@ -627,6 +627,8 @@ export class BrowserAssistantClient implements AssistantClient {
   private readonly runtimes = new Map<string, Promise<Runtime>>()
   private readonly subscribers = new Map<string, Set<() => void>>()
   private readonly approvalPreviews = new Map<string, AssistantApproval["preview"]>()
+  /** Maps a tool call to its approval so write retries can be idempotent. */
+  private readonly approvalIdByToolCallId = new Map<string, string>()
   /** Last raw provider failure per conversation; cleared when a turn settles. */
   private readonly providerErrors = new Map<string, unknown>()
   /** Jobs this page already settled, so `stop()` cannot rewrite their status. */
@@ -644,7 +646,10 @@ export class BrowserAssistantClient implements AssistantClient {
     this.toolRuntime = options.toolRuntime
     this.tabId = options.tabId ?? readTabId()
     this.pageId = options.pageId ?? randomId()
-    this.tools = createAssistantTools(options.toolRuntime)
+    this.tools = createAssistantTools({
+      ...options.toolRuntime,
+      getApprovalId: async (toolCallId) => this.approvalIdByToolCallId.get(toolCallId),
+    })
     // Retention runs on open: nothing else deletes old conversations, so the
     // database would only grow and the 30-day / 200-conversation limits would
     // never hold.
@@ -711,6 +716,24 @@ export class BrowserAssistantClient implements AssistantClient {
   private readonly confirming = new Set<string>()
   /** Serializes draft writes per approval so an older keystroke cannot win. */
   private readonly reviewDraftWrites = new Map<string, Promise<void>>()
+
+  /** Serializes draft deletion behind any queued write so stale edits cannot win. */
+  private async deleteReviewDraftSerialized(approvalId: string): Promise<void> {
+    const previous = this.reviewDraftWrites.get(approvalId) ?? Promise.resolve()
+    const next = previous
+      .catch(() => undefined)
+      .then(async () => {
+        await this.store.deleteReviewDraft(approvalId).catch(() => undefined)
+      })
+    this.reviewDraftWrites.set(approvalId, next)
+    try {
+      await next
+    } finally {
+      if (this.reviewDraftWrites.get(approvalId) === next) {
+        this.reviewDraftWrites.delete(approvalId)
+      }
+    }
+  }
 
   private async ensureRuntime(conversationId: string): Promise<Runtime> {
     const existing = this.runtimes.get(conversationId)
@@ -912,6 +935,7 @@ export class BrowserAssistantClient implements AssistantClient {
         const approval = part.approval
         if (!approval) continue
         const approvalId = approval.id
+        this.approvalIdByToolCallId.set(part.toolCallId, approvalId)
         const previous = known.get(approvalId)
         const tool = getToolName(part)
         if (
@@ -1022,7 +1046,7 @@ export class BrowserAssistantClient implements AssistantClient {
           status === "expired" ||
           (status === "confirmed" && result !== null)
         ) {
-          await this.store.deleteReviewDraft(approvalId).catch(() => undefined)
+          await this.deleteReviewDraftSerialized(approvalId)
         }
       }
     }
@@ -1044,7 +1068,10 @@ export class BrowserAssistantClient implements AssistantClient {
         summary: approval.summary,
         inputDigest: approval.inputDigest,
         status:
-          approval.status === "pending" && approval.expiresAt <= now ? "expired" : approval.status,
+          approval.expiresAt <= now &&
+          (approval.status === "pending" || approval.status === "failed")
+            ? "expired"
+            : approval.status,
         createdAt: approval.createdAt,
         expiresAt: approval.expiresAt,
         preview: this.approvalPreviews.get(approval.id) ?? null,
@@ -1307,6 +1334,7 @@ export class BrowserAssistantClient implements AssistantClient {
     for (const approval of approvals) {
       this.approvalPreviews.delete(approval.id)
       clearNetlistReviewDraft(approval.id)
+      await this.deleteReviewDraftSerialized(approval.id)
     }
   }
 
@@ -1321,6 +1349,7 @@ export class BrowserAssistantClient implements AssistantClient {
     }
     this.runtimes.clear()
     this.approvalPreviews.clear()
+    await Promise.allSettled([...this.reviewDraftWrites.values()])
     clearAllNetlistReviewDrafts()
     return { deleted: await this.store.clearConversations() }
   }
@@ -1470,7 +1499,7 @@ export class BrowserAssistantClient implements AssistantClient {
     // a write or print whose window closed must not run on a late click.
     if (approval.expiresAt <= Date.now()) {
       await this.store.updateApproval(approvalId, { status: "expired" })
-      await this.store.deleteReviewDraft(approvalId).catch(() => undefined)
+      await this.deleteReviewDraftSerialized(approvalId)
       this.notify(conversationId)
       throw new AssistantClientError(
         "approval-expired",
@@ -1509,7 +1538,7 @@ export class BrowserAssistantClient implements AssistantClient {
         return this.collectApprovals(conversationId, [current])[0]
       }
       if (!approved) {
-        await this.store.deleteReviewDraft(approvalId).catch(() => undefined)
+        await this.deleteReviewDraftSerialized(approvalId)
       }
       diagnostics.info("assistant", DIAGNOSTIC_CODES.assistantApproval, {
         message: approved ? "助手审批已确认。" : "助手审批已取消。",
@@ -1621,6 +1650,17 @@ export class BrowserAssistantClient implements AssistantClient {
     if (approval.status !== "failed") {
       return this.collectApprovals(conversationId, [approval])[0]
     }
+    if (approval.expiresAt <= Date.now()) {
+      await this.store.updateApproval(approvalId, { status: "expired" })
+      await this.deleteReviewDraftSerialized(approvalId)
+      this.notify(conversationId)
+      throw new AssistantClientError(
+        "approval-expired",
+        "审批已过期，请让助手重新发起。",
+        false,
+        410
+      )
+    }
     if (
       approval.toolName !== NETLIST_CANDIDATE_TOOL ||
       approval.batch?.kind !== "netlist-candidates" ||
@@ -1650,27 +1690,23 @@ export class BrowserAssistantClient implements AssistantClient {
           409
         )
       }
+      const claimed = await this.store.updateApproval(
+        approvalId,
+        { status: "confirmed", result: null, retried: true },
+        "failed"
+      )
+      if (!claimed) {
+        const current = await this.store.getApproval(approvalId)
+        if (!current) {
+          throw new AssistantClientError("approval-expired", "审批不存在或已过期。", false, 404)
+        }
+        return this.collectApprovals(conversationId, [current])[0]
+      }
       setApprovalVerdicts(retryCallId, verdicts)
+      this.approvalIdByToolCallId.set(retryCallId, approvalId)
+      let output: unknown
       try {
-        const output = await execute(approval.input, { toolCallId: retryCallId })
-        await this.store.updateApproval(approvalId, {
-          status: "confirmed",
-          result: digest(output),
-          retried: true,
-        })
-        await this.store.deleteReviewDraft(approvalId).catch(() => undefined)
-        await this.store.addAudit({
-          id: createId(),
-          conversationId,
-          toolName: approval.toolName,
-          inputDigest: approval.inputDigest,
-          summary: auditSummaryForTool(approval.toolName),
-          status: "ok",
-          surface: this.surface,
-          target: approval.target,
-          revision: null,
-          createdAt: Date.now(),
-        })
+        output = await execute(approval.input, { toolCallId: retryCallId })
       } catch (error) {
         const message = error instanceof Error ? error.message : "重试失败。"
         await this.store.updateApproval(approvalId, {
@@ -1693,6 +1729,37 @@ export class BrowserAssistantClient implements AssistantClient {
         this.notify(conversationId)
         throw new AssistantClientError("tool-error", message, false)
       }
+      try {
+        await this.store.updateApproval(approvalId, {
+          status: "confirmed",
+          result: digest(output),
+          retried: true,
+        })
+        await this.deleteReviewDraftSerialized(approvalId)
+        await this.store.addAudit({
+          id: createId(),
+          conversationId,
+          toolName: approval.toolName,
+          inputDigest: approval.inputDigest,
+          summary: auditSummaryForTool(approval.toolName),
+          status: "ok",
+          surface: this.surface,
+          target: approval.target,
+          revision: null,
+          createdAt: Date.now(),
+        })
+      } catch (error) {
+        // The tool already committed its write. Never mark the approval failed
+        // here, or a later retry would execute the write a second time.
+        this.notify(conversationId)
+        throw error instanceof AssistantClientError
+          ? error
+          : new AssistantClientError(
+              "storage-error",
+              error instanceof Error ? error.message : "保存审批结果失败。",
+              false
+            )
+      }
       this.notify(conversationId)
       const current = await this.store.getApproval(approvalId)
       return this.collectApprovals(conversationId, [current ?? approval])[0]
@@ -1709,6 +1776,7 @@ export class BrowserAssistantClient implements AssistantClient {
         const approval = await this.store.getApproval(approvalId)
         if (!approval || approval.conversationId !== conversationId) return
         if (approval.status !== "pending" && approval.status !== "failed") return
+        if (approval.expiresAt <= Date.now()) return
         await this.store.saveReviewDraft(approvalId, draft)
       })
     this.reviewDraftWrites.set(approvalId, next)

@@ -375,7 +375,7 @@ function buildInventoryDemandDraft(
   const input: InventoryDemandDraftInput = {
     id,
     name: args.name,
-    source: args.source ?? existing?.source ?? null,
+    source: args.source === undefined ? (existing?.source ?? null) : args.source,
     buildQuantity: args.buildQuantity ?? existing?.buildQuantity ?? 1,
     lines: args.lines.map((line) => ({
       id: line.id ?? createId("inventory-demand-line"),
@@ -421,24 +421,23 @@ async function saveInventoryDemandInternal(
     if (existing && existing.status !== "draft" && existing.status !== "active") {
       throw new Error("已完成或已取消的需求单不能编辑。")
     }
-    const next =
-      existing?.status === "active"
-        ? updateInventoryDemand({
-            demand: existing,
-            name: args.name,
-            source: args.source,
-            buildQuantity: args.buildQuantity,
-            lines: args.lines.map((line) => ({
-              ...line,
-              id: line.id ?? createId("inventory-demand-line"),
-            })),
-            materials,
-            demands,
-            actor: args.actor ?? "web",
-            now,
-            confirmReservationRelease: args.confirmReservationRelease,
-          })
-        : buildInventoryDemandDraft(args, existing, now)
+    const next = existing
+      ? updateInventoryDemand({
+          demand: existing,
+          name: args.name,
+          source: args.source,
+          buildQuantity: args.buildQuantity,
+          lines: args.lines.map((line) => ({
+            ...line,
+            id: line.id ?? createId("inventory-demand-line"),
+          })),
+          materials,
+          demands,
+          actor: args.actor ?? "web",
+          now,
+          confirmReservationRelease: args.confirmReservationRelease,
+        })
+      : buildInventoryDemandDraft(args, null, now)
     const nextDemands = existing
       ? demands.map((demand) => (demand.id === next.id ? next : demand))
       : [...demands, next]
@@ -456,24 +455,23 @@ async function saveInventoryDemandInternal(
   if (existing && existing.status !== "draft" && existing.status !== "active") {
     throw new Error("已完成或已取消的需求单不能编辑。")
   }
-  const next =
-    existing?.status === "active"
-      ? updateInventoryDemand({
-          demand: existing,
-          name: args.name,
-          source: args.source,
-          buildQuantity: args.buildQuantity,
-          lines: args.lines.map((line) => ({
-            ...line,
-            id: line.id ?? createId("inventory-demand-line"),
-          })),
-          materials: snapshot.materials,
-          demands: snapshot.demands,
-          actor: args.actor ?? "web",
-          now,
-          confirmReservationRelease: args.confirmReservationRelease,
-        })
-      : buildInventoryDemandDraft(args, existing, now)
+  const next = existing
+    ? updateInventoryDemand({
+        demand: existing,
+        name: args.name,
+        source: args.source,
+        buildQuantity: args.buildQuantity,
+        lines: args.lines.map((line) => ({
+          ...line,
+          id: line.id ?? createId("inventory-demand-line"),
+        })),
+        materials: snapshot.materials,
+        demands: snapshot.demands,
+        actor: args.actor ?? "web",
+        now,
+        confirmReservationRelease: args.confirmReservationRelease,
+      })
+    : buildInventoryDemandDraft(args, null, now)
   const nextDemands = existing
     ? snapshot.demands.map((demand) => (demand.id === next.id ? next : demand))
     : [...snapshot.demands, next]

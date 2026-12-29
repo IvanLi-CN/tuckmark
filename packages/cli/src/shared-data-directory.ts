@@ -1711,6 +1711,14 @@ export function createInventoryAdjustmentInput(args: {
 }): InventoryAdjustmentInput {
   const note = args.note?.trim() ?? ""
   const actor = args.actor ?? "cli"
+  const demandId = args.demandId?.trim()
+  const demandLineId = args.demandLineId?.trim()
+  if (args.kind !== "out" && (demandId || demandLineId)) {
+    throw new Error("Only out adjustments can link a demand line.")
+  }
+  if (Boolean(demandId) !== Boolean(demandLineId)) {
+    throw new Error("Demand and demand line must be provided together.")
+  }
   if (args.kind === "correction") {
     if (
       args.targetQuantity === undefined ||
@@ -1734,9 +1742,7 @@ export function createInventoryAdjustmentInput(args: {
     quantity: args.quantity,
     note,
     actor,
-    ...(args.demandId && args.demandLineId
-      ? { demandId: args.demandId, demandLineId: args.demandLineId }
-      : {}),
+    ...(args.kind === "out" && demandId && demandLineId ? { demandId, demandLineId } : {}),
   }
 }
 

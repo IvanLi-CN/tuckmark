@@ -43,6 +43,7 @@ export function ConfirmDialog({
         onClose(false)
       }}
       onClose={(event) => {
+        if (event.currentTarget.open) return
         onClose(event.currentTarget.returnValue === "confirm")
       }}
     >

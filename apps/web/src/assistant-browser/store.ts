@@ -445,8 +445,14 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
   }
 
   async saveReviewDraft(approvalId: string, draft: unknown): Promise<void> {
-    const { store, transaction } = await this.store("reviewDrafts", "readwrite")
-    store.put(draft, approvalId)
+    const database = await this.open()
+    const transaction = database.transaction(["approvals", "reviewDrafts"], "readwrite")
+    const approval = await request(transaction.objectStore("approvals").getKey(approvalId))
+    if (approval === undefined) {
+      await transactionDone(transaction)
+      return
+    }
+    transaction.objectStore("reviewDrafts").put(draft, approvalId)
     await transactionDone(transaction)
   }
 

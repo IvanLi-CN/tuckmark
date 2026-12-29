@@ -450,4 +450,81 @@ describe("inventory plugin", () => {
       releasedQuantity: 2,
     })
   })
+
+  it("auto-completes an active demand after an edit leaves every line fulfilled", () => {
+    const draft = createInventoryDemandDraft({
+      id: "demand-auto-complete",
+      name: "编辑后自动完成",
+      lines: [
+        {
+          id: "demand-auto-line",
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 6,
+        },
+      ],
+    })
+    const active = activateInventoryDemand({
+      demand: draft,
+      materials: [material],
+      demands: [draft],
+      actor: "web",
+      now: "2026-07-20T05:00:00.000Z",
+    })
+    const consumed = applyInventoryAdjustment({
+      material,
+      input: {
+        kind: "out",
+        quantity: 2,
+        demandId: active.id,
+        demandLineId: "demand-auto-line",
+        note: "领料",
+        actor: "web",
+      },
+      adjustmentId: "adjustment-auto-complete",
+      demands: [active],
+      demand: active,
+    })
+    const updated = updateInventoryDemand({
+      demand: consumed.demand ?? active,
+      lines: [
+        {
+          id: "demand-auto-line",
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 6,
+          quantityOverridden: true,
+          requiredQuantity: 2,
+        },
+      ],
+      materials: [material],
+      demands: [consumed.demand ?? active],
+      actor: "web",
+      confirmReservationRelease: true,
+      now: "2026-07-20T05:01:00.000Z",
+    })
+    expect(updated.status).toBe("completed")
+    expect(updated.lines[0]).toMatchObject({
+      fulfilledQuantity: 2,
+      activeReservedQuantity: 0,
+      releasedQuantity: 4,
+    })
+  })
+
+  it("rejects demand links on non-out adjustments", () => {
+    expect(() =>
+      applyInventoryAdjustment({
+        material,
+        input: {
+          kind: "in",
+          quantity: 1,
+          note: "",
+          actor: "test",
+          demandId: "demand-1",
+          demandLineId: "line-1",
+        } as unknown as Parameters<typeof applyInventoryAdjustment>[0]["input"],
+        adjustmentId: "adjustment-invalid-link",
+      })
+    ).toThrow(/只有出库可以关联需求行/)
+  })
 })

@@ -70,6 +70,16 @@ describe("assistant demo presets", () => {
     expect(netlist?.status).toBe("pending")
     expect(netlist?.batch?.kind).toBe("netlist-candidates")
     expect(netlist?.batch?.items).toHaveLength(2)
+    const partial = byId.get("netlist-review")?.snapshots["demo-netlist-partial"]?.approvals[0]
+    expect(partial?.batch?.kind).toBe("netlist-candidates")
+    if (partial?.batch?.kind === "netlist-candidates") {
+      expect(partial.batch.coverage.partial).toBe(true)
+      expect(partial.batch.coverage.unprocessed).toEqual(["第 2 页"])
+    }
+    const imageError =
+      byId.get("netlist-review")?.snapshots["demo-netlist-image-error"]?.turns[0]?.error
+    expect(imageError?.code).toBe("invalid-request")
+    if (netlist) expect(netlist.expiresAt - netlist.createdAt).toBeGreaterThanOrEqual(7_200_000)
 
     // Unconfigured: disabled composer.
     expect(byId.get("unconfigured")?.status.configured).toBe(false)

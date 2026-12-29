@@ -682,7 +682,11 @@ function InventoryMaterialsRoute({
                 <ListChecks className="size-4" />
                 <span>需求单</span>
               </Button>
-              <Button type="button" onClick={() => void navigate("/inventory/new")}>
+              <Button
+                type="button"
+                className="tm-inventory__page-action"
+                onClick={() => void navigate("/inventory/new")}
+              >
                 <PackagePlus className="size-4" />
                 <span>新建物料</span>
               </Button>

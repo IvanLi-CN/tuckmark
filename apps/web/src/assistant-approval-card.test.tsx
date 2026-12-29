@@ -507,6 +507,9 @@ describe("assistant approval card batch triage", () => {
     await click(splitButton)
     const nameInputs = Array.from(document.querySelectorAll('input[aria-label$="fullName"]'))
     expect(nameInputs).toHaveLength(2)
+    const secondName = nameInputs[1]
+    if (!(secondName instanceof HTMLInputElement)) throw new Error("Missing split name input")
+    await typeInto(secondName, "10kΩ/0402-2")
     const demandButton = Array.from(document.querySelectorAll("button")).find((button) =>
       button.textContent?.includes("生成需求草稿")
     )

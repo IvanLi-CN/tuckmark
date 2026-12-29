@@ -254,6 +254,7 @@ function createDemoManifest(summary: RuntimeSnapshotSummary): DataDirectoryManif
       workingCopies: summary.workingCopies,
       materials: summary.materials,
       adjustments: summary.adjustments,
+      demands: summary.demands ?? 0,
     },
   }
 }
@@ -270,6 +271,7 @@ function createDemoAttachmentInspection(): DataDirectoryAttachmentInspection {
       workingCopies: 1,
       materials: 2,
       adjustments: 3,
+      demands: 0,
     }),
   }
 }

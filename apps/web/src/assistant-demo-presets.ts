@@ -201,6 +201,7 @@ function approval(
     ageMs: number
   }
 ): AssistantApproval {
+  const createdAt = Date.now() - input.ageMs
   return {
     id: input.id,
     conversationId: input.conversationId,
@@ -210,8 +211,8 @@ function approval(
     summary: input.summary,
     inputDigest: input.inputDigest,
     status: input.status,
-    createdAt: Date.now() - input.ageMs,
-    expiresAt: Date.now() + 2 * 60 * 60_000 - 60_000,
+    createdAt,
+    expiresAt: createdAt + 2 * 60 * 60_000,
     preview: input.preview,
     ...(input.batch === undefined ? {} : { batch: input.batch }),
     ...(input.result === undefined ? {} : { result: input.result }),
@@ -1148,7 +1149,11 @@ export const ASSISTANT_DEMO_PRESETS: readonly AssistantDemoPreset[] = [
       maxTurnTokens: null,
       source: "file",
     },
-    conversations: [conversation("demo-netlist", "控制板网表识别", "/inventory", 25_000)],
+    conversations: [
+      conversation("demo-netlist", "控制板网表识别", "/inventory", 25_000),
+      conversation("demo-netlist-partial", "控制板网表识别（部分）", "/inventory", 25_000),
+      conversation("demo-netlist-image-error", "图片网表识别失败", "/inventory", 25_000),
+    ],
     snapshots: {
       "demo-netlist": snapshot({
         conversation: conversation("demo-netlist", "控制板网表识别", "/inventory", 25_000),
@@ -1277,6 +1282,126 @@ export const ASSISTANT_DEMO_PRESETS: readonly AssistantDemoPreset[] = [
                   },
                 },
               ],
+            },
+          }),
+        ],
+      }),
+      "demo-netlist-partial": snapshot({
+        conversation: conversation(
+          "demo-netlist-partial",
+          "控制板网表识别（部分）",
+          "/inventory",
+          25_000
+        ),
+        status: "idle",
+        usage: usage(1_200, 400, 1, ["inventory_netlist_candidates"]),
+        messages: [
+          message(
+            "netlist-partial-user",
+            "user",
+            [text("识别这份 PDF 网表，只有前 1 页可读。")],
+            20_000
+          ),
+          message(
+            "netlist-partial-assistant",
+            "assistant",
+            [text("已识别 1 个候选，第 2 页未处理，请确认部分覆盖。")],
+            19_000
+          ),
+        ],
+        turns: [
+          turn({
+            id: "netlist-partial-turn",
+            status: "completed",
+            userMessageId: "netlist-partial-user",
+            assistantMessageIds: ["netlist-partial-assistant"],
+            ageMs: 20_000,
+            toolCalls: 1,
+          }),
+        ],
+        approvals: [
+          approval({
+            id: "netlist-partial-pending",
+            conversationId: "demo-netlist-partial",
+            turnId: "netlist-partial-turn",
+            tool: "inventory_netlist_candidates",
+            title: "网表候选审核（部分）",
+            summary: "控制板 · 1 个候选 / 1 个实例 · 第 2 页未处理",
+            inputDigest: "demo-digest-netlist-partial",
+            status: "pending",
+            ageMs: 19_000,
+            batch: {
+              kind: "netlist-candidates",
+              source: "board.pdf",
+              name: "控制板",
+              buildQuantity: 1,
+              coverage: {
+                format: "pdf",
+                formatConfidence: 0.88,
+                instanceCount: 1,
+                componentCount: 1,
+                declaredCount: 2,
+                partial: true,
+                unprocessed: ["第 2 页"],
+              },
+              warnings: ["coverage.unprocessed 非空，已自动标记为部分覆盖。"],
+              items: [
+                {
+                  id: "p1",
+                  fullName: "100nF/0402",
+                  baseName: "100nF",
+                  variantName: "0402",
+                  packageName: "0402",
+                  description: "陶瓷电容",
+                  deviceDetails: "",
+                  quantity: 1,
+                  designators: ["C1"],
+                  instances: [
+                    {
+                      designator: "C1",
+                      partName: "",
+                      value: "100nF",
+                      packageName: "0402",
+                      quantity: 1,
+                      evidence: ["board.pdf · 第 1 页 · C1 100nF"],
+                    },
+                  ],
+                  needsAttention: [],
+                  evidence: ["board.pdf · 第 1 页"],
+                  match: {
+                    status: "new",
+                    materialId: null,
+                    currentQuantity: null,
+                    packageName: null,
+                    note: null,
+                  },
+                },
+              ],
+            },
+          }),
+        ],
+      }),
+      "demo-netlist-image-error": snapshot({
+        conversation: conversation(
+          "demo-netlist-image-error",
+          "图片网表识别失败",
+          "/inventory",
+          25_000
+        ),
+        status: "idle",
+        usage: usage(600, 0, 1),
+        messages: [message("netlist-image-user", "user", [text("识别这张网表图片。")], 20_000)],
+        turns: [
+          turn({
+            id: "netlist-image-turn",
+            status: "failed",
+            userMessageId: "netlist-image-user",
+            assistantMessageIds: [],
+            ageMs: 20_000,
+            error: {
+              code: "invalid-request",
+              message: "Provider 拒绝图片输入：当前模型不支持图片，请改用文本网表或其它模型。",
+              retryable: false,
             },
           }),
         ],

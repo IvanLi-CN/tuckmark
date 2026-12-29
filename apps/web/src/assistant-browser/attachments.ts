@@ -56,6 +56,11 @@ const NETLIST_EXTENSIONS: Readonly<Record<string, true>> = {
   xml: true,
   json: true,
   txt: true,
+  csv: true,
+  tsv: true,
+  xlsx: true,
+  xlsm: true,
+  pdf: true,
 }
 
 function isNetlistName(name: string): boolean {
@@ -230,23 +235,33 @@ function normalizeSpec(value: string | undefined): string {
   return value.trim().toLowerCase().replace(/µ|μ/gu, "u").replace(/\s+/gu, " ")
 }
 
+type ResistanceUnit = "" | "k" | "M" | "m"
+
+function parseResistanceValue(
+  value: string | undefined
+): { readonly number: string; readonly unit: ResistanceUnit } | null {
+  if (!value) return null
+  const trimmed = value.trim().replace(/\s+/gu, "")
+  const match = trimmed.match(/^([0-9]+(?:\.[0-9]+)?)([kKmM]?)(?:Ω|ω|ohm|OHM)?$/u)
+  if (!match) return null
+  const number = match[1]
+  const rawUnit = match[2]
+  if (!number) return null
+  const unit: ResistanceUnit =
+    rawUnit === "k" || rawUnit === "K" ? "k" : rawUnit === "M" ? "M" : rawUnit === "m" ? "m" : ""
+  return { number, unit }
+}
+
 function normalizeResistanceValue(value: string | undefined): string {
   if (!value) return ""
-  const trimmed = value.trim()
-  if (/^[0-9.]+[kKmM]?$/u.test(trimmed)) {
-    const suffix = trimmed.slice(-1).toLowerCase()
-    if (suffix === "k") return `${trimmed.slice(0, -1)}kω`
-    if (suffix === "m") return `${trimmed.slice(0, -1)}mω`
-    return `${trimmed}ω`
-  }
-  return normalizeSpec(trimmed)
+  const parsed = parseResistanceValue(value)
+  if (parsed) return `${parsed.number}${parsed.unit}Ω`
+  return normalizeSpec(value)
 }
 
 function displayResistanceValue(value: string): string {
-  const trimmed = value.trim()
-  if (/^[0-9.]+$/u.test(trimmed)) return `${trimmed}Ω`
-  if (/^[0-9.]+[kK]$/u.test(trimmed)) return `${trimmed.slice(0, -1)}kΩ`
-  return trimmed
+  const parsed = parseResistanceValue(value)
+  return parsed ? `${parsed.number}${parsed.unit}Ω` : value.trim()
 }
 
 function getPassiveKind(
@@ -483,9 +498,21 @@ async function readNetlistText(file: File, limit: number) {
   const raw = await file.text()
   if (extensionOf(file.name) === "enet") {
     const formatted = formatEasyEdaNetlist(raw)
-    if (formatted) return capText(formatted, limit)
+    if (formatted) {
+      if (formatted.length > limit) {
+        throw new AssistantAttachmentError(
+          `网表文本 ${formatted.length} 字符，超过单文件 ${limit} 字符上限；请拆分网表后重试。`
+        )
+      }
+      return { text: formatted, truncated: false }
+    }
   }
-  return capText(raw, limit)
+  if (raw.length > limit) {
+    throw new AssistantAttachmentError(
+      `网表文本 ${raw.length} 字符，超过单文件 ${limit} 字符上限；请拆分网表后重试。`
+    )
+  }
+  return { text: raw, truncated: false }
 }
 
 /**
@@ -601,6 +628,8 @@ async function readPdf(file: File, limit: number) {
   const totalPages = pdf.numPages
   const chunks: string[] = []
   let extracted = 0
+  let lastPage = 0
+  let stoppedByLimit = false
   try {
     // One page per call: a generated PDF can carry a very compressible text
     // stream, and inflating every selected page at once would materialize the
@@ -615,7 +644,11 @@ async function readPdf(file: File, limit: number) {
       const marker = `## 第 ${page} 页`
       chunks.push(`${marker}\n${text}`)
       extracted += text.length + marker.length
-      if (extracted >= limit) break
+      lastPage = page
+      if (extracted >= limit) {
+        stoppedByLimit = true
+        break
+      }
     }
   } catch (error) {
     throw new AssistantAttachmentError(
@@ -632,18 +665,30 @@ async function readPdf(file: File, limit: number) {
       "该 PDF 没有可提取的文本层（可能是扫描件），当前不支持 OCR。"
     )
   }
+  const maxParsedPage = Math.min(totalPages, PDF_MAX_PAGES)
   const unprocessed: string[] = []
+  if (stoppedByLimit && lastPage < maxParsedPage) {
+    unprocessed.push(
+      lastPage + 1 === maxParsedPage
+        ? `第 ${maxParsedPage} 页`
+        : `第 ${lastPage + 1}-${maxParsedPage} 页`
+    )
+  }
   if (totalPages > PDF_MAX_PAGES) {
     unprocessed.push(`第 ${PDF_MAX_PAGES + 1}-${totalPages} 页`)
   }
   const headerParts = [`共 ${totalPages} 页`]
-  if (totalPages > PDF_MAX_PAGES) {
-    headerParts.push(`仅解析前 ${PDF_MAX_PAGES} 页，未处理：${unprocessed[0]}`)
+  if (totalPages > PDF_MAX_PAGES && !stoppedByLimit) {
+    headerParts.push(`仅解析前 ${PDF_MAX_PAGES} 页，未处理：${unprocessed.join("、")}`)
+  } else if (unprocessed.length > 0) {
+    headerParts.push(`未处理：${unprocessed.join("、")}`)
   }
   const header = `（${headerParts.join("；")}）`
   const capped = capText(`${header}\n${body}`, limit)
   if (capped.truncated) {
-    unprocessed.push(`超出 ${limit} 字符上限后的文本`)
+    if (!stoppedByLimit || lastPage >= maxParsedPage) {
+      unprocessed.push(`超出 ${limit} 字符上限后的文本`)
+    }
   }
   return {
     ...capped,

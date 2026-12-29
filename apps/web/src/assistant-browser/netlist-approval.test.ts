@@ -252,7 +252,7 @@ describe("netlist approval helpers", () => {
         packageName: "0402",
         quantity: 1,
         designators: ["R1"],
-        evidence: [],
+        evidence: [{ sourceName: "board.enet", locator: "line 1", excerpt: "R1 10k" }],
         needsAttention: [],
       },
       {
@@ -261,7 +261,7 @@ describe("netlist approval helpers", () => {
         packageName: "0402",
         quantity: 1,
         designators: ["R2"],
-        evidence: [],
+        evidence: [{ sourceName: "board.enet", locator: "line 2", excerpt: "R2 10k" }],
         needsAttention: [],
       },
     ]
@@ -315,7 +315,11 @@ describe("netlist approval helpers", () => {
     expect(resolved.selected.map((row) => row.id)).toEqual(["c1"])
     expect(resolved.skipped).toEqual([{ id: "c2", reason: "已合并到上一行" }])
 
-    const duplicated = components.map((component) => ({ ...component, designators: ["R1"] }))
+    const duplicated = components.map((component) => ({
+      ...component,
+      quantity: 2,
+      designators: ["R1", "R2"],
+    }))
     const duplicatedArgs = readNetlistCandidateToolArgs({
       name: "控制板",
       package: packageValue({
@@ -359,5 +363,50 @@ describe("netlist approval helpers", () => {
         ],
       })
     ).toThrow(/位号 R1/)
+  })
+
+  it("propagates validator warnings, drops skipped rows, and preserves omitted instance edits", () => {
+    const base = packageValue()
+    const component = base.components[0]
+    if (!component) throw new Error("missing component")
+    const args = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue({
+        components: [
+          { ...component, id: "c1", fullName: "", skipped: true },
+          { ...component, id: "c2", fullName: "100nF/0402/±10%/50V/X7R" },
+        ],
+        coverage: {
+          ...base.coverage,
+          componentCount: 2,
+        },
+      }),
+    })
+    expect(args.package.warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("缺少 fullName")])
+    )
+    const batch = buildNetlistApprovalBatch(args, [])
+    expect(batch.items.map((item) => item.id)).toEqual(["c2"])
+    expect(batch.warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("缺少 fullName")])
+    )
+    const resolved = resolveNetlistCandidateVerdicts({
+      toolArgs: args,
+      materials: [],
+      verdicts: [
+        {
+          itemId: "c2",
+          decision: "add",
+          reason: null,
+          action: "write-materials",
+          edits: { fullName: "100nF/0402", instances: [{ quantity: 1 }] },
+        },
+      ],
+    })
+    expect(resolved.selected[0]).toMatchObject({
+      fullName: "100nF/0402",
+      designators: ["C1"],
+      quantity: 1,
+    })
   })
 })

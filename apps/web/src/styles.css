@@ -5252,12 +5252,14 @@
   font-size: 0.875rem;
 }
 
-@container (width < 760px) {
+@media (max-width: 759px) {
   .tm-demand-table-wrap,
   .tm-demand-table-wrap--lines {
     max-block-size: none;
   }
+}
 
+@container (width < 760px) {
   .tm-demand-table,
   .tm-demand-table thead,
   .tm-demand-table tbody,

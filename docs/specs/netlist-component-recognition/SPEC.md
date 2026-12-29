@@ -23,7 +23,7 @@
 
 ### REQ-NETLIST-001 — 输入格式与本地预处理
 
-- 助手 MUST 接受粘贴文本以及以下附件作为网表输入：文本网表 `.net`、`.cir`、`.sp`、`.spice`、`.xml`、`.json`、`.txt`；表格 `.csv`、`.tsv`、`.xlsx`、`.xlsm`；带文本层的 `.pdf`；图片 `.png`、`.jpg`、`.jpeg`、`.webp`、`.gif`。
+- 助手 MUST 接受粘贴文本以及以下附件作为网表输入：文本网表 `.net`、`.enet`、`.cir`、`.sp`、`.spice`、`.xml`、`.json`、`.txt`；表格 `.csv`、`.tsv`、`.xlsx`、`.xlsm`；带文本层的 `.pdf`；图片 `.png`、`.jpg`、`.jpeg`、`.webp`、`.gif`。
 - 附件入口 MUST 在浏览器本地完成扩展名与内容类型识别；`.net`、`.cir`、`.sp`、`.spice` 等文本扩展名即使浏览器未提供 MIME，MUST 按文本读取，MUST NOT 因空 MIME 或 `application/octet-stream` 拒绝。
 - 旧表格格式 `.xls`、`.ods`、`.numbers`、未列出的二进制/EDA 工程文件（如 `.PrjPcb`、`.dsn`、`.pcb`）与未知二进制 MUST 被拒绝，并给出“另存为文本网表/CSV/XLSX 或上传图片”的可操作提示。
 - 无文本层的扫描 PDF MUST 明确失败并说明当前不支持 OCR，提示上传页面图片或文本网表；MUST NOT 返回空候选并伪装成功。
@@ -82,7 +82,7 @@
 
 ### REQ-NETLIST-008 — 审批写入与库存数量语义
 
-- 应用候选 MUST 复用既有 runtime store 写入路径与审批门禁：批量导入走 `inventory_import_materials`，单行保存走 `inventory_save_material`；MUST NOT 新增直接库存 API、绕过 revision 或绕过逐行审批。
+- 应用候选 MUST 复用既有 runtime store 写入路径与审批门禁：批量导入复用 `inventory_import_materials` 的逐行保存/调整路径，单行保存走 `inventory_save_material`；MUST NOT 新增直接库存 API、绕过 revision 或绕过逐行审批。
 - 候选审核的“生成需求草稿”动作由 `REQ-NETLIST-012` 定义，MUST NOT 通过库存写入工具执行。
 - 默认应用 MUST 只创建或更新物料元数据（`fullName`、`baseName`、`variantName`、`packageName`、`description`、`deviceDetails` 等）；网表 `required quantity` MUST NOT 自动写入 `currentQuantity` 或自动生成入库调整。
 - 只有用户在审核或审批步骤中显式填写正整数 `inbound quantity` 时，才 MAY 在保存物料后经既有库存调整记录一条 `in` 调整；该数量 MUST 与网表数量独立显示与校验，调整备注 MUST 可追溯到来源文件名或会话。
@@ -123,7 +123,7 @@
 
 ### VER-NETLIST-001 — 输入格式与本地预处理
 
-- Method: 用 `.net`、`.cir`、`.sp`、`.xml`、`.json`、`.csv`、`.xlsx`、带文本层 PDF、`.png` 夹具以及空文件、`.PrjPcb`/`.dsn` 二进制、扫描 PDF、超限文本和超页 PDF 调用附件入口。
+- Method: 用 `.net`、`.enet`、`.cir`、`.sp`、`.xml`、`.json`、`.csv`、`.xlsx`、带文本层 PDF、`.png` 夹具以及空文件、`.PrjPcb`/`.dsn` 二进制、扫描 PDF、超限文本和超页 PDF 调用附件入口。
 - covers: `REQ-NETLIST-001`
 - Pass condition: 支持的格式在本地被正确分类并读取；文本扩展名在空 MIME 下仍被接受；旧格式/二进制/扫描 PDF 返回可操作错误；超限文本在模型调用前被拒绝；PDF 超 40 页被标记为部分覆盖，均无截断。
 
