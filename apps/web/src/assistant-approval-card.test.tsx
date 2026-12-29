@@ -490,4 +490,42 @@ describe("assistant approval card batch triage", () => {
     await click(demandButton)
     expect(onConfirm).toHaveBeenCalledTimes(1)
   })
+
+  it("renders malicious netlist candidate content as inert text", async () => {
+    const base = netlistApproval()
+    if (!base.batch || base.batch.kind !== "netlist-candidates") {
+      throw new Error("missing netlist batch")
+    }
+    const candidate = base.batch.items[0]
+    if (!candidate) throw new Error("missing netlist candidate")
+    const approval: AssistantApproval = {
+      ...base,
+      batch: {
+        ...base.batch,
+        items: [
+          {
+            ...candidate,
+            fullName: '<img src="https://evil.test/pixel.png" onerror="alert(1)">',
+            description: '<script>alert("SENTINEL-SCRIPT")</script>',
+            evidence: ['<iframe src="https://evil.test/frame"></iframe>'],
+          },
+        ],
+      },
+    }
+
+    await render(
+      <AssistantApprovalCard approval={approval} onConfirm={vi.fn()} onCancel={vi.fn()} />
+    )
+    const fullNameInput = document.querySelector('input[aria-label="候选 c1 fullName"]')
+    expect(fullNameInput instanceof HTMLInputElement ? fullNameInput.value : null).toContain("<img")
+    const details = Array.from(document.querySelectorAll("summary")).find((entry) =>
+      entry.textContent?.includes("说明与证据")
+    )
+    if (!details) throw new Error("missing evidence details")
+    await click(details)
+    expect(document.body.textContent).toContain('<script>alert("SENTINEL-SCRIPT")</script>')
+    expect(document.querySelector("img")).toBeNull()
+    expect(document.querySelector("script")).toBeNull()
+    expect(document.querySelector("iframe")).toBeNull()
+  })
 })

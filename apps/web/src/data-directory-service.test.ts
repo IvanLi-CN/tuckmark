@@ -630,7 +630,35 @@ describe("browser-local inventory archives", () => {
         createdAt: "2026-07-17T07:00:00.000Z",
       },
     ],
-    demands: [],
+    demands: [
+      {
+        id: "demand-local",
+        name: "TPS62933 控制板",
+        source: "board.enet",
+        buildQuantity: 1,
+        status: "active" as const,
+        lines: [
+          {
+            id: "demand-line-local",
+            demandId: "demand-local",
+            materialId: "material-local",
+            fullName: "TPS62933DRLR",
+            description: "",
+            deviceDetails: "",
+            baseQuantity: 5,
+            quantityOverridden: false,
+            requiredQuantity: 5,
+            fulfilledQuantity: 0,
+            activeReservedQuantity: 5,
+            releasedQuantity: 0,
+            createdAt: "2026-07-17T07:00:00.000Z",
+            updatedAt: "2026-07-17T07:00:00.000Z",
+          },
+        ],
+        createdAt: "2026-07-17T07:00:00.000Z",
+        updatedAt: "2026-07-17T07:00:00.000Z",
+      },
+    ],
   }
 
   it("restores archive inventory into browser-local storage without an attached directory", async () => {
@@ -769,7 +797,35 @@ describe("browser-local inventory archives", () => {
           createdAt: "2026-07-17T07:00:00.000Z",
         },
       ],
-      demands: [],
+      demands: [
+        {
+          id: "demand-local",
+          name: "TPS62933 控制板",
+          source: "board.enet",
+          buildQuantity: 1,
+          status: "active",
+          lines: [
+            {
+              id: "demand-line-local",
+              demandId: "demand-local",
+              materialId: "material-local",
+              fullName: "TPS62933DRLR",
+              description: "",
+              deviceDetails: "",
+              baseQuantity: 5,
+              quantityOverridden: false,
+              requiredQuantity: 5,
+              fulfilledQuantity: 0,
+              activeReservedQuantity: 5,
+              releasedQuantity: 0,
+              createdAt: "2026-07-17T07:00:00.000Z",
+              updatedAt: "2026-07-17T07:00:00.000Z",
+            },
+          ],
+          createdAt: "2026-07-17T07:00:00.000Z",
+          updatedAt: "2026-07-17T07:00:00.000Z",
+        },
+      ],
     }
     runtimeStoreMocks.exportRuntimeSnapshot.mockResolvedValue(snapshot)
     writeBrowserLocalInventorySnapshot(inventorySnapshot)
@@ -792,6 +848,7 @@ describe("browser-local inventory archives", () => {
       "drafts/preset-template/cable-tag.json",
       "drafts/scratch/shipping.json",
       "inventory/adjustments/adjustment-local.json",
+      "inventory/demands/demand-local.json",
       "inventory/materials/material-local.json",
       "manifest.json",
       "settings/app-settings.json",
@@ -816,6 +873,8 @@ describe("browser-local inventory archives", () => {
       expect.arrayContaining(snapshot.workingCopies)
     )
     expect(inspection.inventorySnapshot).toEqual(inventorySnapshot)
+    const manifest = JSON.parse(strFromU8(entries["manifest.json"] ?? new Uint8Array()))
+    expect(manifest.counts).toMatchObject({ materials: 1, adjustments: 1, demands: 1 })
     expect(click).toHaveBeenCalledTimes(1)
     expect(revokeObjectUrl).toHaveBeenCalledWith("blob:tuckmark-test")
   })
@@ -938,6 +997,67 @@ describe("browser-local inventory archives", () => {
 
     expect(inspection.snapshot).toEqual(snapshot)
     expect(inspection.inventorySnapshot).toEqual(localInventorySnapshot)
+  })
+
+  it("imports legacy single-snapshot archives without demand records as empty demands", async () => {
+    const snapshot = createSnapshot({
+      templateIds: [],
+      versionCount: 0,
+      workingCopyCount: 0,
+      updatedAt: "2026-07-17T07:00:00.000Z",
+    })
+    const legacyArchive = zipSync({
+      "archive.json": strToU8(
+        JSON.stringify({
+          schema: "tuckmark.data-archive.v1",
+          exportedAt: snapshot.exportedAt,
+          runtime: snapshot,
+          inventory: {
+            materials: localInventorySnapshot.materials,
+            adjustments: localInventorySnapshot.adjustments,
+          },
+        })
+      ),
+    })
+
+    const inspection = await inspectImportArchiveFile(
+      new File([legacyArchive], "legacy-single-snapshot.zip", { type: "application/zip" })
+    )
+
+    expect(inspection.inventorySnapshot).toEqual({
+      materials: localInventorySnapshot.materials,
+      adjustments: localInventorySnapshot.adjustments,
+      demands: [],
+    })
+  })
+
+  it("rejects imported archives with invalid demand references", async () => {
+    const snapshot = createSnapshot({
+      templateIds: [],
+      versionCount: 0,
+      workingCopyCount: 0,
+      updatedAt: "2026-07-17T07:00:00.000Z",
+    })
+    const brokenInventory = structuredClone(localInventorySnapshot)
+    const line = brokenInventory.demands[0]?.lines[0]
+    if (!line) throw new Error("missing demand fixture")
+    line.materialId = "missing-material"
+    const brokenArchive = zipSync({
+      "archive.json": strToU8(
+        JSON.stringify({
+          schema: "tuckmark.data-archive.v1",
+          exportedAt: snapshot.exportedAt,
+          runtime: snapshot,
+          inventory: brokenInventory,
+        })
+      ),
+    })
+
+    await expect(
+      inspectImportArchiveFile(
+        new File([brokenArchive], "broken-demand.zip", { type: "application/zip" })
+      )
+    ).rejects.toThrow(/不存在的物料|unknown material/)
   })
 })
 

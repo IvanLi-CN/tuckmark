@@ -246,6 +246,95 @@ describe("DEVD diagnostics HTTP contract", () => {
     expect(JSON.stringify(events)).not.toContain("SENTINEL-BODY")
   })
 
+  it("keeps demand business content out of diagnostics logs, events, and error responses", async () => {
+    const root = await createRoot()
+    const { baseUrl, settle } = await startDiagnosticsApp(root)
+    const command = async (name: string, expectedRevision: number, args: unknown) =>
+      await fetch(`${baseUrl}/api/data/inventory/${name}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expectedRevision, args }),
+      })
+
+    expect(
+      (
+        await command("save-material", 0, {
+          id: "sentinel-material",
+          fullName: "SENTINEL-MATERIAL",
+        })
+      ).status
+    ).toBe(200)
+    expect(
+      (
+        await command("apply-adjustment", 1, {
+          materialId: "sentinel-material",
+          input: { kind: "in", quantity: 10, actor: "web" },
+        })
+      ).status
+    ).toBe(200)
+    const created = await command("save-demand", 2, {
+      name: "SENTINEL-DEMAND-NAME",
+      source: "SENTINEL-DEMAND-SOURCE",
+      lines: [
+        {
+          materialId: "sentinel-material",
+          fullName: "SENTINEL-MATERIAL",
+          baseQuantity: 7,
+        },
+      ],
+    })
+    expect(created.status).toBe(200)
+    const createdBody = (await created.json()) as {
+      revision: number
+      data: { id: string; lines: Array<{ id: string }> }
+    }
+    const demandId = createdBody.data.id
+    const lineId = createdBody.data.lines[0]?.id
+    if (!lineId) throw new Error("missing demand line")
+    expect((await command("activate-demand", 3, { demandId, actor: "web" })).status).toBe(200)
+    expect(
+      (
+        await command("apply-adjustment", 4, {
+          materialId: "sentinel-material",
+          input: {
+            kind: "out",
+            quantity: 2,
+            actor: "web",
+            demandId,
+            demandLineId: lineId,
+          },
+        })
+      ).status
+    ).toBe(200)
+    expect((await command("cancel-demand", 5, { demandId, actor: "web" })).status).toBe(200)
+
+    const conflict = await command("save-demand", 0, {
+      name: "SENTINEL-CONFLICT-NAME",
+      source: "SENTINEL-CONFLICT-SOURCE",
+      lines: [
+        {
+          materialId: "sentinel-material",
+          fullName: "SENTINEL-MATERIAL",
+          baseQuantity: 7,
+        },
+      ],
+    })
+    expect(conflict.status).toBe(409)
+    const conflictText = await conflict.text()
+    expect(conflictText).not.toContain("SENTINEL")
+    await settle()
+
+    const eventsText = await (await fetch(`${baseUrl}/api/diagnostics/events?limit=100`)).text()
+    const statusText = await (await fetch(`${baseUrl}/api/diagnostics/status`)).text()
+    expect(eventsText).not.toContain("SENTINEL")
+    expect(statusText).not.toContain("SENTINEL")
+    const logFiles = await readdir(path.join(root, "logs"))
+    for (const name of logFiles) {
+      const content = await readFile(path.join(root, "logs", name), "utf8")
+      expect(content).not.toContain("SENTINEL")
+    }
+  })
+
   it("rejects malformed, oversized and duplicate batches with a clear status", async () => {
     const root = await createRoot()
     const { baseUrl, settle } = await startDiagnosticsApp(root)

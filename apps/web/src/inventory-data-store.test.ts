@@ -412,4 +412,65 @@ describe("inventory-data-store", () => {
       releasedQuantity: 2,
     })
   })
+
+  it("serializes concurrent demand activation and linked outbound consumption", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    const material = await saveInventoryMaterial({
+      fullName: "CONCURRENT-PART",
+      labelBindings: [],
+    })
+    await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input: { kind: "in", quantity: 10, note: "补货", actor: "web" },
+    })
+    const draft = await saveInventoryDemandDraft({
+      name: "并发需求",
+      buildQuantity: 1,
+      lines: [{ materialId: material.id, fullName: material.fullName, baseQuantity: 5 }],
+    })
+
+    const activations = await Promise.allSettled([
+      activateInventoryDemandById(draft.id, "tab-a"),
+      activateInventoryDemandById(draft.id, "tab-b"),
+    ])
+    expect(activations.filter((result) => result.status === "fulfilled")).toHaveLength(1)
+    const active = activations.find((result) => result.status === "fulfilled")
+    if (!active || active.status !== "fulfilled") throw new Error("activation failed")
+    const line = active.value.lines[0]
+    if (!line) throw new Error("missing demand line")
+    expect(line.activeReservedQuantity).toBe(5)
+
+    const adjustments = await Promise.all([
+      applyInventoryMaterialAdjustment({
+        materialId: material.id,
+        input: {
+          kind: "out",
+          quantity: 2,
+          note: "",
+          actor: "tab-a",
+          demandId: active.value.id,
+          demandLineId: line.id,
+        },
+      }),
+      applyInventoryMaterialAdjustment({
+        materialId: material.id,
+        input: {
+          kind: "out",
+          quantity: 2,
+          note: "",
+          actor: "tab-b",
+          demandId: active.value.id,
+          demandLineId: line.id,
+        },
+      }),
+    ])
+    expect(adjustments.map((entry) => entry.material.currentQuantity).sort()).toEqual([6, 8])
+    const demands = await listInventoryDemands()
+    expect(demands[0]?.lines[0]).toMatchObject({
+      fulfilledQuantity: 4,
+      activeReservedQuantity: 1,
+      releasedQuantity: 0,
+    })
+    expect((await listInventoryMaterials())[0]?.currentQuantity).toBe(6)
+  })
 })
