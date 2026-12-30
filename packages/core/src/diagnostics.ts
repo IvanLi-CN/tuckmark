@@ -202,6 +202,8 @@ const ABSOLUTE_PATH_PATTERN = new RegExp(
 const WINDOWS_PATH_PATTERN = /(^|[\s"'(=:,;[])[A-Za-z]:\\[^\s"'()[\]:,;]+/gu
 const URL_IN_TEXT_PATTERN = /\bhttps?:\/\/[^\s"'<>]+/gi
 const FILE_URL_IN_TEXT_PATTERN = /\bfile:[^\r\n"'<>]*/gi
+const RELATIVE_URL_IN_TEXT_PATTERN = /(^|[\s"'(=:])(\/[^\s"'<>?]*\?[^\s"'<>]*)/gu
+const BARE_QUERY_IN_TEXT_PATTERN = /(^|[\s"'(=])\?[^\s"'<>]*=[^\s"'<>]*/gu
 
 export function truncateDiagnosticText(value: string, maxLength = MAX_STRING_LENGTH): string {
   const collapsed = value.replace(/\s+/gu, " ").trim()
@@ -231,6 +233,11 @@ function redactSecretValues(value: string): string {
   return next
     .replace(FILE_URL_IN_TEXT_PATTERN, "[path]")
     .replace(URL_IN_TEXT_PATTERN, (match) => sanitizeDiagnosticUrl(match))
+    .replace(
+      RELATIVE_URL_IN_TEXT_PATTERN,
+      (_, prefix: string, url: string) => `${prefix}${sanitizeDiagnosticUrl(url)}`
+    )
+    .replace(BARE_QUERY_IN_TEXT_PATTERN, "$1[redacted]")
     .replace(ABSOLUTE_PATH_PATTERN, "$1[path]")
     .replace(WINDOWS_PATH_PATTERN, "$1[path]")
 }

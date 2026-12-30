@@ -103,6 +103,13 @@ describe("diagnostic sanitization", () => {
     expect(sanitizeDiagnosticText("see file:/Users/owner/My Documents/secret.json")).toBe(
       "see [path]"
     )
+    expect(sanitizeDiagnosticMessage("/templates?token=SENTINEL")).toBe("/templates")
+    expect(
+      sanitizeDiagnosticData({ errorMessage: "GET /api/data/events?token=SENTINEL failed" })
+    ).toEqual({ errorMessage: "GET /api/data/events failed" })
+    expect(sanitizeDiagnosticMessage("request failed for ?token=SENTINEL")).toBe(
+      "request failed for [redacted]"
+    )
     expect(
       sanitizeDiagnosticData({ path: "file:///Users/owner/secret.json", status: 200 })
     ).toEqual({ path: "[path]", status: 200 })

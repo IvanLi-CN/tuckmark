@@ -350,6 +350,7 @@ export class DiagnosticsIdbSink {
       this.persistedCount = 0
       this.persistedLastError = null
       this.writtenSincePrune = 0
+      this.notify()
     } catch (error) {
       this.degrade(classifyDiagnosticsPersistenceFailure(error))
       this.notify()

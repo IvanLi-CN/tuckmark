@@ -57,6 +57,21 @@ describe("diagnostics IndexedDB sink", () => {
     expect((await sink.readAll()).map((item) => item.id)).toEqual(["a", "b"])
   })
 
+  it("notifies listeners after clearing persisted events", async () => {
+    let notifications = 0
+    const sink = createSink({
+      onChange: () => {
+        notifications += 1
+      },
+    })
+    sink.enqueue(event("clear-me", Date.now()))
+    await sink.flush()
+    notifications = 0
+    await sink.clear()
+    expect(sink.stats.persistedCount).toBe(0)
+    expect(notifications).toBeGreaterThan(0)
+  })
+
   it("schedules an idle flush when the batch threshold is reached", async () => {
     const idleCallbacks: Array<() => void> = []
     const sink = createSink({
