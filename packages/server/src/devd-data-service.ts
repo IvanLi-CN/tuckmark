@@ -572,6 +572,7 @@ const inventoryMutationArgsSchemas = {
     idempotentInbound: z
       .object({
         marker: z.string().min(1),
+        legacyMarker: z.string().min(1).optional(),
         targetQuantity: z.number().int().positive(),
       })
       .optional(),
@@ -1766,9 +1767,16 @@ export class DevdDataService {
           throw new Error("idempotentInbound 只能用于入库调整。")
         }
         const marker = String(args.idempotentInbound.marker)
+        const legacyMarker =
+          typeof args.idempotentInbound.legacyMarker === "string"
+            ? args.idempotentInbound.legacyMarker
+            : undefined
         const targetQuantity = Number(args.idempotentInbound.targetQuantity)
         const matching = materialAdjustments.filter(
-          (adjustment) => adjustment.kind === "in" && adjustment.note.includes(marker)
+          (adjustment) =>
+            adjustment.kind === "in" &&
+            (adjustment.note.includes(marker) ||
+              (legacyMarker !== undefined && adjustment.note.includes(legacyMarker)))
         )
         const applied = matching.reduce(
           (sum, adjustment) => sum + Math.max(0, adjustment.quantityDelta),

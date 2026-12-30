@@ -599,6 +599,12 @@ describe("browser assistant netlist retry", () => {
         snapshot.approvals.find((approval) => approval.id === "approval-live-retrying")?.status
       ).toBe("retrying")
       expect(await store.getReviewDraft("approval-live-retrying")).toEqual({ rows: [] })
+      await liveClient.saveReviewDraft(conversationId, "approval-live-retrying", {
+        rows: [{ id: "edited" }],
+      })
+      expect(await store.getReviewDraft("approval-live-retrying")).toEqual({
+        rows: [{ id: "edited" }],
+      })
       await expect(
         liveClient.retryApproval(conversationId, "approval-live-retrying", [])
       ).rejects.toMatchObject({ code: "invalid-request" })

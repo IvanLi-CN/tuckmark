@@ -1148,7 +1148,10 @@ async function readPdf(file: File, limit: number) {
     }
     return `（${headerParts.join("；")}）`
   }
-  const describeBodyTruncation = (retainedBodyChars: number): string[] => {
+  const describeBodyTruncation = (
+    retainedBodyChars: number,
+    previous: readonly string[]
+  ): string[] => {
     const issues: string[] = []
     for (const span of pageSpans) {
       if (retainedBodyChars <= span.start) {
@@ -1156,6 +1159,14 @@ async function readPdf(file: File, limit: number) {
       } else if (span.partial || retainedBodyChars < span.end) {
         issues.push(`第 ${span.page} 页尾部`)
       }
+    }
+    // A shorter header can pull one more character across a page boundary,
+    // flipping whole-page and tail wording back and forth. Keep the
+    // conservative whole-page wording once it was reported.
+    for (const issue of previous) {
+      if (!/^第 \d+ 页$/u.test(issue)) continue
+      const tailIndex = issues.indexOf(`${issue}尾部`)
+      if (tailIndex >= 0) issues[tailIndex] = issue
     }
     return issues
   }
@@ -1167,7 +1178,7 @@ async function readPdf(file: File, limit: number) {
     const retainedBodyChars = capped.truncated
       ? Math.max(0, capped.keptChars - bodyStart)
       : body.length
-    const next = [...baseUnprocessed, ...describeBodyTruncation(retainedBodyChars)]
+    const next = [...baseUnprocessed, ...describeBodyTruncation(retainedBodyChars, unprocessed)]
     const unchanged =
       next.length === unprocessed.length && next.every((item, index) => item === unprocessed[index])
     if (unchanged) {

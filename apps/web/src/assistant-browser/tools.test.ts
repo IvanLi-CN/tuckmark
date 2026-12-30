@@ -960,7 +960,7 @@ describe("browser assistant tools", () => {
       },
     })
 
-    // Retrying the same row id must not force a second inbound write.
+    // Legacy approval-only markers must not force a second inbound write.
     inventoryStore.list.mockResolvedValueOnce([existing])
     inventoryStore.save.mockResolvedValueOnce({
       id: "material-existing",
@@ -970,7 +970,7 @@ describe("browser assistant tools", () => {
     inventoryStore.listAdjustments.mockResolvedValueOnce([
       {
         kind: "in",
-        note: "网表 控制板（审批 approval-1 / 行 c1~edited / 物料 material-existing）",
+        note: "网表 控制板（审批 approval-1 / 物料 material-existing）",
         quantityDelta: 2,
       },
     ])
@@ -1011,6 +1011,7 @@ describe("browser assistant tools", () => {
       input: expect.objectContaining({ kind: "in", quantity: 3 }),
       idempotentInbound: {
         marker: "（审批 approval-1 / 行 c1 /",
+        legacyMarker: "（审批 approval-1 / 物料 ",
         targetQuantity: 5,
       },
     })
@@ -1036,6 +1037,36 @@ describe("browser assistant tools", () => {
     ).rejects.toThrow(/不能减少到/u)
     expect(inventoryStore.adjust).not.toHaveBeenCalled()
     expect(inventoryStore.save).not.toHaveBeenCalled()
+  })
+
+  it("rejects a no-id import when multiple active materials share a name", async () => {
+    inventoryStore.list.mockResolvedValueOnce([
+      { id: "material-dup-1", fullName: "DUP", currentQuantity: 1, archivedAt: null },
+      { id: "material-dup-2", fullName: "DUP", currentQuantity: 2, archivedAt: null },
+    ])
+    inventoryStore.save.mockClear()
+    inventoryStore.adjust.mockClear()
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+    })
+    const execute = tools.inventory_import_materials?.execute as
+      | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
+      | undefined
+    setApprovalVerdicts("call-no-id-dup", [])
+    await expect(
+      execute?.(
+        { source: "订单", items: [{ fullName: "DUP", quantity: 1 }] },
+        { toolCallId: "call-no-id-dup" }
+      )
+    ).rejects.toThrow(/多个同名物料/u)
+    expect(inventoryStore.save).not.toHaveBeenCalled()
+    expect(inventoryStore.adjust).not.toHaveBeenCalled()
   })
 
   it("creates a new draft instead of overwriting an existing draft with the same source and name", async () => {

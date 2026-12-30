@@ -2083,7 +2083,10 @@ export class BrowserAssistantClient implements AssistantClient {
         ) {
           return
         }
-        if (approval.expiresAt <= Date.now()) return
+        const liveRetrying =
+          approval.status === "retrying" &&
+          (this.confirming.has(approvalId) || isRecentRetryClaim(approval))
+        if (approval.expiresAt <= Date.now() && !liveRetrying) return
         await this.store.saveReviewDraft(approvalId, draft)
       })
     this.reviewDraftWrites.set(approvalId, next)

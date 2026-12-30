@@ -320,8 +320,13 @@ function appliedInboundQuantity(
   rowId: string
 ): number {
   const marker = `（审批 ${approvalId} / 行 ${rowId} /`
+  const legacyMarker = `（审批 ${approvalId} / 物料 `
   return adjustments
-    .filter((adjustment) => adjustment.kind === "in" && adjustment.note.includes(marker))
+    .filter(
+      (adjustment) =>
+        adjustment.kind === "in" &&
+        (adjustment.note.includes(marker) || adjustment.note.includes(legacyMarker))
+    )
     .reduce(
       (sum, adjustment) =>
         sum +
@@ -689,15 +694,23 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         const batchId = readInventoryImportBatchId(input) ?? approvalId ?? null
         const existingByName = new Map<
           string,
-          { id: string; fullName: string; archivedAt?: string | null }
+          { id: string; fullName: string; archivedAt?: string | null } | null
         >()
         if (items.some((item) => !item.id)) {
           const materials = await listInventoryMaterials("", { includeArchived: true })
           for (const material of materials) {
             const key = material.fullName.trim()
             const previous = existingByName.get(key)
-            if (!previous || (previous.archivedAt && !material.archivedAt)) {
+            if (previous === undefined) {
               existingByName.set(key, material)
+            } else if (previous === null) {
+            } else if (previous.archivedAt && !material.archivedAt) {
+              existingByName.set(key, material)
+            } else if (!previous.archivedAt && material.archivedAt) {
+            } else {
+              // Two active or two archived rows share this name; linking an
+              // arbitrary one would update the wrong material.
+              existingByName.set(key, null)
             }
           }
         }
@@ -709,6 +722,11 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
             const saveArgs = toInventorySaveArgs(item)
             if (!item.id) {
               const existing = existingByName.get(item.fullName.trim())
+              if (existing === null) {
+                throw new Error(
+                  `库存中存在多个同名物料 ${item.fullName}，无法自动匹配；请提供物料 id。`
+                )
+              }
               if (existing) {
                 if (existing.archivedAt) {
                   throw new Error(
@@ -1044,6 +1062,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
                     ? {
                         idempotentInbound: {
                           marker: `（审批 ${approvalId} / 行 ${row.id} /`,
+                          legacyMarker: `（审批 ${approvalId} / 物料 `,
                           targetQuantity: row.inboundQuantity,
                         },
                       }

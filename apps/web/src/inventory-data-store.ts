@@ -102,6 +102,8 @@ type InventoryAdjustmentIdempotencyOptions = {
   /** Atomically apply only the missing inbound delta for one approval marker. */
   idempotentInbound?: {
     marker: string
+    /** Match legacy approval-only notes written before row-scoped markers. */
+    legacyMarker?: string
     targetQuantity: number
   }
 }
@@ -139,12 +141,13 @@ function planInventoryAdjustment(
     if (input.kind !== "in") {
       throw new Error("idempotentInbound 只能用于入库调整。")
     }
-    const { marker, targetQuantity } = args.idempotentInbound
+    const { marker, legacyMarker, targetQuantity } = args.idempotentInbound
     const matching = adjustments.filter(
       (adjustment) =>
         adjustment.materialId === materialId &&
         adjustment.kind === "in" &&
-        adjustment.note.includes(marker)
+        (adjustment.note.includes(marker) ||
+          (legacyMarker !== undefined && adjustment.note.includes(legacyMarker)))
     )
     const applied = matching.reduce(
       (sum, adjustment) => sum + Math.max(0, adjustment.quantityDelta),

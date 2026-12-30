@@ -67,6 +67,20 @@ describe("assistant PDF partial coverage", () => {
     expect(attachment.text).not.toContain("page 2")
   })
 
+  it("keeps a conservative whole-page report when the header crosses a page boundary", async () => {
+    mocks.getDocumentProxy.mockResolvedValueOnce({ numPages: 2, destroy: mocks.destroy })
+    mocks.extractText.mockImplementation(async (_pdf, options) => ({
+      totalPages: 2,
+      text: (options.pages?.[0] ?? 0) === 1 ? "x".repeat(199_945) : "y".repeat(1_000),
+    }))
+    const attachment = await readAttachment(
+      new File([new Uint8Array([1, 2, 3])], "boundary-flip.pdf", { type: "application/pdf" })
+    )
+    expect(attachment.truncated).toBe(true)
+    expect(attachment.unprocessed).toEqual(["第 2 页"])
+    expect(attachment.text?.length).toBeLessThanOrEqual(200_000)
+  })
+
   it("aborts a stalled page after the per-page timeout and keeps earlier pages", async () => {
     vi.useFakeTimers()
     try {

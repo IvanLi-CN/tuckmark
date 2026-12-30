@@ -28,6 +28,8 @@ import {
 
 const MEMORY_CAPACITY = 2_000
 const SEEN_WEB_EVENT_CAPACITY = 20_000
+const MAX_SEGMENTS_PER_DAY = 20
+const MAX_EVENT_SCAN_BYTES = 32 * 1024 * 1024
 
 export type DevdDiagnosticsServiceOptions = {
   now?: () => number
@@ -250,12 +252,32 @@ export class DevdDiagnosticsService {
       // before returning them through the API.
       merged.set(event.id, sanitizeDiagnosticEvent(event))
     }
-    for (const { name } of await this.listLogFiles()) {
+    const files = (await this.listLogFiles()).sort((left, right) => {
+      const leftDescriptor = parseDiagnosticLogFileName(left.name)
+      const rightDescriptor = parseDiagnosticLogFileName(right.name)
+      if (!leftDescriptor || !rightDescriptor) return 0
+      return (
+        rightDescriptor.dateStamp.localeCompare(leftDescriptor.dateStamp) ||
+        rightDescriptor.segment - leftDescriptor.segment ||
+        rightDescriptor.source.localeCompare(leftDescriptor.source)
+      )
+    })
+    let scannedBytes = 0
+    let scanTruncated = false
+    for (const { name } of files) {
       const descriptor = parseDiagnosticLogFileName(name)
       if (sourceFilter !== "all" && descriptor?.source !== sourceFilter) {
         continue
       }
-      const content = await readFile(path.join(this.logsDirectory, name), "utf8").catch(() => "")
+      const filePath = path.join(this.logsDirectory, name)
+      const info = await stat(filePath).catch(() => null)
+      if (!info) continue
+      if (scannedBytes + info.size > MAX_EVENT_SCAN_BYTES) {
+        scanTruncated = true
+        break
+      }
+      scannedBytes += info.size
+      const content = await readFile(filePath, "utf8").catch(() => "")
       for (const line of content.split("\n")) {
         const trimmed = line.trim()
         if (trimmed.length === 0) {
@@ -279,7 +301,7 @@ export class DevdDiagnosticsService {
         (left, right) =>
           left.timestamp.localeCompare(right.timestamp) || left.id.localeCompare(right.id)
       )
-    const truncated = filtered.length > limit
+    const truncated = filtered.length > limit || scanTruncated
     return {
       events: truncated ? filtered.slice(filtered.length - limit) : filtered,
       total: filtered.length,
@@ -426,7 +448,7 @@ export class DevdDiagnosticsService {
     date: Date,
     incomingBytes: number
   ): Promise<string> {
-    for (let segment = 0; segment < 1_000; segment += 1) {
+    for (let segment = 0; segment < MAX_SEGMENTS_PER_DAY; segment += 1) {
       const filePath = path.join(this.logsDirectory, diagnosticLogFileName(source, date, segment))
       const info = await stat(filePath).catch((error: unknown) => {
         if (isMissingFile(error)) {
