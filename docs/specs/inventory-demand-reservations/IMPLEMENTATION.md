@@ -28,7 +28,7 @@
   - `bun run --filter @tuckmark/server typecheck` → passed
   - `bun run --filter @tuckmark/cli typecheck` → passed
   - `bun run --filter @tuckmark/mcp typecheck` → passed
-  - `bun run --filter @tuckmark/web test -- src/inventory-data-store.test.ts src/workbench-inventory-demands.test.tsx` → 22 tests passed
+  - `bun run --filter @tuckmark/web test -- src/inventory-data-store.test.ts src/workbench-inventory-demands.test.tsx` → 24 tests passed
   - `bun run --filter @tuckmark/web test -- src/workbench-inventory-route.test.tsx` → 8 tests passed
   - `cd packages/server && bun x vitest run src/devd-data-service.test.ts` → 38 tests passed
   - `cd packages/server && bun x vitest run src/devd-data-routes.test.ts` → 2 tests passed

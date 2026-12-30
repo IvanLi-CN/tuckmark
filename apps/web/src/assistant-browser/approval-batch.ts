@@ -10,6 +10,8 @@ const REASON_MAX_LENGTH = 200
 /** One material of an `inventory_import_materials` call, normalized to text. */
 export type InventoryImportItem = {
   readonly id: string | null
+  /** Original 1-based row number when retrying a subset of a batch. */
+  readonly rowIndex: number | null
   readonly fullName: string
   readonly baseName: string
   readonly variantName: string
@@ -87,8 +89,19 @@ export function readInventoryImportItems(input: unknown): InventoryImportItem[] 
     if (!fullName) {
       throw new Error(`第 ${index + 1} 个条目缺少 fullName。`)
     }
+    const rawRowIndex = row.rowIndex
+    let rowIndex: number | null = null
+    if (rawRowIndex !== undefined && rawRowIndex !== null && rawRowIndex !== "") {
+      const parsedRowIndex =
+        typeof rawRowIndex === "number" ? rawRowIndex : Number(String(rawRowIndex).trim())
+      if (!Number.isSafeInteger(parsedRowIndex) || parsedRowIndex < 1) {
+        throw new Error(`第 ${index + 1} 个条目的 rowIndex 必须是正整数。`)
+      }
+      rowIndex = parsedRowIndex
+    }
     return {
       id: readText(row.id) || null,
+      rowIndex,
       fullName,
       baseName: readText(row.baseName),
       variantName: readText(row.variantName),
@@ -294,7 +307,7 @@ export async function runInventoryImport(
             ? "本行未写入。"
             : `本行物料 ${material.id} 已保存，库存调整可能未生效；请先核对物料当前库存，重试该行时带上该物料 id。`
         const batchHint = options?.batchId
-          ? `重试时请在同一批次标识 batchId=${options.batchId} 下提交，已生效的行会自动跳过。`
+          ? `重试时请在同一批次标识 batchId=${options.batchId} 下提交；如只重试部分行，请同时保留原始 rowIndex，已生效的行会自动跳过。`
           : ""
         throw new Error(
           `第 ${index + 1} 行「${row.label}」写入失败：${detail}。` +

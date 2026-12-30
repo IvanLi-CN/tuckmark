@@ -311,6 +311,22 @@ describe("data directory diagnostics persistence", () => {
     expect(written).not.toContain("/Users/")
   })
 
+  it("keeps events emitted before browser-static activation finishes", async () => {
+    const files = new Map<string, string>()
+    const handle = createFakeLogsDirectory(files)
+    const persistence = new DiagnosticsDataDirectoryPersistence({
+      surface: "browser-static",
+      storage: createMemoryStorage({ [DIAGNOSTICS_DATA_DIRECTORY_STORAGE_KEY]: "true" }),
+      loadHandle: async () => createDirectoryRoot(handle),
+      now: () => NOW,
+    })
+    persistence.configure({ surface: "browser-static", mode: "runtime" })
+    persistence.enqueue(createEvent(1))
+    for (let index = 0; index < 12; index += 1) await Promise.resolve()
+    await persistence.flush()
+    expect(files.get("web-20261217.jsonl") ?? "").toContain("event-1")
+  })
+
   it("segments at 5 MB and prunes files older than seven days", async () => {
     const files = new Map<string, string>([
       ["web-20261217.jsonl", "x".repeat(DIAGNOSTIC_LOG_SEGMENT_BYTES)],

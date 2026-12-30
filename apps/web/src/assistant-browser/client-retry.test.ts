@@ -493,6 +493,63 @@ describe("browser assistant netlist retry", () => {
     })
   })
 
+  it("marks an expired retrying approval as expired and clears its review draft", async () => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-retry-expired-claim-${crypto.randomUUID()}`,
+    })
+    const conversationId = "conversation-retry-expired-claim"
+    await store.createConversation({
+      id: conversationId,
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    await store.saveApproval({
+      id: "approval-expired-retrying",
+      conversationId,
+      toolCallId: "call-expired-retrying",
+      toolName: "inventory_netlist_candidates",
+      inputDigest: "sha256:expired-retrying",
+      title: "网表候选审核",
+      summary: "控制板",
+      surface: "browser-static",
+      target: "浏览器本地",
+      status: "retrying",
+      createdAt: 1,
+      expiresAt: Date.now() - 1,
+      result: null,
+      retryingBy: "page-other",
+      retryingAt: Date.now(),
+      batch: null,
+    })
+    await store.saveReviewDraft("approval-expired-retrying", { rows: [] })
+    const expiredClient = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    try {
+      const snapshot = await expiredClient.getSnapshot(conversationId)
+      expect(
+        snapshot.approvals.find((approval) => approval.id === "approval-expired-retrying")?.status
+      ).toBe("expired")
+      expect(await store.getReviewDraft("approval-expired-retrying")).toBeNull()
+      await expect(
+        expiredClient.retryApproval(conversationId, "approval-expired-retrying", [])
+      ).rejects.toMatchObject({ code: "approval-expired" })
+    } finally {
+      expiredClient.close()
+    }
+  })
+
   it("projects an interrupted retry as failed instead of confirmed ok", async () => {
     const store = createBrowserAssistantStore({
       databaseName: `tuckmark-assistant-retry-interrupted-${crypto.randomUUID()}`,

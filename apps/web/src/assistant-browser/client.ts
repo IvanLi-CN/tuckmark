@@ -1169,16 +1169,22 @@ export class BrowserAssistantClient implements AssistantClient {
   ) {
     const now = Date.now()
     return stored.map((approval): AssistantApproval => {
+      const expiredInterruptedRetry =
+        approval.status === "confirmed" && approval.result === null && approval.retried === true
       const expired =
-        approval.expiresAt <= now && (approval.status === "pending" || approval.status === "failed")
+        approval.expiresAt <= now &&
+        (approval.status === "pending" ||
+          approval.status === "failed" ||
+          approval.status === "retrying" ||
+          expiredInterruptedRetry)
       // A retry claim that never produced a result is an interruption, not a
       // confirmation. This also covers rows persisted before claims used the
       // explicit "retrying" status. A recent claim may belong to another live
       // tab, so only stale claims are handed back as retryable failures.
-      const retryingRecent = approval.status === "retrying" && isRecentRetryClaim(approval, now)
+      const retryingRecent =
+        !expired && approval.status === "retrying" && isRecentRetryClaim(approval, now)
       const interruptedRetry =
-        (approval.status === "retrying" && !retryingRecent) ||
-        (approval.status === "confirmed" && approval.result === null && approval.retried === true)
+        !expired && ((approval.status === "retrying" && !retryingRecent) || expiredInterruptedRetry)
       let status: AssistantApproval["status"]
       if (expired) status = "expired"
       else if (interruptedRetry) status = "failed"
@@ -1246,7 +1252,13 @@ export class BrowserAssistantClient implements AssistantClient {
     )
     const expiredReviewable = approvals.filter(
       (approval) =>
-        (approval.status === "pending" || approval.status === "failed") && approval.expiresAt <= now
+        (approval.status === "pending" ||
+          approval.status === "failed" ||
+          approval.status === "retrying" ||
+          (approval.status === "confirmed" &&
+            approval.result === null &&
+            approval.retried === true)) &&
+        approval.expiresAt <= now
     )
     // An expired approval can never be confirmed or retried, so its draft is
     // dead weight in both IndexedDB and localStorage and must not be loaded
@@ -1834,7 +1846,10 @@ export class BrowserAssistantClient implements AssistantClient {
       throw new AssistantClientError("invalid-request", "审批不属于当前会话。", false, 409)
     }
     if (approval.status === "retrying") {
-      if (this.confirming.has(approvalId) || isRecentRetryClaim(approval)) {
+      if (
+        approval.expiresAt > Date.now() &&
+        (this.confirming.has(approvalId) || isRecentRetryClaim(approval))
+      ) {
         throw new AssistantClientError("invalid-request", "该审批正在重试中。", false, 409)
       }
       // A claim left by a page that never settled (reload/crash) is an

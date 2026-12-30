@@ -124,6 +124,46 @@ describe("inventory-data-store", () => {
     expect(adjustments[0]?.note).toBe("补货")
   })
 
+  it("applies an idempotent inbound delta only once per approval marker", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    const material = await saveInventoryMaterial({ fullName: "IDEMPOTENT-PART" })
+    const marker = "（审批 approval-inbound /"
+    const input = {
+      kind: "in" as const,
+      quantity: 5,
+      note: `网表 控制板${marker} 物料 ${material.id}）`,
+      actor: "assistant" as const,
+    }
+    await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input,
+      idempotentInbound: { marker, targetQuantity: 5 },
+    })
+    const reused = await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input,
+      idempotentInbound: { marker, targetQuantity: 5 },
+    })
+    expect(reused.reused).toBe(true)
+    expect((await listInventoryMaterials())[0]?.currentQuantity).toBe(5)
+    expect(await listInventoryAdjustments(material.id)).toHaveLength(1)
+
+    await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input,
+      idempotentInbound: { marker, targetQuantity: 8 },
+    })
+    expect((await listInventoryMaterials())[0]?.currentQuantity).toBe(8)
+    expect(await listInventoryAdjustments(material.id)).toHaveLength(2)
+    await expect(
+      applyInventoryMaterialAdjustment({
+        materialId: material.id,
+        input,
+        idempotentInbound: { marker, targetQuantity: 4 },
+      })
+    ).rejects.toThrow(/不能减少到/u)
+  })
+
   it("preserves device details when a material is later edited", async () => {
     dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
     const created = await saveInventoryMaterial({
@@ -546,6 +586,22 @@ describe("inventory-data-store", () => {
     })
     expect(updated.idempotencyKey).toBe("approval-456")
     expect((await listInventoryDemands())[0]?.idempotencyKey).toBe("approval-456")
+  })
+
+  it("reuses an existing draft by idempotency key inside storage", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    const first = await saveInventoryDemandDraft({
+      name: "幂等需求",
+      idempotencyKey: "approval-race",
+      lines: [{ fullName: "TPS62933DRLR", baseQuantity: 1 }],
+    })
+    const second = await saveInventoryDemandDraft({
+      name: "并发重试",
+      idempotencyKey: "approval-race",
+      lines: [{ fullName: "TPS62933DRLR", baseQuantity: 1 }],
+    })
+    expect(second.id).toBe(first.id)
+    expect(await listInventoryDemands()).toHaveLength(1)
   })
 
   it("preserves demand metadata and source when updating a data-directory draft", async () => {

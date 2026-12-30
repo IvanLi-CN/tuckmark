@@ -198,6 +198,13 @@ describe("DEVD diagnostics service", () => {
       code: "api.request",
       data: { status: 503, path: "/api/data/status" },
     })
+    service.recordRequest({
+      requestId: "sk-live-SECRET123",
+      method: "GET",
+      path: "/api/data/status",
+      status: 200,
+      durationMs: 1,
+    })
     await service.flush()
     const status = await service.status()
     expect(status.degradedReason).not.toBeNull()
@@ -208,6 +215,7 @@ describe("DEVD diagnostics service", () => {
     await service.flush()
     const listed = await service.listEvents({})
     expect(listed.events.some((event) => event.id === recorded?.id)).toBe(true)
+    expect(listed.events.some((event) => event.traceId?.includes("SECRET123"))).toBe(false)
     expect(
       listed.events.filter((event) => event.code === "diagnostics.persist-degraded")
     ).toHaveLength(1)

@@ -574,6 +574,7 @@ export type TemplateDefinition = z.infer<typeof templateSchema>;
 /** Upper bounds for a canvas; keeps previews and saves bounded. */
 export declare const MAX_CANVAS_DIMENSION = 4096;
 export declare const MAX_CANVAS_AREA = 16000000;
+export declare const MAX_PRINT_WIDTH_DOTS = 4096;
 export declare const directCanvasSchema: z.ZodObject<{
     id: z.ZodDefault<z.ZodString>;
     name: z.ZodDefault<z.ZodString>;

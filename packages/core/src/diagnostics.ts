@@ -201,7 +201,7 @@ const ABSOLUTE_PATH_PATTERN = new RegExp(
 )
 const WINDOWS_PATH_PATTERN = /(^|[\s"'(=:,;[])[A-Za-z]:\\[^\s"'()[\]:,;]+/gu
 const URL_IN_TEXT_PATTERN = /\bhttps?:\/\/[^\s"'<>]+/gi
-const FILE_URL_IN_TEXT_PATTERN = /\bfile:\/\/[^\s"'<>]+/gi
+const FILE_URL_IN_TEXT_PATTERN = /\bfile:[^\r\n"'<>]*/gi
 
 export function truncateDiagnosticText(value: string, maxLength = MAX_STRING_LENGTH): string {
   const collapsed = value.replace(/\s+/gu, " ").trim()

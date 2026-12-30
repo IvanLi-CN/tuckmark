@@ -183,6 +183,36 @@ describe("netlist approval helpers", () => {
     ).toThrow(/重复标记/)
   })
 
+  it("marks explicit package clearing for existing-material writes", () => {
+    const toolArgs = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue(),
+    })
+    const resolved = resolveNetlistCandidateVerdicts({
+      toolArgs,
+      materials: [material],
+      verdicts: [
+        {
+          itemId: "c1",
+          decision: "add",
+          reason: null,
+          action: "write-materials",
+          edits: {
+            fullName: "100nF/0402/±10%/50V/X7R",
+            packageName: "",
+            quantity: 1,
+            designators: ["C1"],
+            instances: [{ designator: "C1", packageName: "", quantity: 1 }],
+          },
+        },
+      ],
+    })
+    expect(resolved.selected[0]).toMatchObject({
+      packageName: "",
+      packageNameCleared: true,
+    })
+  })
+
   it("applies per-instance edits and rejects inconsistent designator totals", () => {
     const toolArgs = readNetlistCandidateToolArgs({
       name: "控制板",

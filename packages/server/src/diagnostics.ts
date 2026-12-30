@@ -246,7 +246,9 @@ export class DevdDiagnosticsService {
       if (sourceFilter !== "all" && source !== sourceFilter) {
         continue
       }
-      merged.set(event.id, event)
+      // Memory rows bypass the disk writer's sanitization, so re-sanitize
+      // before returning them through the API.
+      merged.set(event.id, sanitizeDiagnosticEvent(event))
     }
     for (const { name } of await this.listLogFiles()) {
       const descriptor = parseDiagnosticLogFileName(name)

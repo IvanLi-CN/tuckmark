@@ -487,6 +487,16 @@ describe("DEVD diagnostics HTTP contract", () => {
     expect(tooLarge.status).toBe(400)
     expect(await tooLarge.json()).toMatchObject({ code: "batch_too_large" })
 
+    const aboveParserLimit = await fetch(`${baseUrl}/api/diagnostics/events`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        events: [webEvent({ data: { note: "x".repeat(11 * 1024 * 1024) } })],
+      }),
+    })
+    expect(aboveParserLimit.status).toBe(400)
+    expect(await aboveParserLimit.json()).toMatchObject({ code: "batch_too_large" })
+
     const first = await fetch(`${baseUrl}/api/diagnostics/events`, {
       method: "POST",
       headers: { "content-type": "application/json" },

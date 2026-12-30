@@ -21,6 +21,7 @@ import {
   type DirectCanvasPreviewRequest,
   directCanvasSchema,
   isDiagnosticScope,
+  MAX_PRINT_WIDTH_DOTS,
   type PreviewRequest,
   type PrintBatchRequest,
   type PrintByArtifactRequest,
@@ -140,7 +141,7 @@ function resolveBunRuntime(): BunRuntime | undefined {
 
 const previewOptionsSchema = z.object({
   printerDpi: z.number().int().positive().optional(),
-  printWidthDots: z.number().int().positive().optional(),
+  printWidthDots: z.number().int().positive().max(MAX_PRINT_WIDTH_DOTS).optional(),
   threshold: z.number().int().min(0).max(255).optional(),
   xOffsetDots: z.number().int().optional(),
   paperType: z.enum(["continuous", "gap"]).optional(),
@@ -1335,6 +1336,14 @@ export function createApp(
         error.type === "entity.too.large"
       ) {
         recordHandlerFailure(res, error, failureScope, "warn")
+        if (req.path === "/api/diagnostics/events") {
+          res.status(400).json({
+            status: "error",
+            code: "batch_too_large",
+            error: `Diagnostics batches are limited to ${DIAGNOSTICS_BATCH_MAX_BYTES} bytes.`,
+          })
+          return
+        }
         res.status(413).json({
           status: "error",
           code: "payload_too_large",

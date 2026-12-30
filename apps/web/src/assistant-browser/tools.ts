@@ -241,17 +241,32 @@ function importRowNote(
   item: InventoryImportItem,
   index: number,
   batchId: string | null,
-  materialId?: string
+  materialId?: string,
+  options?: { readonly batchSize?: number; readonly includeBatchSize?: boolean }
 ): string {
   const sourceLabel = source?.trim() || "未命名来源"
   const identity = materialId || item.id
+  const rowNumber = item.rowIndex ?? index + 1
   const segments = [
     `${item.fullName} / 数量 ${item.quantity ?? "未指定"}`,
-    `行 ${index + 1}`,
+    `行 ${rowNumber}`,
     ...(identity ? [`物料 ${identity}`] : []),
     ...(batchId ? [`批次 ${batchId}`] : []),
+    ...(options?.includeBatchSize && options.batchSize && options.batchSize > 1
+      ? [`批次行数 ${options.batchSize}`]
+      : []),
   ]
   return `批量导入 ${sourceLabel}（${segments.join(" / ")}）`
+}
+
+function hasDuplicateImportRows(items: readonly InventoryImportItem[]): boolean {
+  const seen = new Set<string>()
+  for (const item of items) {
+    const key = `${item.id ?? ""}\u0000${item.fullName.trim()}\u0000${item.quantity ?? ""}`
+    if (seen.has(key)) return true
+    seen.add(key)
+  }
+  return false
 }
 
 function importRowAlreadyApplied(
@@ -260,11 +275,25 @@ function importRowAlreadyApplied(
   index: number,
   batchId: string | null,
   materialId: string,
-  adjustments: readonly InventoryAdjustment[]
+  adjustments: readonly InventoryAdjustment[],
+  batchSize: number,
+  duplicateRows: boolean
 ): boolean {
   if (!batchId) return false
-  const marker = importRowNote(source, item, index, batchId, materialId)
-  return adjustments.some((adjustment) => adjustment.kind === "in" && adjustment.note === marker)
+  const marker = importRowNote(source, item, index, batchId, materialId, {
+    batchSize,
+    includeBatchSize: duplicateRows && item.rowIndex === null,
+  })
+  return adjustments.some((adjustment) => {
+    if (adjustment.kind !== "in") return false
+    if (adjustment.note === marker) return true
+    if (item.rowIndex === null) return false
+    const normalized = importRowNote(source, item, index, batchId, materialId, {
+      batchSize,
+      includeBatchSize: false,
+    })
+    return adjustment.note?.replace(/ \/ 批次行数 \d+(?=）$)/u, "") === normalized
+  })
 }
 
 function appliedInboundQuantity(
@@ -603,6 +632,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
               type: "object",
               properties: {
                 id: { type: "string" },
+                rowIndex: { type: "integer", minimum: 1 },
                 fullName: { type: "string", minLength: 1 },
                 baseName: { type: "string" },
                 variantName: { type: "string" },
@@ -652,6 +682,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
             }
           }
         }
+        const duplicateRows = hasDuplicateImportRows(items)
         const outcome = await runInventoryImport(
           items,
           verdicts,
@@ -680,14 +711,19 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
             if (item.quantity === null) {
               return material
             }
-            const note = importRowNote(source, item, index, batchId, material.id)
+            const note = importRowNote(source, item, index, batchId, material.id, {
+              batchSize: items.length,
+              includeBatchSize: duplicateRows && item.rowIndex === null,
+            })
             const alreadyApplied = importRowAlreadyApplied(
               source,
               item,
               index,
               batchId,
               material.id,
-              await listInventoryAdjustments(material.id)
+              await listInventoryAdjustments(material.id),
+              items.length,
+              duplicateRows
             )
             if (alreadyApplied) {
               return material
@@ -700,6 +736,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
                 note,
                 actor: "assistant",
               },
+              skipIfNote: note,
             })
             return adjusted.material
           },
@@ -932,10 +969,18 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
                   id: existing.id,
                   fullName: row.fullName,
                   baseName: row.baseName || existing.baseName,
-                  variantName: row.variantName || existing.variantName,
-                  packageName: row.packageName || existing.packageName,
-                  description: row.description || existing.description,
-                  deviceDetails: row.deviceDetails || existing.deviceDetails,
+                  variantName: row.variantNameCleared
+                    ? ""
+                    : row.variantName || existing.variantName,
+                  packageName: row.packageNameCleared
+                    ? ""
+                    : row.packageName || existing.packageName,
+                  description: row.descriptionCleared
+                    ? ""
+                    : row.description || existing.description,
+                  deviceDetails: row.deviceDetailsCleared
+                    ? ""
+                    : row.deviceDetails || existing.deviceDetails,
                   matrixCode: existing.matrixCode,
                   packagingRemark: existing.packagingRemark,
                   labelBindings: existing.labelBindings,
@@ -957,6 +1002,11 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
                 ? appliedInboundQuantity(await listInventoryAdjustments(material.id), approvalId)
                 : 0
               const delta = row.inboundQuantity - applied
+              if (delta < 0) {
+                throw new Error(
+                  `本行已应用入库 ${applied}，不能减少到 ${row.inboundQuantity}；请改用库存调整。`
+                )
+              }
               if (!approvalId || delta > 0) {
                 const adjusted = await applyInventoryMaterialAdjustment({
                   materialId: material.id,
@@ -966,12 +1016,16 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
                     note,
                     actor: "assistant",
                   },
+                  ...(approvalId
+                    ? {
+                        idempotentInbound: {
+                          marker: `（审批 ${approvalId} /`,
+                          targetQuantity: row.inboundQuantity,
+                        },
+                      }
+                    : {}),
                 })
                 material = adjusted.material
-              } else if (delta < 0) {
-                throw new Error(
-                  `本行已应用入库 ${applied}，不能减少到 ${row.inboundQuantity}；请改用库存调整。`
-                )
               }
             }
             saved.push({

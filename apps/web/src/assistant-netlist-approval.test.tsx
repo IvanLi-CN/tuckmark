@@ -133,6 +133,8 @@ type DraftRow = {
     readonly quantity: string
   }[]
   readonly match: AssistantNetlistCandidate["match"]
+  readonly decision: string
+  readonly reason: string
 }
 
 afterEach(() => {
@@ -568,7 +570,7 @@ describe("AssistantNetlistApproval", () => {
     expect(text).toContain("覆盖 3 个候选 / 5 个实例")
   })
 
-  it("falls back safely when a stored match is malformed", async () => {
+  it("recomputes a malformed stored match against current inventory", async () => {
     await render(
       <AssistantNetlistApproval
         batch={batch()}
@@ -601,7 +603,7 @@ describe("AssistantNetlistApproval", () => {
     const nameInput = document.querySelector('input[aria-label="候选 c1 fullName"]')
     if (!(nameInput instanceof HTMLInputElement)) throw new Error("missing name input")
     expect(nameInput.value).toBe("EDITED/0402")
-    expect(document.body.textContent).toContain("库存已有")
+    expect(document.body.textContent).toContain("库存没有")
   })
 
   it("advertises both Control and Meta keyboard shortcuts", async () => {
@@ -865,6 +867,146 @@ describe("AssistantNetlistApproval", () => {
     if (!(instancePackage instanceof HTMLInputElement)) throw new Error("missing package input")
     expect(instancePackage.value).toBe("")
     expect(drafts[drafts.length - 1]?.rows[0]?.instances[0]?.packageName).toBe("")
+  })
+
+  it("restores instance packages when the row package is retyped after clearing", async () => {
+    const drafts: { rows: readonly DraftRow[] }[] = []
+    await render(
+      <AssistantNetlistApproval
+        batch={batch()}
+        onConfirm={vi.fn()}
+        onDraftChange={(draft) => {
+          drafts.push(draft)
+        }}
+      />
+    )
+    const summary = Array.from(document.querySelectorAll("summary")).find((entry) =>
+      entry.textContent?.includes("说明与证据")
+    )
+    if (!summary) throw new Error("missing details summary")
+    await click(summary)
+    const rowPackage = document.querySelector('input[aria-label="候选 c1 封装"]')
+    const instancePackage = document.querySelector('input[aria-label="候选 c1 实例 1 封装"]')
+    if (
+      !(rowPackage instanceof HTMLInputElement) ||
+      !(instancePackage instanceof HTMLInputElement)
+    ) {
+      throw new Error("missing package inputs")
+    }
+    await typeInto(rowPackage, "")
+    await typeInto(rowPackage, "0603")
+    expect(instancePackage.value).toBe("0603")
+    expect(drafts[drafts.length - 1]?.rows[0]?.instances[0]?.packageName).toBe("0603")
+  })
+
+  it("recomputes a restored draft match against the current material snapshot", async () => {
+    const drafts: { rows: readonly DraftRow[] }[] = []
+    await render(
+      <AssistantNetlistApproval
+        batch={batch({
+          materials: [
+            {
+              id: "material-archived",
+              fullName: "10kΩ/0402",
+              baseName: null,
+              packageName: "0402",
+              currentQuantity: 5,
+              archivedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        })}
+        initialDraft={{
+          rows: [
+            {
+              id: "c1",
+              originId: "c1",
+              baseName: "",
+              variantName: "",
+              match: {
+                status: "existing",
+                materialId: "material-1",
+                currentQuantity: 5,
+                packageName: "0402",
+                note: null,
+              },
+              needsAttention: [],
+              evidence: [],
+              fullName: "10kΩ/0402",
+              packageName: "0402",
+              description: "描述A",
+              deviceDetails: "细节A",
+              quantity: "1",
+              designators: "R1",
+              instances: [
+                {
+                  id: "instance-1",
+                  designator: "R1",
+                  partName: "",
+                  value: "10k",
+                  packageName: "0402",
+                  quantity: "1",
+                  evidence: [],
+                },
+              ],
+              inboundQuantity: "",
+              decision: "add",
+              reason: "",
+            },
+          ],
+          partialConfirmed: true,
+        }}
+        onConfirm={vi.fn()}
+        onDraftChange={(draft) => {
+          drafts.push(draft)
+        }}
+      />
+    )
+    expect(drafts[drafts.length - 1]?.rows[0]?.match.status).toBe("ambiguous")
+  })
+
+  it("restores a skipped row with no instances instead of discarding the draft", async () => {
+    const drafts: { rows: readonly DraftRow[] }[] = []
+    await render(
+      <AssistantNetlistApproval
+        batch={batch()}
+        initialDraft={{
+          rows: [
+            {
+              id: "c1",
+              originId: "c1",
+              baseName: "",
+              variantName: "",
+              match: {
+                status: "existing",
+                materialId: "material-1",
+                currentQuantity: 5,
+                packageName: "0402",
+                note: null,
+              },
+              needsAttention: [],
+              evidence: [],
+              fullName: "10kΩ/0402",
+              packageName: "",
+              description: "描述A",
+              deviceDetails: "细节A",
+              quantity: "0",
+              designators: "",
+              instances: [],
+              inboundQuantity: "",
+              decision: "skip",
+              reason: "不需要",
+            },
+          ],
+          partialConfirmed: true,
+        }}
+        onConfirm={vi.fn()}
+        onDraftChange={(draft) => {
+          drafts.push(draft)
+        }}
+      />
+    )
+    expect(drafts[drafts.length - 1]?.rows[0]?.decision).toBe("skip")
+    expect(drafts[drafts.length - 1]?.rows[0]?.reason).toBe("不需要")
   })
 
   it("carries the merged row origin and base/variant metadata when identity switches", async () => {

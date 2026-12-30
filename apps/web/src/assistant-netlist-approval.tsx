@@ -77,39 +77,10 @@ const DECISION_LABELS: Record<AssistantApprovalItemDecision, string> = {
   problem: "有问题",
 }
 
-const DEFAULT_MATCH: AssistantNetlistCandidate["match"] = {
-  status: "new",
-  materialId: null,
-  currentQuantity: null,
-  packageName: null,
-  note: null,
-}
-
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null
-}
-
-function parseMatch(value: unknown): AssistantNetlistCandidate["match"] | null {
-  const record = asRecord(value)
-  if (!record) return null
-  const status = record.status
-  if (status !== "existing" && status !== "new" && status !== "ambiguous") return null
-  const materialId = record.materialId ?? null
-  if (materialId !== null && typeof materialId !== "string") return null
-  const currentQuantity = record.currentQuantity ?? null
-  if (
-    currentQuantity !== null &&
-    (typeof currentQuantity !== "number" || !Number.isFinite(currentQuantity))
-  ) {
-    return null
-  }
-  const packageName = record.packageName ?? null
-  if (packageName !== null && typeof packageName !== "string") return null
-  const note = record.note ?? null
-  if (note !== null && typeof note !== "string") return null
-  return { status, materialId, currentQuantity, packageName, note }
 }
 
 function normalizeNameForComparison(value: string): string {
@@ -463,6 +434,7 @@ function parseStoredReview(
     if (!parsed || typeof parsed !== "object") return null
     if (!Array.isArray(parsed.rows)) return null
     const expected = new Set(batch.items.map((item) => item.id))
+    const materialSnapshot = netlistBatchMatchMaterials(batch)
     const rows = parsed.rows.map((row): EditableCandidate | null => {
       if (typeof row !== "object" || row === null) return null
       const candidate = row as Partial<EditableCandidate>
@@ -528,16 +500,16 @@ function parseStoredReview(
               candidate.packageName,
               []
             )
-      if (instances.length === 0) return null
+      if (instances.length === 0 && candidate.decision === "add") return null
       return {
         id: candidate.id,
         originId,
         baseName: typeof candidate.baseName === "string" ? candidate.baseName : "",
         variantName: typeof candidate.variantName === "string" ? candidate.variantName : "",
-        match:
-          parseMatch(candidate.match) ??
-          parseMatch(batch.items.find((item) => item.id === originId)?.match) ??
-          DEFAULT_MATCH,
+        match: matchNetlistCandidate(
+          { fullName: candidate.fullName, packageName: candidate.packageName },
+          materialSnapshot
+        ),
         needsAttention: reconcileConflictAttention(
           Array.isArray(candidate.needsAttention)
             ? candidate.needsAttention.filter((entry): entry is string => typeof entry === "string")
@@ -710,6 +682,20 @@ export function AssistantNetlistApproval({
             instances: next.instances.map((instance) =>
               instance.packageName.trim().length > 0 ? { ...instance, packageName: "" } : instance
             ),
+          }
+        } else if (
+          patch.packageName !== undefined &&
+          patch.packageName.trim() !== "" &&
+          next.instances.length > 0 &&
+          next.instances.every((instance) => instance.packageName.trim().length === 0)
+        ) {
+          const nextPackage = patch.packageName.trim()
+          next = {
+            ...next,
+            instances: next.instances.map((instance) => ({
+              ...instance,
+              packageName: nextPackage,
+            })),
           }
         }
         return {

@@ -97,6 +97,12 @@ describe("diagnostic sanitization", () => {
     expect(text).not.toContain("/home")
     expect(text).not.toContain("file://")
     expect(text).toContain("[path]")
+    expect(sanitizeDiagnosticText("see file:///Users/owner/My Documents/secret.json")).toBe(
+      "see [path]"
+    )
+    expect(sanitizeDiagnosticText("see file:/Users/owner/My Documents/secret.json")).toBe(
+      "see [path]"
+    )
     expect(
       sanitizeDiagnosticData({ path: "file:///Users/owner/secret.json", status: 200 })
     ).toEqual({ path: "[path]", status: 200 })

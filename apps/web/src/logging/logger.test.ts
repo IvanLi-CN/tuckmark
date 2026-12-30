@@ -52,6 +52,16 @@ describe("diagnostic logger", () => {
     expect(logger.getStatus().persistence).toBe("disabled")
   })
 
+  it("propagates a sink clear failure instead of reporting success", async () => {
+    const sink = {
+      clear: async () => {
+        throw new Error("clear failed")
+      },
+    } as unknown as DiagnosticsIdbSink
+    const logger = new DiagnosticLogger({ sink })
+    await expect(logger.clear()).rejects.toThrow("clear failed")
+  })
+
   it("degrades to memory-only with exactly one warn when persistence fails", async () => {
     const quotaFactory = {
       open() {

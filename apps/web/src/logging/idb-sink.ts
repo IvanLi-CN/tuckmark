@@ -349,8 +349,9 @@ export class DiagnosticsIdbSink {
       this.writtenSincePrune = 0
     } catch (error) {
       this.degrade(classifyDiagnosticsPersistenceFailure(error))
+      this.notify()
+      throw error
     }
-    this.notify()
   }
 
   /** Flush what is pending, then release the connection. */

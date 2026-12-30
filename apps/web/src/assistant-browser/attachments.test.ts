@@ -540,6 +540,9 @@ describe("assistant attachments", () => {
     expect(attachment.truncated).toBe(true)
     expect(attachment.unprocessed).toEqual(["工作表“物料”第 1 行尾部", "工作表“物料”第 2-2 行"])
     expect(attachment.text?.length).toBeLessThanOrEqual(200_000)
+    expect(composeMessageText("", [attachment])).toContain(
+      "未处理：工作表“物料”第 1 行尾部、工作表“物料”第 2-2 行"
+    )
   })
 
   it("aborts oversized EasyEDA netlists at component, group and character budgets", async () => {

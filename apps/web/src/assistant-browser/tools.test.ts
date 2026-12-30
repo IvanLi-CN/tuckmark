@@ -291,6 +291,8 @@ describe("browser assistant tools", () => {
         note: "批量导入 订单数据 (3).xlsx（TPS62933DRLR / 数量 39 / 行 1 / 物料 material-TPS62933DRLR）",
         actor: "assistant",
       },
+      skipIfNote:
+        "批量导入 订单数据 (3).xlsx（TPS62933DRLR / 数量 39 / 行 1 / 物料 material-TPS62933DRLR）",
     })
     expect(result).toMatchObject({
       saved: [{ id: "material-TPS62933DRLR", fullName: "TPS62933DRLR", quantity: 39 }],
@@ -372,6 +374,7 @@ describe("browser assistant tools", () => {
     expect(inventoryStore.adjust).toHaveBeenCalledWith({
       materialId: "material-B",
       input: expect.objectContaining({ kind: "in", quantity: 3 }),
+      skipIfNote: expect.any(String),
     })
     expect(retried).toMatchObject({
       batchId: "approval-import-1",
@@ -424,6 +427,7 @@ describe("browser assistant tools", () => {
     expect(inventoryStore.adjust).toHaveBeenCalledWith({
       materialId: "material-A",
       input: expect.objectContaining({ quantity: 6 }),
+      skipIfNote: expect.any(String),
     })
   })
 
@@ -969,6 +973,10 @@ describe("browser assistant tools", () => {
     expect(inventoryStore.adjust).toHaveBeenCalledWith({
       materialId: "material-existing",
       input: expect.objectContaining({ kind: "in", quantity: 3 }),
+      idempotentInbound: {
+        marker: "（审批 approval-1 /",
+        targetQuantity: 5,
+      },
     })
     expect(updated).toMatchObject({ saved: [{ quantity: 10 }] })
 
@@ -1114,6 +1122,7 @@ describe("browser assistant tools", () => {
         quantity: 5,
         note: expect.stringContaining("批次 batch-new"),
       }),
+      skipIfNote: expect.stringContaining("批次 batch-new"),
     })
   })
 
@@ -1251,6 +1260,70 @@ describe("browser assistant tools", () => {
     const notes = inventoryStore.adjust.mock.calls.map((call) => call[0].input.note ?? "")
     expect(notes[0]).toContain("行 1")
     expect(notes[1]).toContain("行 2")
+  })
+
+  it("does not skip a failed duplicate row when retrying only that row without rowIndex", async () => {
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+      getApprovalId: async () => "approval-dup-retry",
+    })
+    const execute = tools.inventory_import_materials?.execute as
+      | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
+      | undefined
+    inventoryStore.save.mockClear()
+    inventoryStore.adjust.mockClear()
+    inventoryStore.listAdjustments.mockClear()
+    inventoryStore.save.mockResolvedValue({
+      id: "material-A",
+      fullName: "A",
+      currentQuantity: 5,
+    })
+    inventoryStore.listAdjustments.mockResolvedValueOnce([
+      {
+        kind: "in",
+        note: "批量导入 订单（A / 数量 5 / 行 1 / 物料 material-A / 批次 batch-dup / 批次行数 2）",
+        quantityDelta: 5,
+      },
+    ])
+    inventoryStore.adjust.mockResolvedValue({
+      material: { id: "material-A", fullName: "A", currentQuantity: 10 },
+      adjustment: { id: "adjustment-retry" },
+    })
+    setApprovalVerdicts("call-import-subset", [])
+    await execute?.(
+      {
+        source: "订单",
+        batchId: "batch-dup",
+        items: [{ id: "material-A", fullName: "A", quantity: 5 }],
+      },
+      { toolCallId: "call-import-subset" }
+    )
+    expect(inventoryStore.adjust).toHaveBeenCalledTimes(1)
+
+    inventoryStore.adjust.mockClear()
+    inventoryStore.listAdjustments.mockResolvedValueOnce([
+      {
+        kind: "in",
+        note: "批量导入 订单（A / 数量 5 / 行 2 / 物料 material-A / 批次 batch-dup / 批次行数 2）",
+        quantityDelta: 5,
+      },
+    ])
+    setApprovalVerdicts("call-import-subset-row2", [])
+    await execute?.(
+      {
+        source: "订单",
+        batchId: "batch-dup",
+        items: [{ id: "material-A", fullName: "A", quantity: 5, rowIndex: 2 }],
+      },
+      { toolCallId: "call-import-subset-row2" }
+    )
+    expect(inventoryStore.adjust).not.toHaveBeenCalled()
   })
 
   it("reuses a demand draft with the same approval idempotency key", async () => {

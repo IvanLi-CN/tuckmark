@@ -292,6 +292,10 @@ export type ResolvedNetlistCandidate = {
   readonly packageName: string
   readonly description: string
   readonly deviceDetails: string
+  readonly packageNameCleared: boolean
+  readonly descriptionCleared: boolean
+  readonly deviceDetailsCleared: boolean
+  readonly variantNameCleared: boolean
   readonly quantity: number
   readonly designators: readonly string[]
   readonly inboundQuantity: number | null
@@ -568,6 +572,28 @@ export function resolveNetlistCandidateVerdicts(args: {
         packageName,
         description: (edits?.description ?? item.description).trim(),
         deviceDetails: (edits?.deviceDetails ?? item.deviceDetails).trim(),
+        packageNameCleared:
+          packageName === "" &&
+          edits?.packageName !== undefined &&
+          edits.packageName.trim() === "" &&
+          item.packageName.trim() !== "",
+        descriptionCleared:
+          edits?.description !== undefined &&
+          edits.description.trim() === "" &&
+          item.description.trim() !== "",
+        deviceDetailsCleared:
+          edits?.deviceDetails !== undefined &&
+          edits.deviceDetails.trim() === "" &&
+          item.deviceDetails.trim() !== "",
+        variantNameCleared:
+          fullName !== originalFullName &&
+          namesDerivedFromFullName({
+            fullName: originalFullName,
+            baseName: item.baseName,
+            variantName: item.variantName,
+          }) &&
+          explicitVariantName === null &&
+          variantName === "",
         quantity,
         designators,
         inboundQuantity,

@@ -94,6 +94,70 @@ type InventoryPersistence =
       kind: "browser-local"
     }
 
+type InventoryAdjustmentIdempotencyOptions = {
+  /** Reuse an already-applied exact inbound adjustment note (import retries). */
+  skipIfNote?: string
+  /** Atomically apply only the missing inbound delta for one approval marker. */
+  idempotentInbound?: {
+    marker: string
+    targetQuantity: number
+  }
+}
+
+type InventoryAdjustmentPlan =
+  | { kind: "apply"; input: InventoryAdjustmentInput }
+  | { kind: "reuse"; adjustment: InventoryAdjustment }
+
+function normalizeImportAdjustmentNote(note: string): string {
+  return note.replace(/ \/ 批次行数 \d+(?=）$)/u, "")
+}
+
+function planInventoryAdjustment(
+  args: InventoryAdjustmentIdempotencyOptions,
+  materialId: string,
+  input: InventoryAdjustmentInput,
+  adjustments: readonly InventoryAdjustment[]
+): InventoryAdjustmentPlan {
+  if (args.skipIfNote) {
+    const normalizedSkipNote = normalizeImportAdjustmentNote(args.skipIfNote)
+    const existing = adjustments.find(
+      (adjustment) =>
+        adjustment.materialId === materialId &&
+        adjustment.kind === "in" &&
+        (adjustment.note === args.skipIfNote ||
+          normalizeImportAdjustmentNote(adjustment.note) === normalizedSkipNote)
+    )
+    if (existing) return { kind: "reuse", adjustment: existing }
+  }
+  if (args.idempotentInbound) {
+    if (input.kind !== "in") {
+      throw new Error("idempotentInbound 只能用于入库调整。")
+    }
+    const { marker, targetQuantity } = args.idempotentInbound
+    const matching = adjustments.filter(
+      (adjustment) =>
+        adjustment.materialId === materialId &&
+        adjustment.kind === "in" &&
+        adjustment.note.includes(marker)
+    )
+    const applied = matching.reduce(
+      (sum, adjustment) => sum + Math.max(0, adjustment.quantityDelta),
+      0
+    )
+    const delta = targetQuantity - applied
+    if (delta < 0) {
+      throw new Error(`本行已应用入库 ${applied}，不能减少到 ${targetQuantity}；请改用库存调整。`)
+    }
+    if (delta === 0) {
+      const existing = matching[0]
+      if (!existing) throw new Error("找不到已应用的入库调整。")
+      return { kind: "reuse", adjustment: existing }
+    }
+    return { kind: "apply", input: { ...input, quantity: delta } }
+  }
+  return { kind: "apply", input }
+}
+
 async function runInventoryAccess<T>(task: () => Promise<T>): Promise<T> {
   return await getSharedCrossTabCoordinator().runRuntimeMutation(task)
 }
@@ -418,6 +482,10 @@ async function saveInventoryDemandInternal(
       DEMANDS_ROOT,
       parseInventoryDemand
     )
+    if (!args.id && args.idempotencyKey) {
+      const existingByKey = demands.find((demand) => demand.idempotencyKey === args.idempotencyKey)
+      if (existingByKey) return existingByKey
+    }
     const existing = args.id ? (demands.find((demand) => demand.id === args.id) ?? null) : null
     if (args.id && !existing) {
       throw new Error("需求单不存在。")
@@ -450,6 +518,12 @@ async function saveInventoryDemandInternal(
     return next
   }
   const snapshot = readBrowserLocalInventorySnapshot()
+  if (!args.id && args.idempotencyKey) {
+    const existingByKey = snapshot.demands.find(
+      (demand) => demand.idempotencyKey === args.idempotencyKey
+    )
+    if (existingByKey) return existingByKey
+  }
   const existing = args.id
     ? (snapshot.demands.find((demand) => demand.id === args.id) ?? null)
     : null
@@ -885,13 +959,16 @@ async function deleteInventoryMaterialInternal(materialId: string): Promise<void
   await removeEntryIfPresentFromDirectoryHandle(materialsDirectory, `${materialId}.json`)
 }
 
-async function applyInventoryMaterialAdjustmentInternal(args: {
-  materialId: string
-  input: InventoryAdjustmentInput
-}): Promise<{
+async function applyInventoryMaterialAdjustmentInternal(
+  args: {
+    materialId: string
+    input: InventoryAdjustmentInput
+  } & InventoryAdjustmentIdempotencyOptions
+): Promise<{
   material: InventoryMaterial
   adjustment: InventoryAdjustment
   demand?: InventoryDemand
+  reused?: boolean
 }> {
   if (isServerHttpDataSurface()) {
     return await devdDataClient.inventoryCommand("apply-adjustment", args)
@@ -905,7 +982,11 @@ async function applyInventoryMaterialAdjustmentInternal(args: {
       throw new Error("物料不存在。")
     }
     ensureInventoryMaterialActive(material, "调整库存")
-    const input = args.input
+    const plan = planInventoryAdjustment(args, material.id, args.input, snapshot.adjustments)
+    if (plan.kind === "reuse") {
+      return { material, adjustment: plan.adjustment, reused: true }
+    }
+    const input = plan.input
     const linkedDemand =
       input.kind === "out" && input.demandId
         ? (snapshot.demands.find((demand) => demand.id === input.demandId) ?? null)
@@ -941,7 +1022,16 @@ async function applyInventoryMaterialAdjustmentInternal(args: {
     throw new Error("物料不存在。")
   }
   ensureInventoryMaterialActive(material, "调整库存")
-  const input = args.input
+  const adjustments = await readInventoryEntries(
+    persistence.handle,
+    ADJUSTMENTS_ROOT,
+    parseInventoryAdjustment
+  )
+  const plan = planInventoryAdjustment(args, material.id, args.input, adjustments)
+  if (plan.kind === "reuse") {
+    return { material, adjustment: plan.adjustment, reused: true }
+  }
+  const input = plan.input
   const demands = await readInventoryEntries(persistence.handle, DEMANDS_ROOT, parseInventoryDemand)
   const linkedDemand =
     input.kind === "out" && input.demandId
@@ -1088,13 +1178,16 @@ export async function deleteInventoryMaterial(materialId: string): Promise<void>
   await runInventoryAccess(async () => await deleteInventoryMaterialInternal(materialId))
 }
 
-export async function applyInventoryMaterialAdjustment(args: {
-  materialId: string
-  input: InventoryAdjustmentInput
-}): Promise<{
+export async function applyInventoryMaterialAdjustment(
+  args: {
+    materialId: string
+    input: InventoryAdjustmentInput
+  } & InventoryAdjustmentIdempotencyOptions
+): Promise<{
   material: InventoryMaterial
   adjustment: InventoryAdjustment
   demand?: InventoryDemand
+  reused?: boolean
 }> {
   assertDemoWriteAllowed()
   return await runInventoryAccess(async () => await applyInventoryMaterialAdjustmentInternal(args))

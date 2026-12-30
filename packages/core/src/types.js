@@ -2,10 +2,14 @@ import { z } from "zod";
 import { textFontFamilies, textHorizontalAlignments, textVerticalAlignments, } from "./text-layout.js";
 export const paperTypeSchema = z.enum(["continuous", "gap"]);
 export const printStrengthLevelSchema = z.number().int().min(-2).max(2).default(0);
+/** Upper bounds for rendered canvases and safe-text labels. */
+export const MAX_CANVAS_DIMENSION = 4096;
+export const MAX_CANVAS_AREA = 16_000_000;
+export const MAX_PRINT_WIDTH_DOTS = MAX_CANVAS_DIMENSION;
 export const renderOptionsSchema = z.object({
     printerModel: z.string().min(1).default("generic"),
     printerDpi: z.number().int().positive().default(203),
-    printWidthDots: z.number().int().positive().default(384),
+    printWidthDots: z.number().int().positive().max(MAX_PRINT_WIDTH_DOTS).default(384),
     threshold: z.number().int().min(0).max(255).default(150),
     xOffsetDots: z.number().int().default(0),
     yOffsetDots: z.number().int().default(0),
@@ -302,9 +306,6 @@ export const templateSchema = z
     recommendedUse: templateRecommendedUseSchema.optional(),
 })
     .strict();
-/** Upper bounds for a canvas; keeps previews and saves bounded. */
-export const MAX_CANVAS_DIMENSION = 4096;
-export const MAX_CANVAS_AREA = 16_000_000;
 export const directCanvasSchema = z
     .object({
     id: z.string().default("canvas"),

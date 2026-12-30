@@ -567,6 +567,13 @@ const inventoryMutationArgsSchemas = {
   "apply-adjustment": z.object({
     materialId: dataIdentifierSchema,
     input: inventoryAdjustmentInputArgsSchema,
+    skipIfNote: z.string().min(1).optional(),
+    idempotentInbound: z
+      .object({
+        marker: z.string().min(1),
+        targetQuantity: z.number().int().positive(),
+      })
+      .optional(),
   }),
   "save-demand": z.object({
     id: dataIdentifierSchema.optional(),
@@ -1736,79 +1743,131 @@ export class DevdDataService {
     } else if (command === "apply-adjustment") {
       if (!existing) throw new DevdDataNotFoundError("Material was not found.")
       ensureInventoryMaterialActive(existing, "调整库存")
-      const input = args.input as InventoryAdjustmentInput
-      const linkedDemand =
-        input.kind === "out" && input.demandId
-          ? demands.find((demand) => demand.id === input.demandId)
-          : undefined
-      const result = applyInventoryAdjustment({
-        material: existing,
-        input,
-        adjustmentId: `inventory-adjustment-${randomUUID()}`,
-        demands,
-        ...(linkedDemand ? { demand: linkedDemand } : {}),
-      })
-      materials[materials.indexOf(existing)] = result.material
-      adjustments.push(result.adjustment)
-      if (result.demand) {
-        const index = demands.findIndex((demand) => demand.id === result.demand?.id)
-        if (index >= 0) demands[index] = result.demand
+      const materialAdjustments = adjustments.filter(
+        (adjustment) => adjustment.materialId === existing.id
+      )
+      const skipIfNote = typeof args.skipIfNote === "string" ? args.skipIfNote : undefined
+      const normalizeSkipNote = (note: string) => note.replace(/ \/ 批次行数 \d+(?=）$)/u, "")
+      const normalizedSkipNote = skipIfNote ? normalizeSkipNote(skipIfNote) : undefined
+      let reusedAdjustment = skipIfNote
+        ? materialAdjustments.find(
+            (adjustment) =>
+              adjustment.kind === "in" &&
+              (adjustment.note === skipIfNote ||
+                normalizeSkipNote(adjustment.note) === normalizedSkipNote)
+          )
+        : undefined
+      let input = args.input as InventoryAdjustmentInput
+      if (!reusedAdjustment && args.idempotentInbound) {
+        if (input.kind !== "in") {
+          throw new Error("idempotentInbound 只能用于入库调整。")
+        }
+        const marker = String(args.idempotentInbound.marker)
+        const targetQuantity = Number(args.idempotentInbound.targetQuantity)
+        const matching = materialAdjustments.filter(
+          (adjustment) => adjustment.kind === "in" && adjustment.note.includes(marker)
+        )
+        const applied = matching.reduce(
+          (sum, adjustment) => sum + Math.max(0, adjustment.quantityDelta),
+          0
+        )
+        const delta = targetQuantity - applied
+        if (delta < 0) {
+          throw new Error(
+            `本行已应用入库 ${applied}，不能减少到 ${targetQuantity}；请改用库存调整。`
+          )
+        }
+        if (delta === 0) {
+          reusedAdjustment = matching[0]
+          if (!reusedAdjustment) throw new Error("找不到已应用的入库调整。")
+        } else {
+          input = { ...input, quantity: delta }
+        }
       }
-      validateInventoryDemands(materials, demands)
-      data = result
+      if (reusedAdjustment) {
+        data = { material: existing, adjustment: reusedAdjustment, reused: true }
+      } else {
+        const linkedDemand =
+          input.kind === "out" && input.demandId
+            ? demands.find((demand) => demand.id === input.demandId)
+            : undefined
+        const result = applyInventoryAdjustment({
+          material: existing,
+          input,
+          adjustmentId: `inventory-adjustment-${randomUUID()}`,
+          demands,
+          ...(linkedDemand ? { demand: linkedDemand } : {}),
+        })
+        materials[materials.indexOf(existing)] = result.material
+        adjustments.push(result.adjustment)
+        if (result.demand) {
+          const index = demands.findIndex((demand) => demand.id === result.demand?.id)
+          if (index >= 0) demands[index] = result.demand
+        }
+        validateInventoryDemands(materials, demands)
+        data = result
+      }
     } else if (command === "save-demand") {
-      const existingDemand = args.id ? demands.find((demand) => demand.id === args.id) : undefined
-      if (args.id && !existingDemand) {
-        throw new DevdDataNotFoundError("Demand was not found.")
+      const existingByKey =
+        !args.id && args.idempotencyKey
+          ? demands.find((demand) => demand.idempotencyKey === args.idempotencyKey)
+          : undefined
+      if (existingByKey) {
+        data = existingByKey
+      } else {
+        const existingDemand = args.id ? demands.find((demand) => demand.id === args.id) : undefined
+        if (args.id && !existingDemand) {
+          throw new DevdDataNotFoundError("Demand was not found.")
+        }
+        if (
+          existingDemand &&
+          existingDemand.status !== "draft" &&
+          existingDemand.status !== "active"
+        ) {
+          throw new Error("Only draft or active demands can be edited.")
+        }
+        const id = args.id ?? `inventory-demand-${randomUUID()}`
+        const lines = args.lines.map((line: InventoryDemandSaveLineArgs) => ({
+          id: line.id ?? `inventory-demand-line-${randomUUID()}`,
+          materialId: line.materialId ?? null,
+          fullName: line.fullName,
+          packageName: line.packageName,
+          description: line.description,
+          deviceDetails: line.deviceDetails,
+          baseQuantity: line.baseQuantity,
+          quantityOverridden: line.quantityOverridden,
+          requiredQuantity: line.requiredQuantity,
+        }))
+        const demand = existingDemand
+          ? updateInventoryDemand({
+              demand: existingDemand,
+              name: args.name,
+              source: args.source,
+              buildQuantity: args.buildQuantity,
+              lines,
+              materials,
+              demands,
+              actor: args.actor ?? "web",
+              now,
+              confirmReservationRelease: args.confirmReservationRelease,
+            })
+          : createInventoryDemandDraft({
+              id,
+              name: args.name,
+              source: args.source ?? null,
+              ...(args.idempotencyKey ? { idempotencyKey: args.idempotencyKey } : {}),
+              buildQuantity: args.buildQuantity ?? 1,
+              lines,
+              createdAt: now,
+              updatedAt: now,
+            } satisfies InventoryDemandDraftInput)
+        const nextDemands = existingDemand
+          ? demands.map((item) => (item.id === demand.id ? demand : item))
+          : [...demands, demand]
+        validateInventoryDemands(materials, nextDemands)
+        demands.splice(0, demands.length, ...nextDemands)
+        data = demand
       }
-      if (
-        existingDemand &&
-        existingDemand.status !== "draft" &&
-        existingDemand.status !== "active"
-      ) {
-        throw new Error("Only draft or active demands can be edited.")
-      }
-      const id = args.id ?? `inventory-demand-${randomUUID()}`
-      const lines = args.lines.map((line: InventoryDemandSaveLineArgs) => ({
-        id: line.id ?? `inventory-demand-line-${randomUUID()}`,
-        materialId: line.materialId ?? null,
-        fullName: line.fullName,
-        packageName: line.packageName,
-        description: line.description,
-        deviceDetails: line.deviceDetails,
-        baseQuantity: line.baseQuantity,
-        quantityOverridden: line.quantityOverridden,
-        requiredQuantity: line.requiredQuantity,
-      }))
-      const demand = existingDemand
-        ? updateInventoryDemand({
-            demand: existingDemand,
-            name: args.name,
-            source: args.source,
-            buildQuantity: args.buildQuantity,
-            lines,
-            materials,
-            demands,
-            actor: args.actor ?? "web",
-            now,
-            confirmReservationRelease: args.confirmReservationRelease,
-          })
-        : createInventoryDemandDraft({
-            id,
-            name: args.name,
-            source: args.source ?? null,
-            ...(args.idempotencyKey ? { idempotencyKey: args.idempotencyKey } : {}),
-            buildQuantity: args.buildQuantity ?? 1,
-            lines,
-            createdAt: now,
-            updatedAt: now,
-          } satisfies InventoryDemandDraftInput)
-      const nextDemands = existingDemand
-        ? demands.map((item) => (item.id === demand.id ? demand : item))
-        : [...demands, demand]
-      validateInventoryDemands(materials, nextDemands)
-      demands.splice(0, demands.length, ...nextDemands)
-      data = demand
     } else if (command === "delete-demand") {
       const index = demands.findIndex((demand) => demand.id === args.demandId)
       if (index < 0) throw new DevdDataNotFoundError("Demand was not found.")

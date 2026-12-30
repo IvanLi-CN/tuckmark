@@ -7,6 +7,10 @@
  */
 
 import { Inflate } from "fflate"
+import type {
+  extractText as UnpdfExtractText,
+  getDocumentProxy as UnpdfGetDocumentProxy,
+} from "unpdf"
 import type { PDFDocumentProxy } from "unpdf/pdfjs"
 import { NETLIST_MAX_COMPONENTS, NETLIST_MAX_INSTANCES } from "../../../../packages/core/src/web.js"
 import { randomId } from "./ids.js"
@@ -908,8 +912,41 @@ async function releasePdf(pdf: object, timeoutMs: number): Promise<void> {
 
 async function readPdf(file: File, limit: number) {
   const deadline = Date.now() + PDF_TOTAL_TIMEOUT_MS
-  const { extractText, getDocumentProxy } = await import("unpdf")
-  const bytes = new Uint8Array(await file.arrayBuffer())
+  let extractText: typeof UnpdfExtractText
+  let getDocumentProxy: typeof UnpdfGetDocumentProxy
+  try {
+    const unpdf = await raceWithTimeout(
+      import("unpdf"),
+      deadline - Date.now(),
+      () => new PdfTimeoutError("PDF loading timed out")
+    )
+    extractText = unpdf.extractText
+    getDocumentProxy = unpdf.getDocumentProxy
+  } catch (error) {
+    if (error instanceof PdfTimeoutError) {
+      throw new AssistantAttachmentError("PDF 加载超时（超过总时间上限）；请拆分或另存后再试。")
+    }
+    throw new AssistantAttachmentError(
+      `无法解析 PDF：${error instanceof Error ? error.message : "文件已损坏"}`
+    )
+  }
+  let bytes: Uint8Array
+  try {
+    bytes = new Uint8Array(
+      await raceWithTimeout(
+        file.arrayBuffer(),
+        deadline - Date.now(),
+        () => new PdfTimeoutError("PDF loading timed out")
+      )
+    )
+  } catch (error) {
+    if (error instanceof PdfTimeoutError) {
+      throw new AssistantAttachmentError("PDF 加载超时（超过总时间上限）；请拆分或另存后再试。")
+    }
+    throw new AssistantAttachmentError(
+      `无法解析 PDF：${error instanceof Error ? error.message : "文件已损坏"}`
+    )
+  }
   let pdf: PDFDocumentProxy
   let loading: Promise<PDFDocumentProxy> | undefined
   try {
@@ -935,10 +972,11 @@ async function readPdf(file: File, limit: number) {
   }
   const totalPages = pdf.numPages
   const chunks: string[] = []
+  const pageSpans: { page: number; start: number; end: number; partial: boolean }[] = []
+  let bodyChars = 0
   let extracted = 0
   let lastPage = 0
   let stoppedByLimit = false
-  let partialPage = false
   let timedOutPage: number | null = null
   let totalBudgetExceeded = false
   let failedPage: number | null = null
@@ -997,22 +1035,27 @@ async function readPdf(file: File, limit: number) {
         // Keep only the prefix that fits before the cap: the rest of this page
         // is reported as unprocessed instead of being held in memory.
         if (remaining > marker.length + 1) {
-          chunks.push(block.slice(0, remaining))
+          const keptBlock = block.slice(0, remaining)
+          const start = bodyChars + separator
+          chunks.push(keptBlock)
           extracted += remaining + separator
+          bodyChars += keptBlock.length + separator
+          pageSpans.push({ page, start, end: bodyChars, partial: true })
           lastPage = page
-          partialPage = true
         }
         stoppedByLimit = true
         break
       }
+      const start = bodyChars + separator
       chunks.push(block)
       extracted += block.length + separator
+      bodyChars += block.length + separator
+      pageSpans.push({ page, start, end: bodyChars, partial: false })
       lastPage = page
       if (extracted >= limit) {
         // The header is prepended below and does not fit in the remaining
         // budget, so the final cap cuts this page's tail.
         stoppedByLimit = true
-        partialPage = true
         break
       }
     }
@@ -1041,40 +1084,26 @@ async function readPdf(file: File, limit: number) {
       "该 PDF 没有可提取的文本层（可能是扫描件），当前不支持 OCR。"
     )
   }
-  const unprocessed: string[] = []
+  const formatRange = (start: number, end: number) =>
+    start === end ? `第 ${start} 页` : `第 ${start}-${end} 页`
+  const baseUnprocessed: string[] = []
   if (timedOutPage !== null) {
-    unprocessed.push(`第 ${timedOutPage} 页（解析超时）`)
+    baseUnprocessed.push(`第 ${timedOutPage} 页（解析超时）`)
     if (timedOutPage < maxParsedPage) {
-      unprocessed.push(
-        timedOutPage + 1 === maxParsedPage
-          ? `第 ${maxParsedPage} 页`
-          : `第 ${timedOutPage + 1}-${maxParsedPage} 页`
-      )
+      baseUnprocessed.push(formatRange(timedOutPage + 1, maxParsedPage))
     }
   } else if (failedPage !== null) {
-    unprocessed.push(`第 ${failedPage} 页（解析失败）`)
+    baseUnprocessed.push(`第 ${failedPage} 页（解析失败）`)
     if (failedPage < maxParsedPage) {
-      unprocessed.push(
-        failedPage + 1 === maxParsedPage
-          ? `第 ${maxParsedPage} 页`
-          : `第 ${failedPage + 1}-${maxParsedPage} 页`
-      )
+      baseUnprocessed.push(formatRange(failedPage + 1, maxParsedPage))
     }
   } else if (stoppedByLimit && lastPage < maxParsedPage) {
-    unprocessed.push(
-      lastPage + 1 === maxParsedPage
-        ? `第 ${maxParsedPage} 页`
-        : `第 ${lastPage + 1}-${maxParsedPage} 页`
-    )
+    baseUnprocessed.push(formatRange(lastPage + 1, maxParsedPage))
   }
   if (totalPages > PDF_MAX_PAGES) {
-    unprocessed.push(`第 ${PDF_MAX_PAGES + 1}-${totalPages} 页`)
+    baseUnprocessed.push(formatRange(PDF_MAX_PAGES + 1, totalPages))
   }
-  if (stoppedByLimit && partialPage && lastPage > 0) {
-    const tail = `第 ${lastPage} 页尾部`
-    if (!unprocessed.includes(tail)) unprocessed.push(tail)
-  }
-  const buildHeader = () => {
+  const buildHeader = (items: readonly string[]) => {
     const headerParts = [`共 ${totalPages} 页`]
     if (timedOutPage !== null) {
       headerParts.push(
@@ -1090,21 +1119,39 @@ async function readPdf(file: File, limit: number) {
       timedOutPage === null &&
       failedPage === null
     ) {
-      headerParts.push(`仅解析前 ${PDF_MAX_PAGES} 页，未处理：${unprocessed.join("、")}`)
-    } else if (unprocessed.length > 0) {
-      headerParts.push(`未处理：${unprocessed.join("、")}`)
+      headerParts.push(`仅解析前 ${PDF_MAX_PAGES} 页，未处理：${items.join("、")}`)
+    } else if (items.length > 0) {
+      headerParts.push(`未处理：${items.join("、")}`)
     }
     return `（${headerParts.join("；")}）`
   }
-  let header = buildHeader()
-  let capped = capText(`${header}\n${body}`, limit)
-  if (capped.truncated && !stoppedByLimit) {
-    if (lastPage > 0) {
-      unprocessed.push(`第 ${lastPage} 页尾部`)
-    } else {
-      unprocessed.push(`超出 ${limit} 字符上限后的文本`)
+  const describeBodyTruncation = (retainedBodyChars: number): string[] => {
+    const issues: string[] = []
+    for (const span of pageSpans) {
+      if (retainedBodyChars <= span.start) {
+        issues.push(`第 ${span.page} 页`)
+      } else if (span.partial || retainedBodyChars < span.end) {
+        issues.push(`第 ${span.page} 页尾部`)
+      }
     }
-    header = buildHeader()
+    return issues
+  }
+  let unprocessed = [...baseUnprocessed]
+  let header = buildHeader(unprocessed)
+  let capped = capText(`${header}\n${body}`, limit)
+  for (let iteration = 0; iteration < pageSpans.length + 4; iteration += 1) {
+    const bodyStart = header.length + 1
+    const retainedBodyChars = capped.truncated
+      ? Math.max(0, capped.keptChars - bodyStart)
+      : body.length
+    const next = [...baseUnprocessed, ...describeBodyTruncation(retainedBodyChars)]
+    const unchanged =
+      next.length === unprocessed.length && next.every((item, index) => item === unprocessed[index])
+    if (unchanged) {
+      break
+    }
+    unprocessed = next
+    header = buildHeader(unprocessed)
     capped = capText(`${header}\n${body}`, limit)
   }
   return {
@@ -1112,7 +1159,6 @@ async function readPdf(file: File, limit: number) {
     truncated:
       capped.truncated ||
       stoppedByLimit ||
-      partialPage ||
       totalPages > PDF_MAX_PAGES ||
       timedOutPage !== null ||
       failedPage !== null ||
@@ -1210,10 +1256,18 @@ function escapeBody(value: string): string {
   return value.replaceAll("</attachment>", "<\\/attachment>")
 }
 
+function attachmentUnprocessedNote(attachment: AssistantAttachment): string {
+  if (attachment.kind !== "spreadsheet" || !attachment.unprocessed?.length) return ""
+  return `\n未处理：${attachment.unprocessed.join("、")}`
+}
+
 function attachmentBlock(attachment: AssistantAttachment): string {
   const name = escapeAttribute(attachment.name)
   const header = `<attachment name="${name}" type="${attachment.kind}" bytes="${attachment.size}">`
-  const body = attachment.text === null ? "" : `\n${escapeBody(attachment.text)}\n`
+  const body =
+    attachment.text === null
+      ? ""
+      : `\n${escapeBody(`${attachment.text}${attachmentUnprocessedNote(attachment)}`)}\n`
   return `${header}${body}</attachment>`
 }
 
@@ -1300,7 +1354,13 @@ export function splitMessageText(text: string): AssistantMessageSegment[] {
 
 /** Total extracted characters, used to enforce the per-message budget. */
 export function attachmentCharCount(attachments: readonly AssistantAttachment[]): number {
-  return attachments.reduce((total, attachment) => total + (attachment.text?.length ?? 0), 0)
+  return attachments.reduce(
+    (total, attachment) =>
+      total +
+      (attachment.text?.length ?? 0) +
+      (attachment.text === null ? 0 : attachmentUnprocessedNote(attachment).length),
+    0
+  )
 }
 
 /** Tell the model which picked files failed so a partial result is marked partial. */
