@@ -21,6 +21,7 @@ const fakeBunx = `#!/usr/bin/env bash
 set -euo pipefail
 : "\${EDGEONE_TEST_COUNT_FILE:?}"
 : "\${EDGEONE_TEST_CLI_PATH:?}"
+: "\${EDGEONE_TEST_WRAPPER_PATH:?}"
 count=0
 if [[ -s "\${EDGEONE_TEST_COUNT_FILE}" ]]; then
   count="$(<"\${EDGEONE_TEST_COUNT_FILE}")"
@@ -33,11 +34,39 @@ fi
 if [[ -n "\${EDGEONE_TEST_TOKEN_FILE:-}" ]]; then
   printf '%s\\n' "\${EDGEONE_PAGES_API_TOKEN:-}" > "\${EDGEONE_TEST_TOKEN_FILE}"
 fi
+shift
 fail_until="\${EDGEONE_TEST_FAIL_UNTIL:-0}"
 if (( count <= fail_until )); then
   export EDGEONE_TEST_SHOULD_FAIL=1
 fi
-exec node "\${EDGEONE_TEST_CLI_PATH}" "$@"
+exec node "\${EDGEONE_TEST_WRAPPER_PATH}" "$@"
+`
+
+const fakeEdgeOneWrapper = `#!/usr/bin/env node
+"use strict"
+const { execFileSync, spawnSync } = require("node:child_process")
+const fs = require("node:fs")
+const path = require("node:path")
+
+const args = process.argv.slice(2)
+let osArgv = null
+try {
+  osArgv = execFileSync("ps", ["-o", "args=", "-p", String(process.pid)], {
+    encoding: "utf8",
+  }).trim()
+} catch {}
+if (process.env.EDGEONE_TEST_WRAPPER_FILE) {
+  fs.appendFileSync(
+    process.env.EDGEONE_TEST_WRAPPER_FILE,
+    JSON.stringify({ args, osArgv }) + "\\n"
+  )
+}
+const cli = path.join(__dirname, "..", "edgeone-dist", "cli.js")
+const result = spawnSync(process.execPath, [cli, ...args], {
+  stdio: "inherit",
+  env: process.env,
+})
+process.exit(result.status ?? 1)
 `
 
 const fakeEdgeOneCli = `"use strict"
@@ -112,12 +141,14 @@ interface DeployFixture {
   root: string
   site: string
   fakeBunxPath: string
+  fakeWrapperPath: string
   fakeCliPath: string
   failingTeePath: string
   countFile: string
   argsFile: string
   tokenFile: string
   invocationFile: string
+  wrapperFile: string
 }
 
 async function createFixture(): Promise<DeployFixture> {
@@ -126,22 +157,27 @@ async function createFixture(): Promise<DeployFixture> {
   const site = path.join(root, "site")
   await mkdir(site)
   const fakeBunxPath = path.join(root, "fake-edgeone-bunx")
+  const fakeWrapperPath = path.join(root, "fake-edgeone", "edgeone-bin", "edgeone.js")
   const fakeCliPath = path.join(root, "fake-edgeone", "edgeone-dist", "cli.js")
   const failingTeePath = path.join(root, "failing-tee")
   await mkdir(path.dirname(fakeCliPath), { recursive: true })
+  await mkdir(path.dirname(fakeWrapperPath), { recursive: true })
   await writeFile(fakeBunxPath, fakeBunx, { encoding: "utf8", mode: 0o755 })
+  await writeFile(fakeWrapperPath, fakeEdgeOneWrapper, { encoding: "utf8" })
   await writeFile(fakeCliPath, fakeEdgeOneCli, { encoding: "utf8" })
   await writeFile(failingTeePath, failingTee, { encoding: "utf8", mode: 0o755 })
   return {
     root,
     site,
     fakeBunxPath,
+    fakeWrapperPath,
     fakeCliPath,
     failingTeePath,
     countFile: path.join(root, "count"),
     argsFile: path.join(root, "args"),
     tokenFile: path.join(root, "token"),
     invocationFile: path.join(root, "invocations"),
+    wrapperFile: path.join(root, "wrapper-invocations"),
   }
 }
 
@@ -156,7 +192,9 @@ function runDeploy(fixture: DeployFixture, env: Record<string, string> = {}) {
       EDGEONE_TEST_ARGS_FILE: fixture.argsFile,
       EDGEONE_TEST_TOKEN_FILE: fixture.tokenFile,
       EDGEONE_TEST_CLI_PATH: fixture.fakeCliPath,
+      EDGEONE_TEST_WRAPPER_PATH: fixture.fakeWrapperPath,
       EDGEONE_TEST_INVOCATION_FILE: fixture.invocationFile,
+      EDGEONE_TEST_WRAPPER_FILE: fixture.wrapperFile,
       EDGEONE_RETRY_DELAYS_SECONDS: "0 0",
       ...env,
     },
@@ -171,6 +209,11 @@ interface InvocationRecord {
   nodeOptions: string | null
 }
 
+interface WrapperInvocationRecord {
+  args: string[]
+  osArgv: string | null
+}
+
 async function readInvocations(fixture: DeployFixture): Promise<InvocationRecord[]> {
   const raw = await readFile(fixture.invocationFile, "utf8")
   return raw
@@ -178,6 +221,15 @@ async function readInvocations(fixture: DeployFixture): Promise<InvocationRecord
     .split("\n")
     .filter((line) => line.length > 0)
     .map((line) => JSON.parse(line) as InvocationRecord)
+}
+
+async function readWrapperInvocations(fixture: DeployFixture): Promise<WrapperInvocationRecord[]> {
+  const raw = await readFile(fixture.wrapperFile, "utf8")
+  return raw
+    .trim()
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line) as WrapperInvocationRecord)
 }
 
 describe("EdgeOne deploy helper", () => {
@@ -203,6 +255,21 @@ describe("EdgeOne deploy helper", () => {
     expect(invocation?.osArgv).toContain("edgeone-dist/cli.js")
     expect(invocation?.osArgv).not.toContain("test-token")
     expect(invocation?.nodeOptions).toContain("--require")
+
+    const wrapperInvocations = await readWrapperInvocations(fixture)
+    expect(wrapperInvocations).toHaveLength(1)
+    const wrapperInvocation = wrapperInvocations[0]
+    expect(wrapperInvocation?.args).toEqual([
+      "makers",
+      "deploy",
+      fixture.site,
+      "-n",
+      "tuckmark",
+      "-e",
+      "production",
+    ])
+    expect(wrapperInvocation?.osArgv).toContain("edgeone-bin/edgeone.js")
+    expect(wrapperInvocation?.osArgv).not.toContain("test-token")
 
     const preloadMatch = /--require\s+"?([^"\s]*edgeone-token-preload\.cjs)"?/u.exec(
       invocation?.nodeOptions ?? ""
