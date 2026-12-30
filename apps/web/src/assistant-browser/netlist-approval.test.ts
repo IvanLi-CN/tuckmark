@@ -183,10 +183,13 @@ describe("netlist approval helpers", () => {
     ).toThrow(/重复标记/)
   })
 
-  it("marks explicit package clearing for existing-material writes", () => {
+  it("marks explicit package and base name clearing for existing-material writes", () => {
+    const base = packageValue()
     const toolArgs = readNetlistCandidateToolArgs({
       name: "控制板",
-      package: packageValue(),
+      package: packageValue({
+        components: [{ ...base.components[0], baseName: "100nF" }],
+      }),
     })
     const resolved = resolveNetlistCandidateVerdicts({
       toolArgs,
@@ -199,15 +202,17 @@ describe("netlist approval helpers", () => {
           action: "write-materials",
           edits: {
             fullName: "100nF/0402/±10%/50V/X7R",
+            baseName: "",
             packageName: "",
             quantity: 1,
             designators: ["C1"],
-            instances: [{ designator: "C1", packageName: "", quantity: 1 }],
           },
         },
       ],
     })
     expect(resolved.selected[0]).toMatchObject({
+      baseName: "",
+      baseNameCleared: true,
       packageName: "",
       packageNameCleared: true,
     })

@@ -987,7 +987,6 @@ export class BrowserAssistantClient implements AssistantClient {
         const approval = part.approval
         if (!approval) continue
         const approvalId = approval.id
-        this.approvalIdByToolCallId.set(part.toolCallId, approvalId)
         const previous = known.get(approvalId)
         const tool = getToolName(part)
         if (
@@ -1072,6 +1071,15 @@ export class BrowserAssistantClient implements AssistantClient {
             previous?.status === "failed" && previous.result !== null
               ? previous.result
               : (output ?? previous?.result ?? null)
+        }
+        if (
+          status === "pending" ||
+          status === "retrying" ||
+          (status === "confirmed" && result === null)
+        ) {
+          this.approvalIdByToolCallId.set(part.toolCallId, approvalId)
+        } else if (this.approvalIdByToolCallId.get(part.toolCallId) === approvalId) {
+          this.approvalIdByToolCallId.delete(part.toolCallId)
         }
         if (
           part.state === "output-error" &&
@@ -1521,6 +1529,10 @@ export class BrowserAssistantClient implements AssistantClient {
       this.approvalPreviews.delete(approval.id)
       await this.clearReviewDraft(approval.id)
     }
+    const removedApprovalIds = new Set(approvals.map((approval) => approval.id))
+    for (const [toolCallId, approvalId] of this.approvalIdByToolCallId) {
+      if (removedApprovalIds.has(approvalId)) this.approvalIdByToolCallId.delete(toolCallId)
+    }
   }
 
   async clearConversations(): Promise<{ deleted: number }> {
@@ -1534,6 +1546,7 @@ export class BrowserAssistantClient implements AssistantClient {
     }
     this.runtimes.clear()
     this.approvalPreviews.clear()
+    this.approvalIdByToolCallId.clear()
     await Promise.allSettled([...this.reviewDraftWrites.values()])
     clearAllNetlistReviewDrafts()
     return { deleted: await this.store.clearConversations() }
@@ -2019,6 +2032,8 @@ export class BrowserAssistantClient implements AssistantClient {
         })
         this.notify(conversationId)
         throw new AssistantClientError("tool-error", message, false)
+      } finally {
+        this.approvalIdByToolCallId.delete(retryCallId)
       }
       try {
         const settled = await this.store.updateApproval(
@@ -2159,6 +2174,7 @@ export class BrowserAssistantClient implements AssistantClient {
       })
     }
     this.runtimes.clear()
+    this.approvalIdByToolCallId.clear()
     this.store.close()
   }
 }

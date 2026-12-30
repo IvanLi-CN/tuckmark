@@ -110,7 +110,7 @@ describe("assistant attachments", () => {
     expect(attachment.text).toContain("参数未提供 精度/耐压/功率")
   })
 
-  it("groups passives by value, package, tolerance and voltage instead of part number", async () => {
+  it("groups passives by part number before value, package, tolerance and voltage", async () => {
     const enet = JSON.stringify({
       components: {
         a: {
@@ -153,9 +153,11 @@ describe("assistant attachments", () => {
       },
     })
     const attachment = await readAttachment(new File([enet], "board.enet", { type: "" }))
-    expect(attachment.text).toContain("- 100nF/0402/±10%/50V/X7R | 数量 2 | 位号 C1,C11")
     expect(attachment.text).toContain(
-      "参考料号 CL05B104KB54PNC, C307331, GRM155R71H104KE14D, C77020"
+      "- 100nF/0402/±10%/50V/X7R | 数量 1 | 位号 C1 | 参考料号 CL05B104KB54PNC, C307331"
+    )
+    expect(attachment.text).toContain(
+      "- 100nF/0402/±10%/50V/X7R | 数量 1 | 位号 C11 | 参考料号 GRM155R71H104KE14D, C77020"
     )
     expect(attachment.text).toContain("- 100nF/0402/±10%/10V/X7R | 数量 1 | 位号 C20")
     expect(attachment.text).not.toContain("- CL05B104KB54PNC")

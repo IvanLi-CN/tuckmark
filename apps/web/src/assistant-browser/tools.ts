@@ -1015,7 +1015,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
               ? {
                   id: existing.id,
                   fullName: row.fullName,
-                  baseName: row.baseName || existing.baseName,
+                  baseName: row.baseNameCleared ? "" : row.baseName || existing.baseName,
                   variantName: row.variantNameCleared
                     ? ""
                     : row.variantName || existing.variantName,

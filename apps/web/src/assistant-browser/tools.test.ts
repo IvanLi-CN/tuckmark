@@ -883,6 +883,78 @@ describe("browser assistant tools", () => {
     expect(retried).toMatchObject({ saved: [{ quantity: 7 }] })
   })
 
+  it("clears existing material fields when netlist edits explicitly empty them", async () => {
+    const existing = {
+      id: "material-existing",
+      fullName: "10kΩ/0402",
+      baseName: "10kΩ",
+      variantName: "0402",
+      packageName: "0402",
+      description: "厚膜电阻",
+      deviceDetails: "旧说明",
+      currentQuantity: 5,
+      labelBindings: [],
+      archivedAt: null,
+    }
+    const base = netlistPackage()
+    const packageValue = netlistPackage([
+      {
+        ...(base.components[0] as Record<string, unknown>),
+        baseName: "10kΩ",
+        description: "厚膜电阻",
+        deviceDetails: "旧说明",
+      },
+    ])
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+      getApprovalId: async () => "approval-clear",
+    })
+    const execute = tools.inventory_netlist_candidates?.execute as
+      | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
+      | undefined
+    inventoryStore.list.mockResolvedValueOnce([existing])
+    inventoryStore.save.mockResolvedValueOnce({
+      id: "material-existing",
+      fullName: "10kΩ/0402",
+      currentQuantity: 5,
+    })
+    inventoryStore.save.mockClear()
+    setApprovalVerdicts("call-netlist-clear", [
+      {
+        itemId: "c1",
+        decision: "add",
+        reason: null,
+        action: "write-materials",
+        edits: {
+          fullName: "10kΩ/0402",
+          baseName: "",
+          packageName: "",
+          description: "",
+          deviceDetails: "",
+          quantity: 1,
+          designators: ["R1"],
+        },
+      },
+    ])
+    await execute?.({ name: "控制板", package: packageValue }, { toolCallId: "call-netlist-clear" })
+    expect(inventoryStore.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "material-existing",
+        baseName: "",
+        variantName: "0402",
+        packageName: "",
+        description: "",
+        deviceDetails: "",
+      })
+    )
+  })
+
   it("reconciles netlist inbound retries when quantity or row id changes", async () => {
     const existing = {
       id: "material-existing",

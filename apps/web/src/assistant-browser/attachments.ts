@@ -422,6 +422,7 @@ function buildPassiveGroup(args: {
   const key = [
     "passive",
     kind,
+    normalizeSpec(partNumbers[0] ?? ""),
     normalizeSpec(type),
     displayValue,
     normalizeSpec(footprint),

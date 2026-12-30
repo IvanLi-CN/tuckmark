@@ -349,6 +349,8 @@ export type AssistantApprovalAction = "write-materials" | "create-demand"
 
 export type AssistantNetlistCandidateEdit = {
   readonly fullName?: string
+  readonly baseName?: string
+  readonly variantName?: string
   readonly packageName?: string
   readonly description?: string
   readonly deviceDetails?: string

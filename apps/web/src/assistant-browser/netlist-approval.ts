@@ -292,6 +292,7 @@ export type ResolvedNetlistCandidate = {
   readonly packageName: string
   readonly description: string
   readonly deviceDetails: string
+  readonly baseNameCleared: boolean
   readonly packageNameCleared: boolean
   readonly descriptionCleared: boolean
   readonly deviceDetailsCleared: boolean
@@ -522,8 +523,9 @@ export function resolveNetlistCandidateVerdicts(args: {
           ? null
           : positiveInteger(edits.inboundQuantity, `候选 ${rowId} 的入库数量`)
       const packageName =
-        (edits?.packageName ?? item.packageName).trim() ||
-        commonInstanceField(instanceEdits ?? [], "packageName")
+        edits?.packageName !== undefined
+          ? edits.packageName.trim()
+          : item.packageName.trim() || commonInstanceField(instanceEdits ?? [], "packageName")
       const effectiveInstances = instanceEdits ?? item.instances ?? []
       const conflicts = netlistComponentFieldConflicts(packageName, effectiveInstances)
       if (instanceEdits === null && edits?.packageName === undefined) {
@@ -572,6 +574,7 @@ export function resolveNetlistCandidateVerdicts(args: {
         packageName,
         description: (edits?.description ?? item.description).trim(),
         deviceDetails: (edits?.deviceDetails ?? item.deviceDetails).trim(),
+        baseNameCleared: explicitBaseName === "" && item.baseName.trim() !== "",
         packageNameCleared:
           packageName === "" &&
           edits?.packageName !== undefined &&
