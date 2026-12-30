@@ -167,6 +167,42 @@ async function writeZip(
   return filePath
 }
 
+function patchCentralDirectoryOriginalSize(
+  zipBytes: Uint8Array,
+  memberName: string,
+  nextSize: number
+): Uint8Array {
+  const bytes = new Uint8Array(zipBytes)
+  const view = new DataView(bytes.buffer)
+  let eocd = -1
+  for (let index = bytes.length - 22; index >= 0; index -= 1) {
+    if (view.getUint32(index, true) === 0x06054b50) {
+      eocd = index
+      break
+    }
+  }
+  if (eocd < 0) {
+    throw new Error("missing EOCD")
+  }
+  const entryCount = view.getUint16(eocd + 10, true)
+  let offset = view.getUint32(eocd + 16, true)
+  for (let index = 0; index < entryCount; index += 1) {
+    if (view.getUint32(offset, true) !== 0x02014b50) {
+      throw new Error("bad central directory header")
+    }
+    const nameLength = view.getUint16(offset + 28, true)
+    const extraLength = view.getUint16(offset + 30, true)
+    const commentLength = view.getUint16(offset + 32, true)
+    const name = new TextDecoder().decode(bytes.subarray(offset + 46, offset + 46 + nameLength))
+    if (name === memberName) {
+      view.setUint32(offset + 24, nextSize, true)
+      return bytes
+    }
+    offset += 46 + nameLength + extraLength + commentLength
+  }
+  throw new Error(`central directory member not found: ${memberName}`)
+}
+
 async function runDiagnostics(args: string[]) {
   const stdout: string[] = []
   const stderr: string[] = []
@@ -919,6 +955,66 @@ describe("diagnostics manifest", () => {
     expect(result.stderr).toContain("no bundle manifest")
     expect(result.stderr).not.toMatch(/\n\s+at /u)
   })
+
+  it("sanitizes manifest and environment recursively in JSON output", async () => {
+    const dir = await createTempDir()
+    const events = [
+      makeEvent({
+        id: "evt-1",
+        timestamp: "2026-12-17T00:00:00.000Z",
+        level: "info",
+        scope: "app",
+        code: "app.boot",
+      }),
+    ]
+    const manifest = makeManifest(events, {
+      route: "https://user:pass@example.test/system?token=SENTINEL-MANIFEST-QUERY#SENTINEL-HASH",
+      files: [
+        {
+          path: "file:///Users/SENTINEL-MANIFEST-PATH/events.jsonl?token=SENTINEL-FILE-QUERY",
+          bytes: 10,
+        },
+      ],
+      apiKey: "SENTINEL-MANIFEST-KEY",
+    })
+    const environment = makeEnvironment({
+      route: "/data/SENTINEL-ENV-PATH?token=SENTINEL-ENV-QUERY",
+      userAgent: "Bearer SENTINEL-ENV-UA",
+      platform: "sk-SENTINEL-ENV-PLATFORM",
+      nested: { token: "SENTINEL-ENV-NESTED" },
+      fileUrl: "file:///Users/SENTINEL-ENV-FILE/secret.json?token=SENTINEL-FILE-QUERY",
+    })
+    const zipPath = await writeZip(dir, "dirty-metadata.zip", {
+      manifest,
+      environment,
+      events: toJsonl(events),
+    })
+
+    const summaryJson = await runDiagnostics(["summary", "--file", zipPath, "--json"])
+    expect(summaryJson.code).toBe(0)
+    const summary = JSON.parse(summaryJson.stdout) as DiagnosticsSummary
+    expect(summary.manifest?.route).toBe("https://example.test/system")
+    expect(summary.environment?.route).toBe("[path]")
+    expect(summary.environment?.platform).toBe("sk-[redacted]")
+
+    const manifestJson = await runDiagnostics(["manifest", "--file", zipPath, "--json"])
+    expect(manifestJson.code).toBe(0)
+    const output = JSON.parse(manifestJson.stdout) as DiagnosticsManifestOutput
+    expect(output.manifest).not.toHaveProperty("apiKey")
+    expect(output.manifest.files).toEqual([{ path: "[path]", bytes: 10 }])
+    expect(output.environment.route).toBe("[path]")
+    expect(output.environment.userAgent).toBe("credential [redacted]")
+    expect(output.environment.nested).toEqual({})
+    expect(output.environment.fileUrl).toBe("[path]")
+    for (const stdout of [summaryJson.stdout, manifestJson.stdout]) {
+      expect(stdout).not.toContain("SENTINEL")
+      expect(stdout).not.toContain("/workspace")
+      expect(stdout).not.toContain("/data")
+      expect(stdout).not.toContain("/Users")
+      expect(stdout).not.toContain("file://")
+      expect(stdout).not.toContain("user:pass")
+    }
+  })
 })
 
 describe("diagnostics input validation", () => {
@@ -1031,6 +1127,51 @@ describe("diagnostics input validation", () => {
     expect(bomb.code).toBe(1)
     expect(bomb.stderr).toContain("selected members exceed the 20 MB limit")
 
+    const forgedBombBytes = patchCentralDirectoryOriginalSize(
+      zipSync(
+        {
+          "manifest.json": strToU8(JSON.stringify(makeManifest([]))),
+          "environment.json": strToU8(JSON.stringify(makeEnvironment())),
+          "events.jsonl": new Uint8Array(21 * 1024 * 1024),
+        },
+        { level: 0 }
+      ),
+      "events.jsonl",
+      1
+    )
+    const forgedBombPath = path.join(dir, "forged-bomb.zip")
+    await writeFile(forgedBombPath, forgedBombBytes)
+    const forgedBomb = await runDiagnostics(["summary", "--file", forgedBombPath])
+    expect(forgedBomb.code).toBe(1)
+    expect(forgedBomb.stderr).toContain("selected members exceed the 20 MB limit")
+
+    const smallEvents = [
+      makeEvent({
+        id: "evt-1",
+        timestamp: "2026-12-17T00:00:00.000Z",
+        level: "info",
+        scope: "app",
+        code: "app.boot",
+      }),
+    ]
+    const forgedSmallBytes = patchCentralDirectoryOriginalSize(
+      zipSync(
+        {
+          "manifest.json": strToU8(JSON.stringify(makeManifest([]))),
+          "environment.json": strToU8(JSON.stringify(makeEnvironment())),
+          "events.jsonl": strToU8(toJsonl(smallEvents)),
+        },
+        { level: 6 }
+      ),
+      "events.jsonl",
+      1
+    )
+    const forgedSmallPath = path.join(dir, "forged-small.zip")
+    await writeFile(forgedSmallPath, forgedSmallBytes)
+    const forgedSmall = await runDiagnostics(["summary", "--file", forgedSmallPath])
+    expect(forgedSmall.code).toBe(1)
+    expect(forgedSmall.stderr).toContain("size does not match")
+
     const tooManyEventsPath = path.join(dir, "too-many.jsonl")
     const line = JSON.stringify({
       id: "same-id",
@@ -1099,7 +1240,8 @@ describe("diagnostics input validation", () => {
           requestBody: "SENTINEL-BODY",
           content: "SENTINEL-CONTENT",
           nested: { value: "SENTINEL-NESTED" },
-          errorMessage: "failed to read /Users/owner/SENTINEL-PATH/label.json",
+          errorMessage:
+            "failed to read file:///Users/owner/SENTINEL-PATH/label.json?token=SENTINEL-QUERY",
         },
       },
       {
@@ -1132,6 +1274,9 @@ describe("diagnostics input validation", () => {
       "SENTINEL-CONTENT",
       "SENTINEL-NESTED",
       "SENTINEL-PATH",
+      "SENTINEL-FILE-QUERY",
+      "/Users",
+      "file://",
     ]
     const dirtyJsonl = `${dirtyEvents.map((event) => JSON.stringify(event)).join("\n")}\n`
     const rawPath = path.join(dir, "events.jsonl")

@@ -70,6 +70,74 @@ describe("diagnostic sanitization", () => {
     expect(descriptor.errorMessage).toContain("[path]")
   })
 
+  it("redacts absolute paths under common server and workspace roots", () => {
+    const sanitized = sanitizeDiagnosticText(
+      "read /srv/app/secret.json, /data/private/label.csv, /workspace/repo/file.txt and /app/config/settings.json"
+    )
+    expect(sanitized).not.toContain("/srv")
+    expect(sanitized).not.toContain("/data")
+    expect(sanitized).not.toContain("/workspace")
+    expect(sanitized).not.toContain("/app")
+    expect(sanitized).toContain("[path]")
+    expect(sanitizeDiagnosticText("/api/data/status")).toBe("/api/data/status")
+  })
+
+  it("redacts file URLs in values, text, events and error descriptors", () => {
+    expect(sanitizeDiagnosticUrl("file:///Users/owner/secret/label.json?token=leak#frag")).toBe(
+      "[path]"
+    )
+    expect(sanitizeDiagnosticUrl("FILE:///home/owner/secret.txt")).toBe("[path]")
+    expect(sanitizeDiagnosticUrl("redirect file:///Users/owner/secret?token=leak")).toBe(
+      "redirect [path]"
+    )
+    const text = sanitizeDiagnosticText(
+      "read file:///Users/owner/secret/label.json, FILE:///home/owner/secret.txt and file:///C:/Users/owner/secret.csv"
+    )
+    expect(text).not.toContain("/Users")
+    expect(text).not.toContain("/home")
+    expect(text).not.toContain("file://")
+    expect(text).toContain("[path]")
+    expect(sanitizeDiagnosticText("see file:///Users/owner/My Documents/secret.json")).toBe(
+      "see [path]"
+    )
+    expect(sanitizeDiagnosticText("see file:/Users/owner/My Documents/secret.json")).toBe(
+      "see [path]"
+    )
+    expect(sanitizeDiagnosticMessage("/templates?token=SENTINEL")).toBe("/templates")
+    expect(
+      sanitizeDiagnosticData({ errorMessage: "GET /api/data/events?token=SENTINEL failed" })
+    ).toEqual({ errorMessage: "GET /api/data/events failed" })
+    expect(sanitizeDiagnosticMessage("request failed for ?token=SENTINEL")).toBe(
+      "request failed for [redacted]"
+    )
+    expect(sanitizeDiagnosticMessage("/templates#token=SENTINEL")).toBe("/templates")
+    expect(sanitizeDiagnosticMessage("failed at /templates#access_token=SECRET")).toBe(
+      "failed at /templates"
+    )
+    expect(sanitizeDiagnosticMessage("请求/templates?token=SENTINEL失败")).toBe("请求/templates")
+    expect(
+      sanitizeDiagnosticData({ path: "file:///Users/owner/secret.json", status: 200 })
+    ).toEqual({ path: "[path]", status: 200 })
+    expect(
+      describeDiagnosticError(new Error("failed to open file:///Users/owner/secret/label.json"))
+        .errorMessage
+    ).toBe("failed to open [path]")
+    const event = sanitizeDiagnosticEvent({
+      id: "file-url-event",
+      timestamp: "2026-12-17T00:00:00.000Z",
+      level: "warn",
+      scope: "api",
+      code: "api.request",
+      message: "failed file:///Users/owner/secret/label.json",
+      traceId: "file:///home/owner/secret/trace",
+      data: { path: "file:///srv/private/secret.json" },
+    })
+    expect(JSON.stringify(event)).not.toContain("file://")
+    expect(JSON.stringify(event)).not.toContain("/Users")
+    expect(JSON.stringify(event)).not.toContain("/home")
+    expect(JSON.stringify(event)).not.toContain("/srv")
+  })
+
   it("re-applies filters to persisted events before export", () => {
     const event: DiagnosticEvent = {
       id: "event-1",

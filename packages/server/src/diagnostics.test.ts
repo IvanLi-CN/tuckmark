@@ -149,6 +149,79 @@ describe("DEVD diagnostics service", () => {
     await service.shutdown()
   })
 
+  it("rotates the oldest segment at the daily cap without permanently degrading", async () => {
+    const root = await createRoot()
+    const clock = createClock("2026-12-17T10:00:00.000Z")
+    const service = new DevdDiagnosticsService(root, {
+      now: clock.now,
+      segmentBytes: 1,
+    })
+    const event = (index: number) => ({
+      id: `cap-${index}`,
+      timestamp: new Date(clock.now() + index).toISOString(),
+      level: "info" as const,
+      scope: "app" as const,
+      code: "app.boot",
+      message: "boot",
+      traceId: null,
+      data: { surface: "server-http", note: "segment-cap-fixture" },
+    })
+
+    for (let index = 0; index < 21; index += 1) {
+      service.acceptWebEvents([event(index)])
+      await service.flush()
+    }
+    const names = (await readdir(path.join(root, "logs"))).sort()
+    expect(names).toHaveLength(20)
+    expect(await readFile(path.join(root, "logs", "web-20261217.jsonl"), "utf8")).toContain(
+      "cap-20"
+    )
+    service.acceptWebEvents([event(21)])
+    await service.flush()
+    const afterSecondRotation = await Promise.all(
+      (await readdir(path.join(root, "logs"))).map((name) =>
+        readFile(path.join(root, "logs", name), "utf8")
+      )
+    )
+    expect(afterSecondRotation.join("\n")).toContain("cap-20")
+    expect(afterSecondRotation.join("\n")).not.toContain('"cap-1"')
+    expect((await service.status()).degradedReason).toBeNull()
+
+    clock.advance(86_400_000)
+    service.acceptWebEvents([event(22)])
+    await service.flush()
+    expect(await readdir(path.join(root, "logs"))).toContain("web-20261218.jsonl")
+    expect((await service.status()).degradedReason).toBeNull()
+    await service.shutdown()
+  })
+
+  it("reads a bounded tail when the newest log file exceeds the scan budget", async () => {
+    const root = await createRoot()
+    const clock = createClock("2026-12-17T10:00:00.000Z")
+    const writer = new DevdDiagnosticsService(root, { now: clock.now })
+    for (let index = 0; index < 8; index += 1) {
+      writer.record({
+        level: "warn",
+        scope: "api",
+        code: "api.request",
+        message: "request",
+        traceId: `trace-${index}`,
+        data: { method: "GET", path: `/api/data/status/${index}`, status: 503 },
+      })
+    }
+    await writer.flush()
+    await writer.shutdown()
+
+    const reader = new DevdDiagnosticsService(root, {
+      now: clock.now,
+      maxEventScanBytes: 500,
+    })
+    const listed = await reader.listEvents({ limit: 100 })
+    expect(listed.truncated).toBe(true)
+    expect(listed.events.some((item) => item.traceId === "trace-7")).toBe(true)
+    await reader.shutdown()
+  })
+
   it("dedupes browser event ids within the process", async () => {
     const root = await createRoot()
     const service = new DevdDiagnosticsService(root, {
@@ -198,6 +271,13 @@ describe("DEVD diagnostics service", () => {
       code: "api.request",
       data: { status: 503, path: "/api/data/status" },
     })
+    service.recordRequest({
+      requestId: "sk-live-SECRET123",
+      method: "GET",
+      path: "/api/data/status",
+      status: 200,
+      durationMs: 1,
+    })
     await service.flush()
     const status = await service.status()
     expect(status.degradedReason).not.toBeNull()
@@ -208,6 +288,7 @@ describe("DEVD diagnostics service", () => {
     await service.flush()
     const listed = await service.listEvents({})
     expect(listed.events.some((event) => event.id === recorded?.id)).toBe(true)
+    expect(listed.events.some((event) => event.traceId?.includes("SECRET123"))).toBe(false)
     expect(
       listed.events.filter((event) => event.code === "diagnostics.persist-degraded")
     ).toHaveLength(1)
@@ -237,6 +318,51 @@ describe("DEVD diagnostics service", () => {
     expect(status.eventCounts).toEqual({ server: 1, web: 0 })
     expect(status.retainedEventCount).toBe(1)
     expect(JSON.stringify(status)).not.toContain(root)
+    await service.shutdown()
+  })
+
+  it("classifies failures without persisting raw business error messages", async () => {
+    const root = await createRoot()
+    const service = new DevdDiagnosticsService(root, {
+      now: () => Date.parse("2026-12-17T08:00:00Z"),
+    })
+
+    const plain = service.recordFailure({
+      scope: "data-dir",
+      code: "data-dir.error",
+      error: new Error("物料型号 SENTINEL-MATERIAL-NAME 已存在。"),
+      requestId: "trace-failure-0001",
+      data: { stage: "sync", method: "POST", path: "/api/data/inventory/save-material" },
+    })
+    const conflict = Object.assign(
+      new Error("Archive contains duplicate matrix code SENTINEL-MATRIX-CODE"),
+      {
+        name: "DevdDataConflictError",
+        code: "revision_conflict",
+      }
+    )
+    const classified = service.recordFailure({
+      scope: "data-dir",
+      code: "data-dir.error",
+      error: conflict,
+      requestId: "trace-failure-0002",
+    })
+    await service.flush()
+
+    expect(plain?.data).toMatchObject({
+      errorName: "Error",
+      errorMessage: "请求处理失败。",
+      stage: "sync",
+    })
+    expect(classified?.data).toMatchObject({
+      errorName: "DevdDataConflictError",
+      errorCode: "revision_conflict",
+      errorMessage: "数据版本冲突。",
+    })
+    const serialized = JSON.stringify({ plain, classified })
+    expect(serialized).not.toContain("SENTINEL")
+    const logText = await readFile(path.join(root, "logs", "devd-20261217.jsonl"), "utf8")
+    expect(logText).not.toContain("SENTINEL")
     await service.shutdown()
   })
 })

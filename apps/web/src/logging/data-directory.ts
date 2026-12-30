@@ -25,6 +25,7 @@ export const DIAGNOSTICS_DATA_DIRECTORY_STORAGE_KEY = "tuckmark.diagnostics.data
 
 const BATCH_SIZE = 50
 const FLUSH_DELAY_MS = 2_000
+const MAX_BROWSER_SEGMENTS_PER_DAY = 20
 
 export type DiagnosticsDataDirectoryStatus = DiagnosticsSecondaryStatus & {
   readonly surface: AppSurface
@@ -41,6 +42,7 @@ export type DiagnosticsDataDirectoryOptions = {
   onDegraded?: (reason: string) => void
   flushDelayMs?: number
   batchSize?: number
+  segmentBytes?: number
 }
 
 function resolveAmbientSurface(): AppSurface {
@@ -78,6 +80,7 @@ export class DiagnosticsDataDirectoryPersistence {
   private readonly onDegraded: ((reason: string) => void) | undefined
   private readonly flushDelayMs: number
   private readonly batchSize: number
+  private readonly segmentBytes: number
   private readonly listeners = new Set<() => void>()
 
   private surface: AppSurface
@@ -89,6 +92,7 @@ export class DiagnosticsDataDirectoryPersistence {
   private unavailableReason: string | null = null
   private handle: FileSystemDirectoryHandle | null = null
   private buffer: DiagnosticEvent[] = []
+  private pendingActivation: DiagnosticEvent[] = []
   private timer: ReturnType<typeof setTimeout> | null = null
   private flushChain: Promise<void> = Promise.resolve()
   private closed = false
@@ -113,6 +117,7 @@ export class DiagnosticsDataDirectoryPersistence {
     this.onDegraded = options.onDegraded
     this.flushDelayMs = Math.max(0, options.flushDelayMs ?? FLUSH_DELAY_MS)
     this.batchSize = Math.max(1, options.batchSize ?? BATCH_SIZE)
+    this.segmentBytes = Math.max(1, options.segmentBytes ?? DIAGNOSTIC_LOG_SEGMENT_BYTES)
   }
 
   /** Called once at app boot with the resolved surface and runtime mode. */
@@ -123,11 +128,13 @@ export class DiagnosticsDataDirectoryPersistence {
     if (this.demo) {
       // The stored opt-in stays untouched; demo just never honours it.
       this.enabled = false
+      this.pendingActivation = []
       this.applyUnavailable("演示模式不会写入真实数据目录。")
       return
     }
     if (!this.enabled) {
       this.mode = "off"
+      this.pendingActivation = []
       void this.refreshAvailability()
       return
     }
@@ -169,6 +176,11 @@ export class DiagnosticsDataDirectoryPersistence {
     if (this.surface === "server-http") {
       this.available = true
       this.unavailableReason = null
+      if (this.enabled && this.mode === "degraded" && !this.demo) {
+        this.mode = "remote"
+        this.reason = null
+        this.flushPendingActivation()
+      }
       this.notify()
       return
     }
@@ -193,6 +205,7 @@ export class DiagnosticsDataDirectoryPersistence {
     if (this.enabled && this.mode === "degraded" && !this.demo) {
       this.mode = "file"
       this.reason = null
+      this.flushPendingActivation()
     }
     this.notify()
   }
@@ -208,6 +221,7 @@ export class DiagnosticsDataDirectoryPersistence {
       this.mode = "off"
       this.reason = null
       this.buffer = []
+      this.pendingActivation = []
       this.clearTimer()
       this.notify()
       return
@@ -220,6 +234,19 @@ export class DiagnosticsDataDirectoryPersistence {
       return
     }
     if (this.mode !== "remote" && this.mode !== "file") {
+      if (
+        this.enabled &&
+        !this.isDemo() &&
+        this.surface !== "server-http" &&
+        (this.mode === "off" || this.mode === "degraded")
+      ) {
+        // browser-static opt-in activation is asynchronous; keep early boot
+        // events until the directory handle is ready instead of dropping them.
+        this.pendingActivation.push(event)
+        if (this.pendingActivation.length > 200) {
+          this.pendingActivation.splice(0, this.pendingActivation.length - 200)
+        }
+      }
       return
     }
     this.buffer.push(event)
@@ -326,6 +353,7 @@ export class DiagnosticsDataDirectoryPersistence {
       this.reason = null
       this.available = true
       this.unavailableReason = null
+      this.flushPendingActivation()
       this.notify()
       return
     }
@@ -356,6 +384,7 @@ export class DiagnosticsDataDirectoryPersistence {
     }
     this.mode = "file"
     this.reason = null
+    this.flushPendingActivation()
     this.notify()
   }
 
@@ -368,8 +397,19 @@ export class DiagnosticsDataDirectoryPersistence {
     } else {
       this.mode = "off"
       this.reason = null
+      this.pendingActivation = []
     }
     this.notify()
+  }
+
+  private flushPendingActivation(): void {
+    if (this.mode !== "remote" && this.mode !== "file") {
+      return
+    }
+    const pending = this.pendingActivation.splice(0)
+    for (const event of pending) {
+      this.enqueue(event)
+    }
   }
 
   private armTimer(): void {
@@ -430,18 +470,34 @@ export class DiagnosticsDataDirectoryPersistence {
     date: Date,
     incomingBytes: number
   ): Promise<FileSystemFileHandle> {
-    for (let segment = 0; segment < 1_000; segment += 1) {
+    let oldestName: string | null = null
+    let oldestTime = Number.POSITIVE_INFINITY
+    const fullSegments: Array<{ name: string; file: File }> = []
+    for (let segment = 0; segment < MAX_BROWSER_SEGMENTS_PER_DAY; segment += 1) {
       const name = diagnosticLogFileName("web", date, segment)
       const existing = await logs.getFileHandle(name).catch(() => null)
       if (!existing) {
         return await logs.getFileHandle(name, { create: true })
       }
       const file = await existing.getFile()
-      if (file.size === 0 || file.size + incomingBytes <= DIAGNOSTIC_LOG_SEGMENT_BYTES) {
+      if (file.size === 0 || file.size + incomingBytes <= this.segmentBytes) {
         return existing
       }
+      fullSegments.push({ name, file })
     }
-    throw new Error("Diagnostics log segment limit reached.")
+    for (const segment of fullSegments) {
+      const startTime = await readSegmentStartTimestamp(segment.file)
+      const time = startTime ?? segment.file.lastModified
+      if (time < oldestTime) {
+        oldestTime = time
+        oldestName = segment.name
+      }
+    }
+    if (oldestName === null) {
+      throw new Error("Diagnostics log segment rotation failed.")
+    }
+    await logs.removeEntry(oldestName).catch(() => undefined)
+    return await logs.getFileHandle(oldestName, { create: true })
   }
 
   private async pruneOldFiles(logs: FileSystemDirectoryHandle, today: string): Promise<void> {
@@ -492,5 +548,22 @@ export class DiagnosticsDataDirectoryPersistence {
         // A broken subscriber must not break diagnostics.
       }
     }
+  }
+}
+
+async function readSegmentStartTimestamp(file: File): Promise<number | null> {
+  const content = await file
+    .slice(0, 1024)
+    .text()
+    .catch(() => "")
+  const firstLine = content.split("\n").find((line) => line.trim().length > 0)
+  if (!firstLine) return null
+  try {
+    const parsed = JSON.parse(firstLine.trim()) as { timestamp?: unknown }
+    if (typeof parsed.timestamp !== "string") return null
+    const timestamp = Date.parse(parsed.timestamp)
+    return Number.isFinite(timestamp) ? timestamp : null
+  } catch {
+    return null
   }
 }

@@ -247,6 +247,37 @@ describe("data directory diagnostics persistence", () => {
     expect((JSON.parse(String(init.body)) as { events: unknown[] }).events).toHaveLength(50)
   })
 
+  it("restores remote mode when availability refreshes after a degraded batch", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("nope", { status: 503 }))
+      .mockResolvedValue(new Response('{"accepted":1}', { status: 200 }))
+    const persistence = new DiagnosticsDataDirectoryPersistence({
+      surface: "server-http",
+      storage: createMemoryStorage({ [DIAGNOSTICS_DATA_DIRECTORY_STORAGE_KEY]: "true" }),
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      now: () => NOW,
+    })
+    persistence.configure({ surface: "server-http", mode: "runtime" })
+    expect(persistence.status().mode).toBe("remote")
+
+    persistence.enqueue(createEvent(1))
+    await persistence.flush()
+    expect(persistence.status()).toMatchObject({ mode: "degraded", available: true })
+
+    await persistence.refreshAvailability()
+    expect(persistence.status()).toMatchObject({
+      mode: "remote",
+      reason: null,
+      available: true,
+      unavailableReason: null,
+    })
+
+    persistence.enqueue(createEvent(2))
+    await persistence.flush()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it("appends browser-static events to logs/web-YYYYMMDD.jsonl through the handle", async () => {
     const files = new Map<string, string>()
     const handle = createFakeLogsDirectory(files)
@@ -280,6 +311,22 @@ describe("data directory diagnostics persistence", () => {
     expect(written).not.toContain("/Users/")
   })
 
+  it("keeps events emitted before browser-static activation finishes", async () => {
+    const files = new Map<string, string>()
+    const handle = createFakeLogsDirectory(files)
+    const persistence = new DiagnosticsDataDirectoryPersistence({
+      surface: "browser-static",
+      storage: createMemoryStorage({ [DIAGNOSTICS_DATA_DIRECTORY_STORAGE_KEY]: "true" }),
+      loadHandle: async () => createDirectoryRoot(handle),
+      now: () => NOW,
+    })
+    persistence.configure({ surface: "browser-static", mode: "runtime" })
+    persistence.enqueue(createEvent(1))
+    for (let index = 0; index < 12; index += 1) await Promise.resolve()
+    await persistence.flush()
+    expect(files.get("web-20261217.jsonl") ?? "").toContain("event-1")
+  })
+
   it("segments at 5 MB and prunes files older than seven days", async () => {
     const files = new Map<string, string>([
       ["web-20261217.jsonl", "x".repeat(DIAGNOSTIC_LOG_SEGMENT_BYTES)],
@@ -300,6 +347,44 @@ describe("data directory diagnostics persistence", () => {
     expect(files.has("web-20261217-01.jsonl")).toBe(true)
     expect(files.get("web-20261217-01.jsonl")).toContain("event-1")
     expect(files.has("web-20260101.jsonl")).toBe(false)
+  })
+
+  it("caps daily segments and rotates the oldest browser log segment", async () => {
+    const files = new Map<string, string>()
+    for (let segment = 0; segment < 20; segment += 1) {
+      const name =
+        segment === 0
+          ? "web-20261217.jsonl"
+          : `web-20261217-${String(segment).padStart(2, "0")}.jsonl`
+      files.set(
+        name,
+        JSON.stringify(
+          createEvent(segment, { timestamp: new Date(NOW + segment * 100).toISOString() })
+        )
+      )
+    }
+    const handle = createFakeLogsDirectory(files)
+    const persistence = new DiagnosticsDataDirectoryPersistence({
+      surface: "browser-static",
+      storage: createMemoryStorage({ [DIAGNOSTICS_DATA_DIRECTORY_STORAGE_KEY]: "true" }),
+      loadHandle: async () => createDirectoryRoot(handle),
+      now: () => NOW,
+      segmentBytes: 1,
+    })
+    persistence.configure({ surface: "browser-static", mode: "runtime" })
+    await persistence.setEnabled(true)
+    persistence.enqueue(createEvent(1, { timestamp: new Date(NOW + 5_000).toISOString() }))
+    await persistence.flush()
+
+    expect(files.size).toBe(20)
+    expect(files.get("web-20261217.jsonl")).toContain("event-1")
+    expect(files.has("web-20261217-19.jsonl")).toBe(true)
+
+    persistence.enqueue(createEvent(2, { timestamp: new Date(NOW + 5_001).toISOString() }))
+    await persistence.flush()
+    expect(files.get("web-20261217.jsonl")).toContain("event-1")
+    expect(files.get("web-20261217-01.jsonl")).toContain("event-2")
+    expect(files.get("web-20261217-01.jsonl")).not.toContain("event-1")
   })
 
   it("disables the toggle without an attached data directory", async () => {

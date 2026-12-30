@@ -8,6 +8,7 @@
 - 路由错误面板：页面路由加载失败时，错误面板提供「导出诊断包」入口，用于在出错页面直接保存现场。
 - 手动导出是唯一触发方式；导出过程不上传任何内容。
 - 数据目录日志：在 `/system` 打开「数据目录诊断日志」后，DEVD 事件写入 `<dataDir>/logs/devd-YYYYMMDD*.jsonl`，浏览器批次写入 `web-YYYYMMDD*.jsonl`。这些原始 JSONL 文件也可以直接作为 `--file` 输入。
+- DEVD 诊断接口与其余 `/api` 路由一样只接受 loopback + 本地同源请求；不可信跨源请求返回 403。每个响应都会回显 `x-tuckmark-request-id`，畸形或超限的 JSON 请求体也会返回该请求 id 并记录脱敏后的失败元数据。
 
 ## 诊断包与 JSONL 输入
 
@@ -29,8 +30,9 @@ CLI 也支持原始 JSONL 文件，例如单独导出的 `events.jsonl` 或数�
 
 - 不包含 API key、Authorization、Cookie、token、secret 等凭据。
 - 不包含 prompt、模型回复、模板/库存/订单内容、请求/响应正文或请求头。
-- 不包含绝对文件路径；URL 与路径中的 query、fragment、userinfo 会被去除，长字符串会被截断。
+- 不包含绝对文件路径（包括 `/Users`、`/home`、`/srv`、`/data`、`/workspace` 等常见根路径）或 `file://` 本地文件 URL；URL 与路径中的 query、fragment、userinfo 会被去除，长字符串会被截断。
 - 内容或凭据形态的 `data` 键会被丢弃，即使调用点传入。
+- 服务端 `server.error` / `data-dir.error` 只持久化错误类名、机器可读 code 与固定的通用分类消息，不持久化原始 `error.message`，避免物料名称、矩阵码或归档冲突等业务内容进入日志。
 
 诊断包是本地诊断数据：Web 与 CLI 都不会上传、聚合或写入远端存储。分享给他人前请先审阅内容；`tuckmark diagnostics` 只读取显式 `--file` 路径，不读取数据目录，不联系 DEVD 或任何网络服务。
 
@@ -54,13 +56,13 @@ tuckmark diagnostics manifest --file <bundle.zip> [--json]
 
 - 内容以 `PK` ZIP 魔数开头时按 ZIP 处理；`.zip` 扩展名但缺少 ZIP 头会报错；`.jsonl`/`.ndjson` 或首字符为 `{` 的内容按 JSONL 处理；其他文件类型明确拒绝。
 - ZIP 必须包含合法 JSON 对象形式的 `manifest.json`（`schema === "tuckmark.diagnostics-bundle.v1"`）、`environment.json`（`schema === "tuckmark.diagnostics-environment.v1"`）与 `events.jsonl`；`server-events.jsonl` 可选；其他成员忽略且不解压到磁盘。
-- 大小上限：输入文件最大 50 MB；ZIP 选中成员解压后总大小最大 20 MB；事件数最大 100000。超限或 zip-bomb 形态会被拒绝。
+- 大小上限：输入文件最大 50 MB；ZIP 选中成员解压后总大小最大 20 MB；事件数最大 100000。超限或 zip-bomb 形态会被拒绝。ZIP 解析同时校验 central directory 与流式解压的实际字节数：伪造 `originalSize`、声明大小与实际解压大小不一致或实际输出超限都会以非法/过大 ZIP 拒绝。
 - JSONL 空行忽略；畸形、撕裂或不符合事件合同的整行跳过并计入 `skippedLines`。若某个 JSONL 文件产生零条有效事件且存在畸形行，命令以非零退出码失败。
 - ZIP 与 JSONL 均合并 `events.jsonl` 与可选 `server-events.jsonl`，按事件 id 去重（保留首次出现，浏览器事件先于服务端事件），再按 `timestamp` 升序、同时间按 `id` 升序排序。
 
 ### `summary`
 
-打印 manifest/environment 摘要、level/scope 计数、首末事件时间、跳过行数与分组问题。`error` 与 `warn` 分组分别按 `code`、`scope` 聚合（组内保留 `level` 字段），包含每组数量、首次/末次时间与最新脱敏消息；两类分组各自仅显示前 20 组（按数量降序、最近时间降序）并分别报告被省略的组数。`--json` 输出与文本同源的结构化数据。
+打印 manifest/environment 摘要、level/scope 计数、首末事件时间、跳过行数与分组问题。`error` 与 `warn` 分组分别按 `code`、`scope` 聚合（组内保留 `level` 字段），包含每组数量、首次/末次时间与最新脱敏消息；两类分组各自仅显示前 20 组（按数量降序、最近时间降序）并分别报告被省略的组数。`--json` 输出与文本同源的结构化数据；`manifest` 与 `environment` 在 JSON 输出前会递归脱敏（凭据、URL query/fragment/userinfo、绝对路径、`file://` 本地文件 URL，以及被拒绝的内容/凭据键会被丢弃）。
 
 文本输出示例：
 
@@ -231,7 +233,7 @@ Warnings: 1 group(s) total, showing 1 (limit 20)
 }
 ```
 
-`manifest` 与 `environment` 是对应成员的完整 JSON 对象。对原始 JSONL 调用 `manifest` 会失败：原始日志没有 manifest/environment，应改用 `summary` 或 `query`。
+`manifest` 与 `environment` 是对应成员经递归脱敏后的 JSON 对象。对原始 JSONL 调用 `manifest` 会失败：原始日志没有 manifest/environment，应改用 `summary` 或 `query`。
 
 ### 退出码与 `--json`
 

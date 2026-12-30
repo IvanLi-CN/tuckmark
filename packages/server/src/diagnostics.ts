@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { appendFile, mkdir, readdir, readFile, stat, unlink } from "node:fs/promises"
+import { appendFile, mkdir, open, readdir, readFile, stat, unlink } from "node:fs/promises"
 import path from "node:path"
 import {
   DIAGNOSTIC_CODES,
@@ -28,6 +28,8 @@ import {
 
 const MEMORY_CAPACITY = 2_000
 const SEEN_WEB_EVENT_CAPACITY = 20_000
+const MAX_SEGMENTS_PER_DAY = 20
+const MAX_EVENT_SCAN_BYTES = 32 * 1024 * 1024
 
 export type DevdDiagnosticsServiceOptions = {
   now?: () => number
@@ -38,6 +40,8 @@ export type DevdDiagnosticsServiceOptions = {
   retentionDays?: number
   /** Minimum level recorded; `info` keeps successful request noise out. */
   minimumLevel?: DiagnosticLevel
+  /** Maximum bytes read across log files for one listEvents query. */
+  maxEventScanBytes?: number
 }
 
 export type DevdDiagnosticsFileInfo = {
@@ -119,6 +123,7 @@ export class DevdDiagnosticsService {
   private readonly segmentBytes: number
   private readonly retentionDays: number
   private readonly minimumLevel: DiagnosticLevel
+  private readonly maxEventScanBytes: number
   private readonly logsDirectory: string
   private readonly memory: Array<{
     readonly source: DiagnosticLogSource
@@ -142,6 +147,7 @@ export class DevdDiagnosticsService {
     this.segmentBytes = Math.max(1, options.segmentBytes ?? DIAGNOSTIC_LOG_SEGMENT_BYTES)
     this.retentionDays = Math.max(1, options.retentionDays ?? DIAGNOSTIC_LOG_RETENTION_DAYS)
     this.minimumLevel = options.minimumLevel ?? "info"
+    this.maxEventScanBytes = Math.max(1, options.maxEventScanBytes ?? MAX_EVENT_SCAN_BYTES)
     this.logsDirectory = path.join(dataDir, DIAGNOSTICS_LOG_DIR)
   }
 
@@ -246,14 +252,64 @@ export class DevdDiagnosticsService {
       if (sourceFilter !== "all" && source !== sourceFilter) {
         continue
       }
-      merged.set(event.id, event)
+      // Memory rows bypass the disk writer's sanitization, so re-sanitize
+      // before returning them through the API.
+      merged.set(event.id, sanitizeDiagnosticEvent(event))
     }
-    for (const { name } of await this.listLogFiles()) {
+    const files = (
+      await Promise.all(
+        (
+          await this.listLogFiles()
+        ).map(async ({ name }) => {
+          const info = await stat(path.join(this.logsDirectory, name)).catch(() => null)
+          if (!info) return null
+          return { name, size: info.size, mtimeMs: info.mtimeMs }
+        })
+      )
+    )
+      .filter((file): file is { name: string; size: number; mtimeMs: number } => file !== null)
+      .sort((left, right) => {
+        const byMtime = right.mtimeMs - left.mtimeMs
+        if (byMtime !== 0) return byMtime
+        const leftDescriptor = parseDiagnosticLogFileName(left.name)
+        const rightDescriptor = parseDiagnosticLogFileName(right.name)
+        if (!leftDescriptor || !rightDescriptor) return 0
+        return (
+          rightDescriptor.dateStamp.localeCompare(leftDescriptor.dateStamp) ||
+          rightDescriptor.segment - leftDescriptor.segment ||
+          rightDescriptor.source.localeCompare(leftDescriptor.source)
+        )
+      })
+    let scannedBytes = 0
+    let scanTruncated = false
+    for (const { name, size } of files) {
       const descriptor = parseDiagnosticLogFileName(name)
       if (sourceFilter !== "all" && descriptor?.source !== sourceFilter) {
         continue
       }
-      const content = await readFile(path.join(this.logsDirectory, name), "utf8").catch(() => "")
+      const remaining = this.maxEventScanBytes - scannedBytes
+      if (remaining <= 0) {
+        scanTruncated = true
+        break
+      }
+      const filePath = path.join(this.logsDirectory, name)
+      let content: string
+      if (size > remaining) {
+        scanTruncated = true
+        const offset = size - remaining
+        const readOffset = offset > 0 ? offset - 1 : 0
+        content = await readLogSlice(filePath, readOffset, remaining + (offset > 0 ? 1 : 0)).catch(
+          () => ""
+        )
+        scannedBytes = this.maxEventScanBytes
+        if (offset > 0) {
+          const newline = content.indexOf("\n")
+          content = newline >= 0 ? content.slice(newline + 1) : ""
+        }
+      } else {
+        scannedBytes += size
+        content = await readFile(filePath, "utf8").catch(() => "")
+      }
       for (const line of content.split("\n")) {
         const trimmed = line.trim()
         if (trimmed.length === 0) {
@@ -270,6 +326,7 @@ export class DevdDiagnosticsService {
           merged.set(event.id, event)
         }
       }
+      if (scanTruncated) break
     }
     const filtered = [...merged.values()]
       .filter((event) => since === null || Date.parse(event.timestamp) >= since)
@@ -277,7 +334,7 @@ export class DevdDiagnosticsService {
         (left, right) =>
           left.timestamp.localeCompare(right.timestamp) || left.id.localeCompare(right.id)
       )
-    const truncated = filtered.length > limit
+    const truncated = filtered.length > limit || scanTruncated
     return {
       events: truncated ? filtered.slice(filtered.length - limit) : filtered,
       total: filtered.length,
@@ -424,7 +481,8 @@ export class DevdDiagnosticsService {
     date: Date,
     incomingBytes: number
   ): Promise<string> {
-    for (let segment = 0; segment < 1_000; segment += 1) {
+    const fullSegments: Array<{ filePath: string; mtimeMs: number }> = []
+    for (let segment = 0; segment < MAX_SEGMENTS_PER_DAY; segment += 1) {
       const filePath = path.join(this.logsDirectory, diagnosticLogFileName(source, date, segment))
       const info = await stat(filePath).catch((error: unknown) => {
         if (isMissingFile(error)) {
@@ -436,11 +494,28 @@ export class DevdDiagnosticsService {
         return filePath
       }
       if (info.size > 0 && info.size + incomingBytes > this.segmentBytes) {
+        fullSegments.push({ filePath, mtimeMs: info.mtimeMs })
         continue
       }
       return filePath
     }
-    throw new Error("Diagnostics log segment limit reached.")
+    let oldestPath: string | null = null
+    let oldestTime = Number.POSITIVE_INFINITY
+    for (const segment of fullSegments) {
+      const startTime = await readSegmentStartTimestamp(segment.filePath)
+      const time = startTime ?? segment.mtimeMs
+      if (time < oldestTime) {
+        oldestTime = time
+        oldestPath = segment.filePath
+      }
+    }
+    if (oldestPath === null) {
+      throw new Error("Diagnostics log segment rotation failed.")
+    }
+    await unlink(oldestPath).catch((error: unknown) => {
+      if (!isMissingFile(error)) throw error
+    })
+    return oldestPath
   }
 
   private async listLogFiles(): Promise<DevdDiagnosticsFileInfo[]> {
@@ -523,6 +598,31 @@ function isMissingFile(error: unknown): boolean {
     "code" in error &&
     (error as NodeJS.ErrnoException).code === "ENOENT"
   )
+}
+
+async function readLogSlice(filePath: string, offset: number, length: number): Promise<string> {
+  const handle = await open(filePath, "r")
+  try {
+    const buffer = Buffer.alloc(length)
+    const { bytesRead } = await handle.read(buffer, 0, length, offset)
+    return buffer.subarray(0, bytesRead).toString("utf8")
+  } finally {
+    await handle.close()
+  }
+}
+
+async function readSegmentStartTimestamp(filePath: string): Promise<number | null> {
+  const content = await readLogSlice(filePath, 0, 1024).catch(() => "")
+  const firstLine = content.split("\n").find((line) => line.trim().length > 0)
+  if (!firstLine) return null
+  try {
+    const event = parseDiagnosticEvent(JSON.parse(firstLine.trim()))
+    if (!event) return null
+    const timestamp = Date.parse(event.timestamp)
+    return Number.isFinite(timestamp) ? timestamp : null
+  } catch {
+    return null
+  }
 }
 
 const SAFE_ERROR_NAMES: Readonly<Record<string, true>> = {
