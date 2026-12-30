@@ -30,7 +30,7 @@
   - `bunx vitest run src/assistant-browser/attachments.test.ts src/assistant-browser/attachments-pdf.test.ts src/assistant-browser/netlist-approval.test.ts src/assistant-netlist-approval.test.tsx src/components/ui/combobox.test.tsx` → 84 tests passed
   - `bunx vitest run src/assistant-approval-card.test.tsx src/assistant-panel.test.tsx` → 47 tests passed
   - `bun run --filter @tuckmark/web test -- src/assistant-browser/attachments.test.ts src/assistant-browser/tools.test.ts src/assistant-browser/netlist-approval.test.ts src/assistant-approval-card.test.tsx` → 通过
-  - `bun run --filter @tuckmark/web test` → 739 tests passed
+  - `bun run --filter @tuckmark/web test` → 741 tests passed
   - `bun run --filter @tuckmark/web build:storybook` → 构建成功（含 Netlist candidate review 故事）
 - Rollout facts:
   - 附件白名单包含 `.net`、`.enet`、`.cir`、`.sp`、`.spice`、`.xml`、`.json`、`.txt`、`.csv`、`.tsv`、`.xlsx`、`.xlsm`、`.pdf`、`.png`、`.jpg`、`.jpeg`、`.webp`、`.gif`；`.enet` 解析 EasyEDA `components[].props`，按值/封装/精度/耐压/功率/温漂/介质等参数归一化合并，名称使用斜杠分隔关键参数。

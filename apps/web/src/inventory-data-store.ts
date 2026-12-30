@@ -122,7 +122,7 @@ function planInventoryAdjustment(
   input: InventoryAdjustmentInput,
   adjustments: readonly InventoryAdjustment[]
 ): InventoryAdjustmentPlan {
-  if (args.skipIfNote) {
+  if (args.skipIfNote && input.kind === "in") {
     const allowNormalized = args.skipIfNoteMatch === "normalized"
     const normalizedSkipNote = allowNormalized
       ? normalizeImportAdjustmentNote(args.skipIfNote)

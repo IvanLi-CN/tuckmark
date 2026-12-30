@@ -163,6 +163,21 @@ describe("assistant attachments", () => {
     expect(attachment.text).not.toContain("- CL05B104KB54PNC")
   })
 
+  it("reports malformed EasyEDA components instead of silently dropping them", async () => {
+    const enet = JSON.stringify({
+      components: {
+        a: { props: { Designator: "R1", Value: "10K", FootprintName: "R0402" } },
+        b: {},
+        c: { props: {} },
+      },
+    })
+    const attachment = await readAttachment(new File([enet], "broken.enet", { type: "" }))
+    expect(attachment.text).toContain("- 10kΩ/R0402 | 数量 1 | 位号 R1")
+    expect(attachment.text).toContain("未处理：第 2 个器件缺少 props、第 3 个器件缺少型号/值")
+    expect(attachment.truncated).toBe(true)
+    expect(attachment.unprocessed).toEqual(["第 2 个器件缺少 props", "第 3 个器件缺少型号/值"])
+  })
+
   it("promotes resistor and inductor key specs into the component name", async () => {
     const enet = JSON.stringify({
       components: {

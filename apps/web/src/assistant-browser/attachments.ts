@@ -463,7 +463,12 @@ function formatGroupLine(group: NetlistGroup): string {
   return parts.join(" | ")
 }
 
-function formatEasyEdaNetlist(raw: string, limit: number): string | null {
+type FormattedEasyEdaNetlist = {
+  readonly text: string
+  readonly unprocessed: readonly string[]
+}
+
+function formatEasyEdaNetlist(raw: string, limit: number): FormattedEasyEdaNetlist | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -483,6 +488,7 @@ function formatEasyEdaNetlist(raw: string, limit: number): string | null {
   const lineLengths = new Map<NetlistGroup, number>()
   let totalLineChars = 0
   let componentCount = 0
+  const skipped: string[] = []
   const headerFor = (count: number) => `EasyEDA 网表（${count} 个器件，按关键参数/型号合并）：`
   const checkBudget = () => {
     const header = headerFor(componentCount)
@@ -493,9 +499,12 @@ function formatEasyEdaNetlist(raw: string, limit: number): string | null {
       )
     }
   }
-  for (const rawComponent of entries) {
+  for (const [entryIndex, rawComponent] of entries.entries()) {
     const props = asObject(asObject(rawComponent)?.props)
-    if (!props) continue
+    if (!props) {
+      skipped.push(`第 ${entryIndex + 1} 个器件缺少 props`)
+      continue
+    }
     const designator = stringField(props, "Designator")
     const footprint =
       stringField(props, "Supplier Footprint") ?? stringField(props, "FootprintName") ?? ""
@@ -518,7 +527,10 @@ function formatEasyEdaNetlist(raw: string, limit: number): string | null {
           "Value",
           "DeviceName",
         ]) ?? designator
-      if (!name) continue
+      if (!name) {
+        skipped.push(`第 ${entryIndex + 1} 个器件缺少型号/值`)
+        continue
+      }
       key = `part|${name}|${footprint}|${description}`
       group = {
         label: name,
@@ -563,7 +575,14 @@ function formatEasyEdaNetlist(raw: string, limit: number): string | null {
   }
   if (groups.size === 0) return null
   const lines = [...groups.values()].map(formatGroupLine)
-  return `${headerFor(componentCount)}\n${lines.join("\n")}`
+  const warning = skipped.length > 0 ? `\n未处理：${skipped.join("、")}` : ""
+  const text = `${headerFor(componentCount)}\n${lines.join("\n")}${warning}`
+  if (text.length > limit) {
+    throw netlistLimitError(
+      `网表文本 ${text.length} 字符，超过单文件 ${limit} 字符上限；请拆分网表后重试。`
+    )
+  }
+  return { text, unprocessed: skipped }
 }
 
 async function readNetlistText(file: File, limit: number) {
@@ -571,12 +590,16 @@ async function readNetlistText(file: File, limit: number) {
   if (extensionOf(file.name) === "enet") {
     const formatted = formatEasyEdaNetlist(raw, limit)
     if (formatted) {
-      if (formatted.length > limit) {
+      if (formatted.text.length > limit) {
         throw netlistLimitError(
-          `网表文本 ${formatted.length} 字符，超过单文件 ${limit} 字符上限；请拆分网表后重试。`
+          `网表文本 ${formatted.text.length} 字符，超过单文件 ${limit} 字符上限；请拆分网表后重试。`
         )
       }
-      return { text: formatted, truncated: false }
+      return {
+        text: formatted.text,
+        truncated: formatted.unprocessed.length > 0,
+        ...(formatted.unprocessed.length > 0 ? { unprocessed: formatted.unprocessed } : {}),
+      }
     }
   }
   if (raw.length > limit) {

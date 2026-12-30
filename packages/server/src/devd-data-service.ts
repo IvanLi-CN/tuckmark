@@ -1749,19 +1749,21 @@ export class DevdDataService {
         (adjustment) => adjustment.materialId === existing.id
       )
       const skipIfNote = typeof args.skipIfNote === "string" ? args.skipIfNote : undefined
+      let input = args.input as InventoryAdjustmentInput
+      const effectiveSkipIfNote = input.kind === "in" ? skipIfNote : undefined
       const normalizeSkipNote = (note: string) => note.replace(/ \/ 批次行数 \d+(?=）$)/u, "")
       const allowNormalized = args.skipIfNoteMatch === "normalized"
-      const normalizedSkipNote =
-        skipIfNote && allowNormalized ? normalizeSkipNote(skipIfNote) : undefined
-      let reusedAdjustment = skipIfNote
+      const normalizedSkipNote = effectiveSkipIfNote
+        ? normalizeSkipNote(effectiveSkipIfNote)
+        : undefined
+      let reusedAdjustment = effectiveSkipIfNote
         ? materialAdjustments.find(
             (adjustment) =>
               adjustment.kind === "in" &&
-              (adjustment.note === skipIfNote ||
+              (adjustment.note === effectiveSkipIfNote ||
                 (allowNormalized && normalizeSkipNote(adjustment.note) === normalizedSkipNote))
           )
         : undefined
-      let input = args.input as InventoryAdjustmentInput
       if (!reusedAdjustment && args.idempotentInbound) {
         if (input.kind !== "in") {
           throw new Error("idempotentInbound 只能用于入库调整。")

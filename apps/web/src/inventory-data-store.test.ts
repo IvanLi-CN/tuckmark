@@ -632,6 +632,25 @@ describe("inventory-data-store", () => {
     expect((await listInventoryMaterials())[0]?.currentQuantity).toBe(10)
   })
 
+  it("does not reuse inbound notes for outbound adjustments", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    const material = await saveInventoryMaterial({ fullName: "OUTBOUND-NOTE-PART" })
+    const note = `批量导入 订单（OUTBOUND-NOTE-PART / 数量 5 / 行 1 / 物料 ${material.id} / 批次 batch-out）`
+    await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input: { kind: "in", quantity: 5, note, actor: "assistant" },
+    })
+    const result = await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input: { kind: "out", quantity: 2, note, actor: "assistant" },
+      skipIfNote: note,
+      skipIfNoteMatch: "exact",
+    })
+    expect(result.reused).toBeUndefined()
+    expect(result.adjustment.kind).toBe("out")
+    expect((await listInventoryMaterials())[0]?.currentQuantity).toBe(3)
+  })
+
   it("preserves demand metadata and source when updating a data-directory draft", async () => {
     const handle = {
       queryPermission: vi.fn().mockResolvedValue("granted"),
