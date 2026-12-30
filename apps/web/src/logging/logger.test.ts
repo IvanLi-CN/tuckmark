@@ -1,8 +1,10 @@
+import "fake-indexeddb/auto"
 import { describe, expect, it } from "vitest"
 
 import { logApiRequest } from "./helpers.js"
+import { DiagnosticsIdbSink } from "./idb-sink.js"
 import { DiagnosticLogger, resolveDiagnosticMinimumLevel } from "./logger.js"
-import { DIAGNOSTIC_CODES } from "./types.js"
+import { DIAGNOSTIC_CODES, type DiagnosticEvent } from "./types.js"
 
 describe("diagnostic logger", () => {
   it("tracks memory ring, last error and status without throwing", () => {
@@ -50,6 +52,16 @@ describe("diagnostic logger", () => {
     expect(logger.getStatus().persistence).toBe("disabled")
   })
 
+  it("propagates a sink clear failure instead of reporting success", async () => {
+    const sink = {
+      clear: async () => {
+        throw new Error("clear failed")
+      },
+    } as unknown as DiagnosticsIdbSink
+    const logger = new DiagnosticLogger({ sink })
+    await expect(logger.clear()).rejects.toThrow("clear failed")
+  })
+
   it("degrades to memory-only with exactly one warn when persistence fails", async () => {
     const quotaFactory = {
       open() {
@@ -74,6 +86,35 @@ describe("diagnostic logger", () => {
     expect(degradedWarns).toHaveLength(1)
     expect(degradedWarns[0]?.level).toBe("warn")
     expect(degradedWarns[0]?.data).toMatchObject({ reason: "quota", mode: "memory-only" })
+    await logger.shutdown()
+  })
+
+  it("reads persisted count and last error from sink stats", async () => {
+    const sink = new DiagnosticsIdbSink({
+      databaseName: `tuckmark-diagnostics-logger-${crypto.randomUUID()}`,
+      flushDelayMs: 10_000,
+    })
+    const logger = new DiagnosticLogger({ sink })
+    await logger.start()
+    expect(logger.getStatus().persistedEventCount).toBe(0)
+
+    const persistedError: DiagnosticEvent = {
+      id: "persisted-error",
+      timestamp: "2026-12-17T08:00:00.000Z",
+      level: "error",
+      scope: "app",
+      code: DIAGNOSTIC_CODES.appUnhandledError,
+      message: "boom",
+      traceId: null,
+      data: {},
+    }
+    sink.enqueue(persistedError)
+    await sink.flush()
+    logger.notifyStatusChanged()
+
+    const status = logger.getStatus()
+    expect(status.persistedEventCount).toBe(1)
+    expect(status.lastError?.id).toBe("persisted-error")
     await logger.shutdown()
   })
 })

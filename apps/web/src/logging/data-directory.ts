@@ -89,6 +89,7 @@ export class DiagnosticsDataDirectoryPersistence {
   private unavailableReason: string | null = null
   private handle: FileSystemDirectoryHandle | null = null
   private buffer: DiagnosticEvent[] = []
+  private pendingActivation: DiagnosticEvent[] = []
   private timer: ReturnType<typeof setTimeout> | null = null
   private flushChain: Promise<void> = Promise.resolve()
   private closed = false
@@ -123,11 +124,13 @@ export class DiagnosticsDataDirectoryPersistence {
     if (this.demo) {
       // The stored opt-in stays untouched; demo just never honours it.
       this.enabled = false
+      this.pendingActivation = []
       this.applyUnavailable("演示模式不会写入真实数据目录。")
       return
     }
     if (!this.enabled) {
       this.mode = "off"
+      this.pendingActivation = []
       void this.refreshAvailability()
       return
     }
@@ -169,6 +172,11 @@ export class DiagnosticsDataDirectoryPersistence {
     if (this.surface === "server-http") {
       this.available = true
       this.unavailableReason = null
+      if (this.enabled && this.mode === "degraded" && !this.demo) {
+        this.mode = "remote"
+        this.reason = null
+        this.flushPendingActivation()
+      }
       this.notify()
       return
     }
@@ -193,6 +201,7 @@ export class DiagnosticsDataDirectoryPersistence {
     if (this.enabled && this.mode === "degraded" && !this.demo) {
       this.mode = "file"
       this.reason = null
+      this.flushPendingActivation()
     }
     this.notify()
   }
@@ -208,6 +217,7 @@ export class DiagnosticsDataDirectoryPersistence {
       this.mode = "off"
       this.reason = null
       this.buffer = []
+      this.pendingActivation = []
       this.clearTimer()
       this.notify()
       return
@@ -220,6 +230,19 @@ export class DiagnosticsDataDirectoryPersistence {
       return
     }
     if (this.mode !== "remote" && this.mode !== "file") {
+      if (
+        this.enabled &&
+        !this.isDemo() &&
+        this.surface !== "server-http" &&
+        (this.mode === "off" || this.mode === "degraded")
+      ) {
+        // browser-static opt-in activation is asynchronous; keep early boot
+        // events until the directory handle is ready instead of dropping them.
+        this.pendingActivation.push(event)
+        if (this.pendingActivation.length > 200) {
+          this.pendingActivation.splice(0, this.pendingActivation.length - 200)
+        }
+      }
       return
     }
     this.buffer.push(event)
@@ -326,6 +349,7 @@ export class DiagnosticsDataDirectoryPersistence {
       this.reason = null
       this.available = true
       this.unavailableReason = null
+      this.flushPendingActivation()
       this.notify()
       return
     }
@@ -356,6 +380,7 @@ export class DiagnosticsDataDirectoryPersistence {
     }
     this.mode = "file"
     this.reason = null
+    this.flushPendingActivation()
     this.notify()
   }
 
@@ -368,8 +393,19 @@ export class DiagnosticsDataDirectoryPersistence {
     } else {
       this.mode = "off"
       this.reason = null
+      this.pendingActivation = []
     }
     this.notify()
+  }
+
+  private flushPendingActivation(): void {
+    if (this.mode !== "remote" && this.mode !== "file") {
+      return
+    }
+    const pending = this.pendingActivation.splice(0)
+    for (const event of pending) {
+      this.enqueue(event)
+    }
   }
 
   private armTimer(): void {

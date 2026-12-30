@@ -458,7 +458,6 @@ export function createApp(
     options.agentImportService ?? AgentImportService.fromEnvironment(devdDataService ?? undefined)
   const clientAddress = options.clientAddress ?? ((request) => request.socket.remoteAddress)
   app.use(cors())
-  app.use(express.json({ limit: "10mb" }))
 
   const diagnosticsService =
     options.diagnosticsService ??
@@ -501,6 +500,8 @@ export function createApp(
     })
     next()
   })
+
+  app.use(express.json({ limit: "10mb" }))
 
   const requireLocalAppOrigin: express.RequestHandler = (req, res, next) => {
     if (isIpcSocket(req.socket)) {
@@ -1262,7 +1263,16 @@ export function createApp(
         next(error)
         return
       }
+      const locals = res.locals as DiagnosticsLocals
+      if (!locals.diagnosticRequestId) {
+        const requestId =
+          sanitizeDiagnosticRequestId(req.header(DIAGNOSTIC_REQUEST_ID_HEADER)) ?? randomUUID()
+        locals.diagnosticRequestId = requestId
+        res.setHeader(DIAGNOSTIC_REQUEST_ID_HEADER, requestId)
+      }
+      const failureScope = req.path.startsWith("/api/data") ? "data-dir" : "api"
       if (error instanceof SyntaxError && "body" in error) {
+        recordHandlerFailure(res, error, failureScope, "warn")
         res.status(400).json({
           status: "error",
           code: "invalid_json",
@@ -1270,12 +1280,29 @@ export function createApp(
         })
         return
       }
-      recordHandlerFailure(
-        res,
-        error,
-        req.path.startsWith("/api/data") ? "data-dir" : "api",
-        "error"
-      )
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "type" in error &&
+        error.type === "entity.too.large"
+      ) {
+        recordHandlerFailure(res, error, failureScope, "warn")
+        if (req.path === "/api/diagnostics/events") {
+          res.status(400).json({
+            status: "error",
+            code: "batch_too_large",
+            error: `Diagnostics batches are limited to ${DIAGNOSTICS_BATCH_MAX_BYTES} bytes.`,
+          })
+          return
+        }
+        res.status(413).json({
+          status: "error",
+          code: "payload_too_large",
+          error: "Request body is too large.",
+        })
+        return
+      }
+      recordHandlerFailure(res, error, failureScope, "error")
       res.status(500).json({ status: "error", error: "Internal server error." })
     }
   )
