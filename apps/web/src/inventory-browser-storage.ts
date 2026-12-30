@@ -2,6 +2,7 @@ import {
   type InventoryDirectorySnapshot,
   inventoryDirectorySnapshotSchema,
   sortInventoryAdjustmentsNewestFirst,
+  sortInventoryDemandsNewestFirst,
   sortInventoryMaterialsByName,
 } from "@tuckmark/inventory"
 import { resolveRuntimeStorage, runtimeStorageKey } from "./demo/runtime-storage.js"
@@ -15,6 +16,7 @@ function createEmptyInventorySnapshot(): InventoryDirectorySnapshot {
   return {
     materials: [],
     adjustments: [],
+    demands: [],
   }
 }
 
@@ -25,6 +27,7 @@ function normalizeInventorySnapshot(
   return {
     materials: [...normalized.materials].sort(sortInventoryMaterialsByName),
     adjustments: [...normalized.adjustments].sort(sortInventoryAdjustmentsNewestFirst),
+    demands: [...normalized.demands].sort(sortInventoryDemandsNewestFirst),
   }
 }
 

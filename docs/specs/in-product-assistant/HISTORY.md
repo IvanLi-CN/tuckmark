@@ -6,11 +6,16 @@
 
 - 主题最初以 `server-http` + `pi-durable` 的 server-only 方案落地；该方案已被 ADR 0003 取代，当前目标是 Web App 内的 browser harness。
 - `browser-static` 与 `server-http` 共用 browser harness；`browser-static` 使用 BYOK 真实 AI，不再显示“需要本地服务”。
-- v1 启用 `templates_save`、`inventory_save_material`、`inventory_import_materials`、`inventory_apply_adjustment` 与 `print_execute` 五类写工具；画布改写与完整草稿上下文留给 v1.1，模板元数据/归档留给 v1.2。
+- v1 启用 `templates_save`、`inventory_save_material`、`inventory_import_materials`、`inventory_create_demand_draft`、`inventory_netlist_candidates`、`inventory_apply_adjustment` 与 `print_execute` 七类写工具；画布改写与完整草稿上下文留给 v1.1，模板元数据/归档留给 v1.2。
 - 整页刷新不能恢复 provider 流；未完成 turn 标记 interrupted 并可重试，写工具不自动重放。
 - 工具名曾使用 `templates.list` 这类带点号的名字；OpenAI-compatible 上游按 function name 规范拒绝为 malformed 400。现已统一改为 `templates_list` 等合法标识符。
 - `demo` 原先只有一个写死的脚本场景，丰富状态只存在于 Storybook。现由 `assistant-demo-presets.ts` 单一注册表驱动运行时 `/inspector?demo=true&preset=<id>` 与 Storybook；预设固定单一状态，不再被脚本化回合推进。
 - 首次落地时预设只挂在独立 `/inspector` 路由且 demo 页面无入口，`?demo=true` 仍走写死的单场景；现已把预设接入真实 Web demo 页面：header 场景选择器 + `preset` query 同步，面板首次打开按预设固定会话与标签页。
+- 模板候选画布新增单边 4096、面积 16,000,000 上限，SVG 颜色只接受安全 hex/rgb()/hsl()/命名色/none 并在属性中转义，避免只读预览被恶意模板放大或注入属性。
+- 批量导入与网表入库重试改为幂等：导入行按来源+物料/行+数量标记跳过已应用调整，改变来源或数量视为新的导入；网表按审批标记汇总已应用数量并只补差额。
+- 审批摘要披露模板/需求更新目标；审批确认与拒绝都会跟踪 resumed job；过期与失败回滚使用 compare-and-set，避免覆盖并发确认；过期 review draft 会被清理。
+- 需求草稿更新只提交显式字段（省略保留、`source: null` 清除），工具层拒绝非 draft 需求；网表 create-demand 不再按名称/来源复用既有草稿。
+- provider baseUrl 变更后不再复用已保存的 API Key，保存、测试连接与读取模型列表均要求重新输入。
 
 ## Replacements / Background
 

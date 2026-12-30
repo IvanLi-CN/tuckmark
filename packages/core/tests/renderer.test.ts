@@ -1,7 +1,11 @@
 import { PNG } from "pngjs"
 import { describe, expect, it } from "vitest"
 
-import { renderSafeTextLabelPreview, renderTemplateToPreview } from "../src/renderer.ts"
+import {
+  renderCanvasToPreview,
+  renderSafeTextLabelPreview,
+  renderTemplateToPreview,
+} from "../src/renderer.ts"
 import { getTemplateById } from "../src/template-library.ts"
 import { buildSvg } from "../src/web.ts"
 
@@ -124,5 +128,17 @@ describe("renderTemplateToPreview continuous safety", () => {
     expect(svg).toContain('<circle cx="26" cy="28" r="16"')
     expect(svg).toContain('<polygon points="72,16 92,50 52,50"')
     expect(svg).toContain('transform="rotate(15 72 33)"')
+  })
+
+  it("rejects direct canvases beyond the configured bounds before rendering", () => {
+    expect(() =>
+      renderCanvasToPreview({ id: "wide", name: "Wide", width: 4097, height: 96, elements: [] }, {})
+    ).toThrow(/too big|maximum|4096/iu)
+    expect(() =>
+      renderCanvasToPreview(
+        { id: "large", name: "Large", width: 4000, height: 4001, elements: [] },
+        {}
+      )
+    ).toThrow(/Canvas area must not exceed/u)
   })
 })

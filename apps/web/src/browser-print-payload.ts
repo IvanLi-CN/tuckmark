@@ -1,5 +1,10 @@
 import type { DirectCanvasDefinition, SafeTextLabelInput } from "../../../packages/core/src/web.js"
-import { buildSvg, getTemplateById } from "../../../packages/core/src/web.js"
+import {
+  buildSvg,
+  directCanvasSchema,
+  getTemplateById,
+  renderOptionsSchema,
+} from "../../../packages/core/src/web.js"
 import { encodeBrowserPngMessages } from "./browser-print-wasm.js"
 import { resolvePositionedPrintFrame } from "./output-settings.js"
 import type { ArtifactData, ArtifactPackets, PreviewArtifact, RenderOptions } from "./types.js"
@@ -99,7 +104,8 @@ function createSafeTextDefinition(request: SafeTextLabelInput): {
   elements: DirectCanvasDefinition["elements"]
   input: Record<string, string>
 } {
-  const width = request.renderOptions?.printWidthDots ?? 384
+  const parsedOptions = renderOptionsSchema.parse(request.renderOptions ?? {})
+  const width = parsedOptions.printWidthDots
   const lineHeight = 34
   const horizontalPadding = 16
   const verticalPadding = 16
@@ -377,9 +383,12 @@ export async function encodeBrowserPngBytes(
 export async function materializeBrowserPreview(
   source: BrowserPrintSource
 ): Promise<BrowserPreviewMaterialization> {
-  const renderOptions = {
-    ...source.renderOptions,
-    previewScale: source.renderOptions.previewScale ?? DEFAULT_PREVIEW_SCALE,
+  const parsedOptions = renderOptionsSchema.parse(source.renderOptions)
+  const renderOptions: BrowserRenderOptions = {
+    ...parsedOptions,
+    printStrengthLevel:
+      parsedOptions.printStrengthLevel as BrowserRenderOptions["printStrengthLevel"],
+    previewScale: parsedOptions.previewScale ?? DEFAULT_PREVIEW_SCALE,
   }
 
   if (source.kind === "template") {
@@ -405,21 +414,22 @@ export async function materializeBrowserPreview(
   }
 
   if (source.kind === "canvas") {
-    const svg = buildSvg(source.canvas.width, source.canvas.height, source.canvas.elements, {})
+    const canvas = directCanvasSchema.parse(source.canvas)
+    const svg = buildSvg(canvas.width, canvas.height, canvas.elements, {})
     const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
     const artifact: PreviewArtifact = {
       id: `browser-${crypto.randomUUID()}`,
       source: "canvas",
-      name: source.canvas.name,
-      templateId: source.canvas.id,
+      name: canvas.name,
+      templateId: canvas.id,
       createdAt: new Date().toISOString(),
       renderOptions,
       input: {},
       pngPath: "browser://preview.png",
       bitmapPath: "browser://preview.bin",
       svgPath: "browser://preview.svg",
-      width: source.canvas.width,
-      height: source.canvas.height,
+      width: canvas.width,
+      height: canvas.height,
     }
 
     return { artifact, dataUrl, source }

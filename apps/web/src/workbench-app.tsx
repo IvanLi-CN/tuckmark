@@ -4974,6 +4974,18 @@ const workbenchInventoryDetailRoute = createRoute({
   component: WorkbenchInventoryRouteComponent,
 })
 
+const workbenchInventoryDemandsRoute = createRoute({
+  getParentRoute: () => workbenchRootRoute,
+  path: "/inventory/demands",
+  component: WorkbenchInventoryRouteComponent,
+})
+
+const workbenchInventoryDemandDetailRoute = createRoute({
+  getParentRoute: () => workbenchRootRoute,
+  path: "/inventory/demands/$demandId",
+  component: WorkbenchInventoryRouteComponent,
+})
+
 const workbenchSystemRoute = createRoute({
   getParentRoute: () => workbenchRootRoute,
   path: "/system",
@@ -5001,6 +5013,8 @@ const workbenchRouteTree = workbenchRootRoute.addChildren([
   workbenchDraftProcessingRoute,
   workbenchInventoryRoute,
   workbenchInventoryDetailRoute,
+  workbenchInventoryDemandsRoute,
+  workbenchInventoryDemandDetailRoute,
   workbenchSystemRoute,
   workbenchAssistantRoute,
 ])

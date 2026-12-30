@@ -324,6 +324,15 @@ describe("SystemAssistantCard", () => {
         argumentsSummary: "保存模板候选",
         revision: 3,
       },
+      {
+        id: "audit-2",
+        at: new Date(1_700_000_090_000).toISOString(),
+        conversationId: "conversation-1",
+        tool: "print_execute",
+        status: "denied",
+        argumentsDigest: "digest-2",
+        argumentsSummary: "打印 artifact",
+      },
     ]
 
     await renderNode(<SystemAssistantCard context={serverContext} client={client} />)
@@ -335,6 +344,7 @@ describe("SystemAssistantCard", () => {
     expect(document.body.textContent).toContain("本轮 token 超限。")
     expect(document.body.textContent).toContain("templates_save")
     expect(document.body.textContent).toContain("等待审批")
+    expect(document.body.textContent).toContain("已拒绝")
     expect(document.body.textContent).toContain("修订 3")
     expect(client.calls.some((call) => call.method === "getTasks")).toBe(true)
     expect(client.calls.some((call) => call.method === "getAudit")).toBe(true)

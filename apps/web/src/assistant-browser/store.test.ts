@@ -153,6 +153,87 @@ describe("browser assistant store", () => {
     expect(merged.tools).toEqual({ templates_list: 1, inventory_list: 2 })
   })
 
+  it("stores and clears review drafts with their conversation", async () => {
+    await store.createConversation({
+      id: "c1",
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    await store.saveApproval(approval("approval-draft", "c1"))
+    await store.saveReviewDraft("approval-draft", {
+      rows: [{ id: "c1" }],
+      partialConfirmed: true,
+    })
+    expect(await store.getReviewDraft("approval-draft")).toEqual({
+      rows: [{ id: "c1" }],
+      partialConfirmed: true,
+    })
+    await store.deleteReviewDraft("approval-draft")
+    expect(await store.getReviewDraft("approval-draft")).toBeNull()
+
+    await store.saveReviewDraft("approval-draft", { rows: [] })
+    await store.deleteConversation("c1")
+    expect(await store.getReviewDraft("approval-draft")).toBeNull()
+  })
+
+  it("guards retry claims by owner and heartbeat timestamp", async () => {
+    await store.createConversation({
+      id: "c1",
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    await store.saveApproval(approval("approval-retry-owner", "c1"))
+    const claimed = await store.updateApproval(
+      "approval-retry-owner",
+      { status: "retrying", retryingAt: 1_000, retryingBy: "page-a" },
+      "pending"
+    )
+    expect(claimed).toMatchObject({ status: "retrying", retryingBy: "page-a", retryingAt: 1_000 })
+
+    // Another page cannot heartbeat, settle, or recover a claim it does not own.
+    expect(
+      await store.updateApproval("approval-retry-owner", { retryingAt: 2_000 }, "retrying", {
+        retryingBy: "page-b",
+      })
+    ).toBeNull()
+    expect(
+      await store.updateApproval(
+        "approval-retry-owner",
+        { status: "confirmed", result: "ok", retryingBy: null, retryingAt: null },
+        "retrying",
+        { retryingBy: "page-b" }
+      )
+    ).toBeNull()
+
+    // Recovery computed from an older heartbeat must lose to a fresh one.
+    const heartbeat = await store.updateApproval(
+      "approval-retry-owner",
+      { retryingAt: 3_000 },
+      "retrying",
+      { retryingBy: "page-a" }
+    )
+    expect(heartbeat?.retryingAt).toBe(3_000)
+    expect(
+      await store.updateApproval(
+        "approval-retry-owner",
+        { status: "failed", result: "stale", retryingBy: null, retryingAt: null },
+        "retrying",
+        { retryingBy: "page-a", retryingAt: 1_000 }
+      )
+    ).toBeNull()
+
+    const settled = await store.updateApproval(
+      "approval-retry-owner",
+      { status: "confirmed", result: "ok", retryingBy: null, retryingAt: null },
+      "retrying",
+      { retryingBy: "page-a" }
+    )
+    expect(settled).toMatchObject({ status: "confirmed", result: "ok" })
+    expect(await store.getApproval("approval-retry-owner")).toMatchObject({
+      status: "confirmed",
+      retryingBy: null,
+      retryingAt: null,
+    })
+  })
+
   it("rejects jobs and approvals that point at a missing conversation", async () => {
     // Such rows are unreachable for clear/prune and would bring deleted history
     // back into getTasks, so they never reach the store.

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import type { InventoryAdjustment, InventoryMaterial } from "@tuckmark/inventory"
+import type { InventoryAdjustment, InventoryDemand, InventoryMaterial } from "@tuckmark/inventory"
 import React from "react"
 import { sanitizeDiagnosticText } from "../../../packages/core/src/diagnostics.js"
 import { type ApiClient, createApiClient, loadSetup } from "./api-client.js"
@@ -213,6 +213,7 @@ export type WorkbenchStoryStateOverrides = {
     configured: boolean
     materials: InventoryMaterial[]
     adjustments: InventoryAdjustment[]
+    demands?: InventoryDemand[]
   }
   runtimeDataReplacementActive?: boolean
   showTextBoundingBoxes?: boolean
