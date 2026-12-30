@@ -67,20 +67,6 @@ describe("assistant PDF partial coverage", () => {
     expect(attachment.text).not.toContain("page 2")
   })
 
-  it("keeps a conservative whole-page report when the header crosses a page boundary", async () => {
-    mocks.getDocumentProxy.mockResolvedValueOnce({ numPages: 2, destroy: mocks.destroy })
-    mocks.extractText.mockImplementation(async (_pdf, options) => ({
-      totalPages: 2,
-      text: (options.pages?.[0] ?? 0) === 1 ? "x".repeat(199_945) : "y".repeat(1_000),
-    }))
-    const attachment = await readAttachment(
-      new File([new Uint8Array([1, 2, 3])], "boundary-flip.pdf", { type: "application/pdf" })
-    )
-    expect(attachment.truncated).toBe(true)
-    expect(attachment.unprocessed).toEqual(["第 2 页"])
-    expect(attachment.text?.length).toBeLessThanOrEqual(200_000)
-  })
-
   it("aborts a stalled page after the per-page timeout and keeps earlier pages", async () => {
     vi.useFakeTimers()
     try {
@@ -155,53 +141,57 @@ describe("assistant PDF partial coverage", () => {
     }
   })
 
-  it("reports the current page tail when a page exactly fills the character limit", async () => {
-    mocks.getDocumentProxy.mockResolvedValueOnce({ numPages: 3, destroy: mocks.destroy })
-    mocks.extractText.mockImplementation(async (_pdf, options) => {
-      const page = options.pages?.[0] ?? 0
-      return {
-        totalPages: 3,
-        text: page === 1 ? "x".repeat(199_991) : `page ${page}`,
-      }
-    })
-    const attachment = await readAttachment(
-      new File([new Uint8Array([1, 2, 3])], "exact-limit.pdf", { type: "application/pdf" })
-    )
-    expect(attachment.truncated).toBe(true)
-    expect(attachment.unprocessed).toEqual(expect.arrayContaining(["第 1 页尾部", "第 2-3 页"]))
-    expect(attachment.text?.length).toBeLessThanOrEqual(200_000)
-    expect(attachment.text).not.toContain("page 2")
-  })
-
-  it("reports the previous page tail when the next page cannot fit and header consumes the budget", async () => {
-    mocks.getDocumentProxy.mockResolvedValueOnce({ numPages: 2, destroy: mocks.destroy })
+  it.each([
+    {
+      name: "keeps a conservative whole-page report when the header crosses a page boundary",
+      pages: 2,
+      pageText: (page: number) => (page === 1 ? "x".repeat(199_945) : "y".repeat(1_000)),
+      unprocessed: ["第 2 页"],
+      omittedText: null,
+    },
+    {
+      name: "reports the current page tail when a page exactly fills the character limit",
+      pages: 3,
+      pageText: (page: number) => (page === 1 ? "x".repeat(199_991) : `page ${page}`),
+      unprocessed: ["第 1 页尾部", "第 2-3 页"],
+      omittedText: "page 2",
+    },
+    {
+      name: "reports the previous page tail when the next page cannot fit",
+      pages: 2,
+      pageText: (page: number) => (page === 1 ? "x".repeat(199_990) : "y"),
+      unprocessed: ["第 1 页尾部", "第 2 页"],
+      omittedText: null,
+    },
+    {
+      name: "reports a fully removed short last page after the header cap",
+      pages: 2,
+      pageText: (page: number) => (page === 1 ? "x".repeat(199_980) : "y"),
+      unprocessed: ["第 1 页尾部", "第 2 页"],
+      omittedText: null,
+    },
+    {
+      name: "marks truncated when the character cap cuts a page inside trailing whitespace",
+      pages: 2,
+      pageText: (page: number) =>
+        page === 1 ? "x".repeat(199_900) + " ".repeat(200) + "y".repeat(100) : "page 2",
+      unprocessed: ["第 1 页尾部", "第 2 页"],
+      omittedText: null,
+    },
+  ])("$name", async ({ pages, pageText, unprocessed, omittedText }) => {
+    mocks.getDocumentProxy.mockResolvedValueOnce({ numPages: pages, destroy: mocks.destroy })
     mocks.extractText.mockImplementation(async (_pdf, options) => ({
-      totalPages: 2,
-      text: (options.pages?.[0] ?? 0) === 1 ? "x".repeat(199_990) : "y",
+      totalPages: pages,
+      text: pageText(options.pages?.[0] ?? 0),
     }))
     const attachment = await readAttachment(
-      new File([new Uint8Array([1, 2, 3])], "boundary-tail.pdf", { type: "application/pdf" })
+      new File([new Uint8Array([1, 2, 3])], "boundary.pdf", { type: "application/pdf" })
     )
     expect(attachment.truncated).toBe(true)
-    expect(attachment.unprocessed).toEqual(expect.arrayContaining(["第 1 页尾部", "第 2 页"]))
+    expect(attachment.unprocessed).toEqual(expect.arrayContaining(unprocessed))
+    expect(attachment.unprocessed).toHaveLength(unprocessed.length)
     expect(attachment.text?.length).toBeLessThanOrEqual(200_000)
-  })
-
-  it("reports a fully removed short last page after the header cap", async () => {
-    mocks.getDocumentProxy.mockResolvedValueOnce({ numPages: 2, destroy: mocks.destroy })
-    mocks.extractText.mockImplementation(async (_pdf, options) => ({
-      totalPages: 2,
-      text: (options.pages?.[0] ?? 0) === 1 ? "x".repeat(199_980) : "y",
-    }))
-    const attachment = await readAttachment(
-      new File([new Uint8Array([1, 2, 3])], "removed-last-page.pdf", {
-        type: "application/pdf",
-      })
-    )
-    expect(attachment.truncated).toBe(true)
-    expect(attachment.unprocessed).toEqual(expect.arrayContaining(["第 1 页尾部", "第 2 页"]))
-    expect(attachment.unprocessed).not.toContain("第 2 页尾部")
-    expect(attachment.text?.length).toBeLessThanOrEqual(200_000)
+    if (omittedText) expect(attachment.text).not.toContain(omittedText)
   })
 
   it("formats a single unprocessed page without a range", async () => {
@@ -234,23 +224,6 @@ describe("assistant PDF partial coverage", () => {
     } finally {
       vi.useRealTimers()
     }
-  })
-
-  it("marks truncated when the character cap cuts a page inside trailing whitespace", async () => {
-    mocks.getDocumentProxy.mockResolvedValueOnce({ numPages: 2, destroy: mocks.destroy })
-    mocks.extractText.mockImplementation(async (_pdf, options) => {
-      const page = options.pages?.[0] ?? 0
-      return {
-        totalPages: 2,
-        text: page === 1 ? "x".repeat(199_900) + " ".repeat(200) + "y".repeat(100) : "page 2",
-      }
-    })
-    const attachment = await readAttachment(
-      new File([new Uint8Array([1, 2, 3])], "whitespace-cut.pdf", { type: "application/pdf" })
-    )
-    expect(attachment.truncated).toBe(true)
-    expect(attachment.unprocessed).toEqual(expect.arrayContaining(["第 1 页尾部", "第 2 页"]))
-    expect(attachment.text?.length).toBeLessThanOrEqual(200_000)
   })
 
   it("bounds document loading by the total budget and reports the timeout cleanly", async () => {
