@@ -155,7 +155,9 @@ export async function listBrowserModels(input: {
   baseUrl: string
   apiKey: string
 }): Promise<string[]> {
-  if (!input.baseUrl.trim() || !input.apiKey.trim()) {
+  const baseUrl = input.baseUrl.trim()
+  const apiKey = input.apiKey.trim()
+  if (!baseUrl || !apiKey) {
     throw new AssistantProviderError(
       "provider-unconfigured",
       "填写 baseUrl 与 API Key 后才能读取上游模型列表。"
@@ -165,10 +167,10 @@ export async function listBrowserModels(input: {
   try {
     const traceId = diagnostics.createTraceId("provider")
     const startedAt = Date.now()
-    const modelsPath = `${input.baseUrl.replace(/\/+$/u, "")}/models`
+    const modelsPath = `${baseUrl.replace(/\/+$/u, "")}/models`
     try {
       response = await fetch(modelsPath, {
-        headers: { Authorization: `Bearer ${input.apiKey}` },
+        headers: { Authorization: `Bearer ${apiKey}` },
         signal: AbortSignal.timeout(15_000),
       })
     } catch (error) {

@@ -47,6 +47,7 @@ function Combobox({
   const contentRef = React.useRef<HTMLDivElement | null>(null)
   const listboxId = React.useId()
   const normalizedQuery = (query ?? "").trim().toLowerCase()
+  const optionId = (index: number) => `${listboxId}-option-${index}`
 
   const normalizedOptions = React.useMemo(() => {
     const seen = new Set<string>()
@@ -100,6 +101,9 @@ function Combobox({
     )
     setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0)
   }, [filteredOptions, normalizedQuery, open, value])
+
+  const activeOption =
+    open && !disabled && activeIndex >= 0 ? filteredOptions[activeIndex] : undefined
 
   const commitValue = React.useCallback(
     (nextValue: string) => {
@@ -188,6 +192,7 @@ function Combobox({
             {...props}
             role="combobox"
             aria-autocomplete="list"
+            aria-activedescendant={activeOption ? optionId(activeIndex) : undefined}
             aria-controls={listboxId}
             aria-expanded={open && !disabled}
             className={cn("w-full pr-7", className)}
@@ -243,6 +248,7 @@ function Combobox({
               return (
                 <button
                   key={option.value}
+                  id={optionId(index)}
                   type="button"
                   role="option"
                   aria-selected={selected}
