@@ -10,6 +10,8 @@ const REASON_MAX_LENGTH = 200
 /** One material of an `inventory_import_materials` call, normalized to text. */
 export type InventoryImportItem = {
   readonly id: string | null
+  /** Original 1-based row number when retrying a subset of a batch. */
+  readonly rowIndex: number | null
   readonly fullName: string
   readonly baseName: string
   readonly variantName: string
@@ -87,8 +89,19 @@ export function readInventoryImportItems(input: unknown): InventoryImportItem[] 
     if (!fullName) {
       throw new Error(`第 ${index + 1} 个条目缺少 fullName。`)
     }
+    const rawRowIndex = row.rowIndex
+    let rowIndex: number | null = null
+    if (rawRowIndex !== undefined && rawRowIndex !== null && rawRowIndex !== "") {
+      const parsedRowIndex =
+        typeof rawRowIndex === "number" ? rawRowIndex : Number(String(rawRowIndex).trim())
+      if (!Number.isSafeInteger(parsedRowIndex) || parsedRowIndex < 1) {
+        throw new Error(`第 ${index + 1} 个条目的 rowIndex 必须是正整数。`)
+      }
+      rowIndex = parsedRowIndex
+    }
     return {
       id: readText(row.id) || null,
+      rowIndex,
       fullName,
       baseName: readText(row.baseName),
       variantName: readText(row.variantName),
@@ -108,11 +121,17 @@ export function readInventoryImportSource(input: unknown): string | null {
   return (args && readText(args.source)) || null
 }
 
+/** Caller-chosen batch id so retries across fresh approvals stay idempotent. */
+export function readInventoryImportBatchId(input: unknown): string | null {
+  const args = asRecord(input)
+  return (args && readText(args.batchId)) || null
+}
+
 /** Turn the parsed items into the rows the approval card renders. */
 export function buildInventoryImportBatch(
   items: readonly InventoryImportItem[],
   source: string | null
-): AssistantApprovalBatch {
+): Extract<AssistantApprovalBatch, { kind: "inventory-import" }> {
   return {
     kind: "inventory-import",
     source,
@@ -156,21 +175,36 @@ function cleanReason(value: string | null | undefined): string | null {
 
 /** Count the verdicts of one batch; rows without a verdict count as add. */
 export function tallyVerdicts(
-  items: readonly AssistantApprovalItem[],
+  items: readonly { readonly id: string }[],
   verdicts: readonly AssistantApprovalItemVerdict[]
 ): InventoryImportTally {
-  const byItem = new Map(verdicts.map((verdict) => [verdict.itemId, verdict]))
+  const byItem = new Map<string, AssistantApprovalItemVerdict[]>()
+  for (const verdict of verdicts) {
+    const entries = byItem.get(verdict.itemId) ?? []
+    entries.push(verdict)
+    byItem.set(verdict.itemId, entries)
+  }
+  const seenRows = new Set<string>()
   let add = 0
   let skip = 0
   let problem = 0
   for (const item of items) {
-    const decision = byItem.get(item.id)?.decision ?? "add"
-    if (decision === "skip") {
-      skip += 1
-    } else if (decision === "problem") {
-      problem += 1
-    } else {
+    const entries = byItem.get(item.id)
+    if (!entries || entries.length === 0) {
       add += 1
+      continue
+    }
+    for (const verdict of entries) {
+      const rowId = verdict.rowId?.trim() || verdict.itemId
+      if (seenRows.has(rowId)) continue
+      seenRows.add(rowId)
+      if (verdict.decision === "skip") {
+        skip += 1
+      } else if (verdict.decision === "problem") {
+        problem += 1
+      } else {
+        add += 1
+      }
     }
   }
   return { add, skip, problem }
@@ -233,8 +267,10 @@ export async function runInventoryImport(
   save: (item: InventoryImportItem) => Promise<{ readonly id: string; readonly fullName: string }>,
   restock?: (
     item: InventoryImportItem,
-    material: { readonly id: string; readonly fullName: string }
-  ) => Promise<{ readonly id: string; readonly fullName: string }>
+    material: { readonly id: string; readonly fullName: string },
+    index: number
+  ) => Promise<{ readonly id: string; readonly fullName: string }>,
+  options?: { readonly batchId?: string | null }
 ): Promise<InventoryImportOutcome> {
   const batch = buildInventoryImportBatch(items, null)
   const byItem = verdictsByRow(batch.items, verdicts)
@@ -257,7 +293,9 @@ export async function runInventoryImport(
         }
         material = await save(item)
         const stored =
-          item.quantity === null || restock === undefined ? material : await restock(item, material)
+          item.quantity === null || restock === undefined
+            ? material
+            : await restock(item, material, index)
         saved.push({ id: stored.id, fullName: stored.fullName, quantity: item.quantity })
       } catch (error) {
         // A batch is not one transaction: the rows before this one are already
@@ -268,9 +306,12 @@ export async function runInventoryImport(
           material === undefined
             ? "本行未写入。"
             : `本行物料 ${material.id} 已保存，库存调整可能未生效；请先核对物料当前库存，重试该行时带上该物料 id。`
+        const batchHint = options?.batchId
+          ? `重试时请在同一批次标识 batchId=${options.batchId} 下提交；如只重试部分行，请同时保留原始 rowIndex，已生效的行会自动跳过。`
+          : ""
         throw new Error(
           `第 ${index + 1} 行「${row.label}」写入失败：${detail}。` +
-            `此前已写入 ${saved.length} 项，本批其余行未写入。${current}请核对物料列表后再决定是否重试。`
+            `此前已写入 ${saved.length} 项，本批其余行未写入。${current}请核对物料列表后再决定是否重试。${batchHint}`
         )
       }
     }
@@ -292,17 +333,30 @@ export function describeVerdicts(
     return null
   }
   const tally = tallyVerdicts(batch.items, verdicts)
-  const labels = new Map(batch.items.map((item) => [item.id, item.label]))
+  const labels = new Map(
+    batch.kind === "netlist-candidates"
+      ? batch.items.map((item) => [item.id, item.fullName] as const)
+      : batch.items.map((item) => [item.id, item.label] as const)
+  )
   const details = verdicts
     .filter((verdict) => verdict.decision !== "add")
     .map((verdict) => {
-      const label = labels.get(verdict.itemId) ?? verdict.itemId
+      const editedLabel =
+        batch.kind === "netlist-candidates" ? verdict.edits?.fullName?.trim() : undefined
+      const label = editedLabel || labels.get(verdict.itemId) || verdict.itemId
       const reason = cleanReason(verdict.reason)
       return reason
         ? `${label}（${verdict.decision === "skip" ? "跳过" : "有问题"}：${reason}）`
         : `${label}（${verdict.decision === "skip" ? "跳过" : "有问题"}）`
     })
-  const head = `用户逐项决定：新增 ${tally.add}，跳过 ${tally.skip}，有问题 ${tally.problem}`
+  const action = verdicts.find((verdict) => verdict.action)?.action
+  const actionLabel =
+    action === "create-demand"
+      ? "生成需求草稿"
+      : action === "write-materials"
+        ? "写入库存物料"
+        : null
+  const head = `用户逐项决定${actionLabel ? `（${actionLabel}）` : ""}：新增 ${tally.add}，跳过 ${tally.skip}，有问题 ${tally.problem}`
   // Every reason the user typed reaches the model: silently dropping the
   // tail used to make later problem rows look unchanged.
   return details.length === 0 ? head : `${head}；${details.join("；")}`

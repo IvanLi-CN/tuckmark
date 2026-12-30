@@ -8,6 +8,7 @@ import path from "node:path"
 import {
   compileUserTemplatePackageToCanvas,
   formatReleaseMetadata,
+  MAX_CANVAS_DIMENSION,
   parseUserTemplatePackage,
   type RenderOptions,
   resolveUserTemplatePackageRenderOptions,
@@ -37,8 +38,8 @@ const templateInputSchema = z.object({
 
 const canvasInputSchema = z.object({
   name: z.string().default("Canvas"),
-  width: z.number().positive(),
-  height: z.number().positive(),
+  width: z.number().positive().max(MAX_CANVAS_DIMENSION),
+  height: z.number().positive().max(MAX_CANVAS_DIMENSION),
   text: z.string().default(""),
 })
 
@@ -155,7 +156,7 @@ function printHelp(): void {
       "  tuckmark agent-import wait --session <id> --instance <name> [--timeout-ms <ms>] [--credential-file <path>]",
       "  tuckmark agent-import fulfill --session <id> --event <id> --revision <n> --input <json> --instance <name> [--credential-file <path>]",
       "  tuckmark inventory delete --id <id> --instance <name>",
-      "  tuckmark inventory adjust --id <id> --instance <name> --kind <in|out|correction> [--quantity <n>] [--target-quantity <n>] [--note <text>] [--actor <name>]",
+      "  tuckmark inventory adjust --id <id> --instance <name> --kind <in|out|correction> [--quantity <n>] [--target-quantity <n>] [--demand <id> --demand-line <id>] [--note <text>] [--actor <name>]",
       "  tuckmark inventory print --id <id> --binding <bindingId> --printer <printerId> --instance <name> [--printer-name <name>] [--quantity <n>] [--render-options <json>]",
       "  tuckmark config get-data-dir --instance <name>",
       "  tuckmark config set-data-dir --path <dir> --instance <name>",
@@ -1165,6 +1166,10 @@ async function handleInventoryCommand(args: string[]): Promise<void> {
           ...(quantity !== undefined ? { quantity } : {}),
           ...(targetQuantity !== undefined ? { targetQuantity } : {}),
           ...(note ? { note } : {}),
+          ...(parseFlag(rest, "--demand") ? { demandId: requireFlag(rest, "--demand") } : {}),
+          ...(parseFlag(rest, "--demand-line")
+            ? { demandLineId: requireFlag(rest, "--demand-line") }
+            : {}),
           actor: parseFlag(rest, "--actor") ?? "cli",
         }),
       })

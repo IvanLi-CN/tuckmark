@@ -76,6 +76,7 @@ const AUDIT_STATUS_LABELS: Record<AssistantAuditStatus, string> = {
   ok: "成功",
   error: "失败",
   approval_required: "等待审批",
+  denied: "已拒绝",
 }
 
 const AUDIT_STATUS_VARIANTS: Record<
@@ -85,6 +86,7 @@ const AUDIT_STATUS_VARIANTS: Record<
   ok: "secondary",
   error: "destructive",
   approval_required: "default",
+  denied: "outline",
 }
 
 function formatTimestamp(value: number | string): string {

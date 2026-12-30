@@ -21,6 +21,7 @@ import {
   type DirectCanvasPreviewRequest,
   directCanvasSchema,
   isDiagnosticScope,
+  MAX_PRINT_WIDTH_DOTS,
   type PreviewRequest,
   type PrintBatchRequest,
   type PrintByArtifactRequest,
@@ -140,7 +141,7 @@ function resolveBunRuntime(): BunRuntime | undefined {
 
 const previewOptionsSchema = z.object({
   printerDpi: z.number().int().positive().optional(),
-  printWidthDots: z.number().int().positive().optional(),
+  printWidthDots: z.number().int().positive().max(MAX_PRINT_WIDTH_DOTS).optional(),
   threshold: z.number().int().min(0).max(255).optional(),
   xOffsetDots: z.number().int().optional(),
   paperType: z.enum(["continuous", "gap"]).optional(),
@@ -353,7 +354,34 @@ function requireDevdDataService(service: DevdDataService | null): DevdDataServic
   return service
 }
 
-function sendDataError(res: express.Response, error: unknown): void {
+const DEMAND_MUTATION_COMMANDS = new Set([
+  "save-demand",
+  "delete-demand",
+  "activate-demand",
+  "adjust-reservation",
+  "complete-demand",
+  "cancel-demand",
+])
+
+const SAFE_ADJUSTMENT_ERROR_MESSAGES = new Set([
+  "只有出库可以关联需求行。",
+  "关联出库必须同时指定需求单和需求行。",
+  "关联出库的需求单不存在或未加载。",
+  "只有进行中的需求单可以关联出库。",
+  "需求行绑定的物料与出库物料不一致。",
+  "出库数量不能超过需求行剩余需求。",
+  "已归档物料不能调整库存，请先恢复。",
+])
+
+function isSafeAdjustmentError(error: unknown): boolean {
+  return error instanceof Error && SAFE_ADJUSTMENT_ERROR_MESSAGES.has(error.message)
+}
+
+function sendDataError(
+  res: express.Response,
+  error: unknown,
+  options?: { readonly redactMessage?: boolean }
+): void {
   if (error instanceof DevdDataConflictError) {
     res.status(409).json({
       status: "error",
@@ -365,7 +393,11 @@ function sendDataError(res: express.Response, error: unknown): void {
     return
   }
   if (error instanceof DevdDataNotFoundError) {
-    res.status(404).json({ status: "error", code: error.code, error: error.message })
+    res.status(404).json({
+      status: "error",
+      code: error.code,
+      error: options?.redactMessage ? "请求的资源不存在。" : error.message,
+    })
     return
   }
   if (error instanceof DevdDataUnavailableError) {
@@ -374,11 +406,19 @@ function sendDataError(res: express.Response, error: unknown): void {
     return
   }
   if (error instanceof z.ZodError) {
-    res.status(400).json({ status: "error", code: "validation_error", error: error.message })
+    res.status(400).json({
+      status: "error",
+      code: "validation_error",
+      error: options?.redactMessage ? "请求校验失败。" : error.message,
+    })
     return
   }
   recordHandlerFailure(res, error, "data-dir", "error")
-  const message = error instanceof Error ? error.message : "Unknown error"
+  const message = options?.redactMessage
+    ? "需求操作失败。"
+    : error instanceof Error
+      ? error.message
+      : "Unknown error"
   res.status(400).json({ status: "error", error: message })
 }
 
@@ -405,6 +445,12 @@ const inventoryDataCommandSchema = z.enum([
   "restore-material",
   "delete-material",
   "apply-adjustment",
+  "save-demand",
+  "delete-demand",
+  "activate-demand",
+  "adjust-reservation",
+  "complete-demand",
+  "cancel-demand",
 ])
 
 const dataMutationSchema = z.object({
@@ -457,7 +503,6 @@ export function createApp(
   const agentImportService =
     options.agentImportService ?? AgentImportService.fromEnvironment(devdDataService ?? undefined)
   const clientAddress = options.clientAddress ?? ((request) => request.socket.remoteAddress)
-  app.use(cors())
 
   const diagnosticsService =
     options.diagnosticsService ??
@@ -528,9 +573,37 @@ export function createApp(
     }
     res.status(403).json({ status: "error", error: "Cross-origin DEVD access is forbidden." })
   }
-  app.use("/api/data", requireLocalAppOrigin)
-  app.use("/api/agent-import", requireLocalAppOrigin)
-  app.use("/api/diagnostics", requireLocalAppOrigin)
+  app.use("/api", requireLocalAppOrigin)
+  app.use(
+    "/api",
+    cors({
+      origin: (origin, callback) => {
+        if (!origin) {
+          callback(null, false)
+          return
+        }
+        try {
+          const originUrl = new URL(origin)
+          callback(
+            null,
+            (originUrl.protocol === "http:" || originUrl.protocol === "https:") &&
+              isLoopbackHostname(originUrl.hostname)
+          )
+        } catch {
+          callback(null, false)
+        }
+      },
+      methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+      allowedHeaders: [
+        "accept",
+        "content-type",
+        DIAGNOSTIC_REQUEST_ID_HEADER,
+        "x-tuckmark-agent-import-key",
+      ],
+      exposedHeaders: [DIAGNOSTIC_REQUEST_ID_HEADER],
+    })
+  )
+  app.use(express.json({ limit: "10mb" }))
 
   app.get("/health", (_req, res) => {
     res.json({ status: "ok", name: "tuckmark" })
@@ -739,6 +812,15 @@ export function createApp(
     }
   })
 
+  app.get("/api/data/inventory/demands", async (_req, res) => {
+    try {
+      const service = requireDevdDataService(devdDataService)
+      res.json(await service.readDemands())
+    } catch (error) {
+      sendDataError(res, error)
+    }
+  })
+
   app.post("/api/data/inventory/print-binding", async (req, res) => {
     try {
       const payload = inventoryPrintBindingSchema.parse(req.body)
@@ -802,8 +884,11 @@ export function createApp(
   })
 
   app.post("/api/data/inventory/:command", async (req, res) => {
+    let command: z.infer<typeof inventoryDataCommandSchema> | null = null
+    let redactError = false
     try {
-      const command = inventoryDataCommandSchema.parse(req.params.command)
+      command = inventoryDataCommandSchema.parse(req.params.command)
+      redactError = command === "apply-adjustment" || DEMAND_MUTATION_COMMANDS.has(command)
       const payload = dataMutationSchema.parse(req.body)
       res.json(
         await requireDevdDataService(devdDataService).mutateInventory({
@@ -813,7 +898,9 @@ export function createApp(
         })
       )
     } catch (error) {
-      sendDataError(res, error)
+      const redactMessage =
+        redactError && !(command === "apply-adjustment" && isSafeAdjustmentError(error))
+      sendDataError(res, error, { redactMessage })
     }
   })
 
@@ -942,7 +1029,13 @@ export function createApp(
     try {
       const artifact = await service.getArtifact(req.params.artifactId)
       const svg = await fs.readFile(artifact.svgPath, "utf8")
-      res.type("image/svg+xml").send(svg)
+      res.set({
+        "content-type": "image/svg+xml; charset=utf-8",
+        "content-security-policy": "default-src 'none'; sandbox",
+        "x-content-type-options": "nosniff",
+        "content-disposition": 'inline; filename="artifact.svg"',
+      })
+      res.send(svg)
     } catch (error) {
       sendError(res, error)
     }

@@ -115,6 +115,115 @@ const adjustmentStoryState = {
   ],
 } satisfies NonNullable<WorkbenchStoryStateOverrides["inventoryStoryState"]>
 
+const demandDraft = {
+  id: "inventory-demand-draft",
+  name: "控制板 V1.2 打样",
+  source: "control-board.net",
+  buildQuantity: 2,
+  status: "draft" as const,
+  lines: [
+    {
+      id: "inventory-demand-line-draft-1",
+      demandId: "inventory-demand-draft",
+      materialId: materialOne.id,
+      fullName: materialOne.fullName,
+      packageName: materialOne.packageName,
+      description: materialOne.description,
+      deviceDetails: "",
+      baseQuantity: 5,
+      quantityOverridden: false,
+      requiredQuantity: 10,
+      fulfilledQuantity: 0,
+      activeReservedQuantity: 0,
+      releasedQuantity: 0,
+      createdAt: "2026-07-21T09:00:00.000Z",
+      updatedAt: "2026-07-21T09:00:00.000Z",
+    },
+    {
+      id: "inventory-demand-line-draft-2",
+      demandId: "inventory-demand-draft",
+      materialId: null,
+      fullName: "待确认连接器",
+      packageName: "XT60",
+      description: "",
+      deviceDetails: "",
+      baseQuantity: 1,
+      quantityOverridden: false,
+      requiredQuantity: 2,
+      fulfilledQuantity: 0,
+      activeReservedQuantity: 0,
+      releasedQuantity: 0,
+      createdAt: "2026-07-21T09:00:00.000Z",
+      updatedAt: "2026-07-21T09:00:00.000Z",
+    },
+  ],
+  createdAt: "2026-07-21T09:00:00.000Z",
+  updatedAt: "2026-07-21T09:00:00.000Z",
+}
+
+const demandActive = {
+  id: "inventory-demand-active",
+  name: "控制板 V1.2 量产",
+  source: "control-board.net",
+  buildQuantity: 1,
+  status: "active" as const,
+  lines: [
+    {
+      id: "inventory-demand-line-active-1",
+      demandId: "inventory-demand-active",
+      materialId: materialOne.id,
+      fullName: materialOne.fullName,
+      packageName: materialOne.packageName,
+      description: materialOne.description,
+      deviceDetails: "",
+      baseQuantity: 8,
+      quantityOverridden: false,
+      requiredQuantity: 8,
+      fulfilledQuantity: 3,
+      activeReservedQuantity: 4,
+      releasedQuantity: 0,
+      createdAt: "2026-07-21T10:00:00.000Z",
+      updatedAt: "2026-07-21T10:00:00.000Z",
+    },
+    {
+      id: "inventory-demand-line-active-2",
+      demandId: "inventory-demand-active",
+      materialId: null,
+      fullName: "10K 0603 厚膜电阻",
+      packageName: "R0603",
+      description: "",
+      deviceDetails: "",
+      baseQuantity: 12,
+      quantityOverridden: false,
+      requiredQuantity: 12,
+      fulfilledQuantity: 0,
+      activeReservedQuantity: 0,
+      releasedQuantity: 0,
+      createdAt: "2026-07-21T10:00:00.000Z",
+      updatedAt: "2026-07-21T10:00:00.000Z",
+    },
+    {
+      id: "inventory-demand-line-active-3",
+      demandId: "inventory-demand-active",
+      materialId: null,
+      fullName: "100nF 0603 陶瓷电容",
+      packageName: "C0603",
+      description: "",
+      deviceDetails: "",
+      baseQuantity: 6,
+      quantityOverridden: false,
+      requiredQuantity: 6,
+      fulfilledQuantity: 0,
+      activeReservedQuantity: 0,
+      releasedQuantity: 0,
+      createdAt: "2026-07-21T10:00:00.000Z",
+      updatedAt: "2026-07-21T10:00:00.000Z",
+    },
+  ],
+  createdAt: "2026-07-21T10:00:00.000Z",
+  updatedAt: "2026-07-21T10:00:00.000Z",
+}
+
 const meta = {
   title: "Tuckmark/Workbench/Inventory Page",
   component: WorkbenchAppStory,
@@ -198,5 +307,77 @@ export const NewMaterialDetail: Story = {
     storyStateOverrides: {
       inventoryStoryState: adjustmentStoryState,
     },
+  },
+}
+
+const demandStoryState = {
+  configured: true,
+  materials: [materialOne, materialTwo],
+  adjustments: [],
+  demands: [demandDraft, demandActive],
+} satisfies NonNullable<WorkbenchStoryStateOverrides["inventoryStoryState"]>
+
+export const DemandList: Story = {
+  args: {
+    initialEntries: ["/inventory/demands"],
+    storyStateOverrides: {
+      inventoryStoryState: demandStoryState,
+    },
+  },
+}
+
+export const DemandDraftDetail: Story = {
+  args: {
+    initialEntries: [`/inventory/demands/${demandDraft.id}`],
+    storyStateOverrides: {
+      inventoryStoryState: {
+        configured: true,
+        materials: [materialOne, materialTwo],
+        adjustments: [],
+        demands: [demandDraft],
+      },
+    },
+  },
+}
+
+export const DemandActiveDetail: Story = {
+  args: {
+    initialEntries: [`/inventory/demands/${demandActive.id}`],
+    storyStateOverrides: {
+      inventoryStoryState: {
+        configured: true,
+        materials: [materialOne, materialTwo],
+        adjustments: [],
+        demands: [demandActive],
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const quantity = await canvas.findByLabelText("TPS62933DRLR 数量")
+    await userEvent.clear(quantity)
+    await userEvent.type(quantity, "2")
+    await expect(quantity).toHaveValue(2)
+    await expect(await canvas.findByRole("button", { name: "关联出库" })).toBeVisible()
+  },
+}
+
+export const DemandActiveEdit: Story = {
+  args: {
+    initialEntries: [`/inventory/demands/${demandActive.id}`],
+    storyStateOverrides: {
+      inventoryStoryState: {
+        configured: true,
+        materials: [materialOne, materialTwo],
+        adjustments: [],
+        demands: [demandActive],
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(await canvas.findByRole("button", { name: "编辑需求" }))
+    await expect(await canvas.findByText("编辑进行中的需求")).toBeVisible()
+    await expect(await canvas.findByRole("button", { name: "保存修改" })).toBeVisible()
   },
 }

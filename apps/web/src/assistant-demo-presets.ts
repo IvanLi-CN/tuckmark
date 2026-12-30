@@ -55,7 +55,7 @@ const CAPABILITIES = {
   provider: "openai-completions",
   streaming: true,
   toolCalls: true,
-  vision: false,
+  vision: true,
   webSearch: false,
 } as const
 
@@ -201,6 +201,7 @@ function approval(
     ageMs: number
   }
 ): AssistantApproval {
+  const createdAt = Date.now() - input.ageMs
   return {
     id: input.id,
     conversationId: input.conversationId,
@@ -208,10 +209,11 @@ function approval(
     tool: input.tool,
     title: input.title,
     summary: input.summary,
+    target: input.target ?? "浏览器本地",
     inputDigest: input.inputDigest,
     status: input.status,
-    createdAt: Date.now() - input.ageMs,
-    expiresAt: Date.now() + 9 * 60_000,
+    createdAt,
+    expiresAt: createdAt + 2 * 60 * 60_000,
     preview: input.preview,
     ...(input.batch === undefined ? {} : { batch: input.batch }),
     ...(input.result === undefined ? {} : { result: input.result }),
@@ -1113,6 +1115,320 @@ export const ASSISTANT_DEMO_PRESETS: readonly AssistantDemoPreset[] = [
         status: "completed",
         createdAt: Date.now() - 85_000,
         updatedAt: Date.now() - 84_000,
+        modelSteps: 1,
+        toolCalls: 1,
+      },
+    ],
+  }),
+
+  preset({
+    id: "netlist-review",
+    title: "网表候选 · 结构化审核",
+    proves:
+      "网表识别结果先进入结构化候选审核，用户可编辑实例、拆分/合并并选择生成需求草稿或写入库存物料。",
+    notes: [
+      "待确认审批卡显示 2 个候选 / 3 个实例",
+      "展开「说明与证据」可查看并编辑 designator 级实例",
+      "提供「生成需求草稿」与「写入库存物料」两个独立动作",
+    ],
+    route: "/inventory",
+    activeConversationId: "demo-netlist",
+    focusApprovalId: "netlist-pending",
+    status: {
+      configured: true,
+      model: "demo-model",
+      providerHost: "demo.local",
+      capabilities: CAPABILITIES,
+      available: true,
+    },
+    config: {
+      configured: true,
+      baseUrl: "https://demo.local/v1",
+      model: "demo-model",
+      apiKeyConfigured: true,
+      providerHost: "demo.local",
+      maxTurnTokens: null,
+      source: "file",
+    },
+    conversations: [
+      conversation("demo-netlist", "控制板网表识别", "/inventory", 25_000),
+      conversation("demo-netlist-partial", "控制板网表识别（部分）", "/inventory", 25_000),
+      conversation("demo-netlist-image-error", "图片网表识别失败", "/inventory", 25_000),
+    ],
+    snapshots: {
+      "demo-netlist": snapshot({
+        conversation: conversation("demo-netlist", "控制板网表识别", "/inventory", 25_000),
+        status: "idle",
+        usage: usage(2_400, 760, 2, ["inventory_netlist_candidates"]),
+        messages: [
+          message("netlist-user-1", "user", [text("识别这份网表并整理成候选。")], 20_000),
+          message(
+            "netlist-assistant-1",
+            "assistant",
+            [
+              text("已识别 2 个候选、3 个实例，请核对后选择写入方式。"),
+              {
+                type: "tool-call",
+                id: "netlist-tool-call",
+                name: "inventory_netlist_candidates",
+                arguments: { name: "控制板", source: "board.enet", buildQuantity: 1 },
+              },
+            ],
+            19_000
+          ),
+        ],
+        turns: [
+          turn({
+            id: "netlist-turn-1",
+            status: "completed",
+            userMessageId: "netlist-user-1",
+            assistantMessageIds: ["netlist-assistant-1"],
+            ageMs: 20_000,
+            toolCalls: 1,
+          }),
+        ],
+        approvals: [
+          approval({
+            id: "netlist-pending",
+            conversationId: "demo-netlist",
+            turnId: "netlist-turn-1",
+            tool: "inventory_netlist_candidates",
+            title: "网表候选审核",
+            summary: "控制板 · 2 个候选 / 3 个实例 · board.enet",
+            inputDigest: "demo-digest-netlist",
+            status: "pending",
+            ageMs: 19_000,
+            batch: {
+              kind: "netlist-candidates",
+              source: "board.enet",
+              name: "控制板",
+              buildQuantity: 1,
+              coverage: {
+                format: "enet",
+                formatConfidence: 0.96,
+                instanceCount: 3,
+                componentCount: 2,
+                declaredCount: 3,
+                partial: false,
+                unprocessed: [],
+              },
+              warnings: [],
+              items: [
+                {
+                  id: "c1",
+                  fullName: "100nF/0402/±10%/50V/X7R",
+                  baseName: "100nF",
+                  variantName: "0402/±10%/50V/X7R",
+                  packageName: "0402",
+                  description: "陶瓷电容",
+                  deviceDetails: "",
+                  quantity: 2,
+                  designators: ["C1", "C2"],
+                  instances: [
+                    {
+                      designator: "C1",
+                      partName: "",
+                      value: "100nF",
+                      packageName: "0402",
+                      quantity: 1,
+                      evidence: ["board.enet · line 1 · C1 100nF"],
+                    },
+                    {
+                      designator: "C2",
+                      partName: "",
+                      value: "100nF",
+                      packageName: "0402",
+                      quantity: 1,
+                      evidence: ["board.enet · line 2 · C2 100nF"],
+                    },
+                  ],
+                  needsAttention: [],
+                  evidence: ["board.enet · line 1-2"],
+                  match: {
+                    status: "existing",
+                    materialId: "material-demo-100nf",
+                    currentQuantity: 8,
+                    packageName: "0402",
+                    note: null,
+                  },
+                },
+                {
+                  id: "c2",
+                  fullName: "10kΩ/0402/±1%",
+                  baseName: "10kΩ",
+                  variantName: "0402/±1%",
+                  packageName: "0402",
+                  description: "厚膜电阻",
+                  deviceDetails: "",
+                  quantity: 1,
+                  designators: ["R1"],
+                  instances: [
+                    {
+                      designator: "R1",
+                      partName: "",
+                      value: "10kΩ",
+                      packageName: "0402",
+                      quantity: 1,
+                      evidence: ["board.enet · line 3 · R1 10kΩ"],
+                    },
+                  ],
+                  needsAttention: [],
+                  evidence: ["board.enet · line 3"],
+                  match: {
+                    status: "new",
+                    materialId: null,
+                    currentQuantity: null,
+                    packageName: null,
+                    note: null,
+                  },
+                },
+              ],
+            },
+          }),
+        ],
+      }),
+      "demo-netlist-partial": snapshot({
+        conversation: conversation(
+          "demo-netlist-partial",
+          "控制板网表识别（部分）",
+          "/inventory",
+          25_000
+        ),
+        status: "idle",
+        usage: usage(1_200, 400, 1, ["inventory_netlist_candidates"]),
+        messages: [
+          message(
+            "netlist-partial-user",
+            "user",
+            [text("识别这份 PDF 网表，只有前 1 页可读。")],
+            20_000
+          ),
+          message(
+            "netlist-partial-assistant",
+            "assistant",
+            [text("已识别 1 个候选，第 2 页未处理，请确认部分覆盖。")],
+            19_000
+          ),
+        ],
+        turns: [
+          turn({
+            id: "netlist-partial-turn",
+            status: "completed",
+            userMessageId: "netlist-partial-user",
+            assistantMessageIds: ["netlist-partial-assistant"],
+            ageMs: 20_000,
+            toolCalls: 1,
+          }),
+        ],
+        approvals: [
+          approval({
+            id: "netlist-partial-pending",
+            conversationId: "demo-netlist-partial",
+            turnId: "netlist-partial-turn",
+            tool: "inventory_netlist_candidates",
+            title: "网表候选审核（部分）",
+            summary: "控制板 · 1 个候选 / 1 个实例 · 第 2 页未处理",
+            inputDigest: "demo-digest-netlist-partial",
+            status: "pending",
+            ageMs: 19_000,
+            batch: {
+              kind: "netlist-candidates",
+              source: "board.pdf",
+              name: "控制板",
+              buildQuantity: 1,
+              coverage: {
+                format: "pdf",
+                formatConfidence: 0.88,
+                instanceCount: 1,
+                componentCount: 1,
+                declaredCount: 2,
+                partial: true,
+                unprocessed: ["第 2 页"],
+              },
+              warnings: ["coverage.unprocessed 非空，已自动标记为部分覆盖。"],
+              items: [
+                {
+                  id: "p1",
+                  fullName: "100nF/0402",
+                  baseName: "100nF",
+                  variantName: "0402",
+                  packageName: "0402",
+                  description: "陶瓷电容",
+                  deviceDetails: "",
+                  quantity: 1,
+                  designators: ["C1"],
+                  instances: [
+                    {
+                      designator: "C1",
+                      partName: "",
+                      value: "100nF",
+                      packageName: "0402",
+                      quantity: 1,
+                      evidence: ["board.pdf · 第 1 页 · C1 100nF"],
+                    },
+                  ],
+                  needsAttention: [],
+                  evidence: ["board.pdf · 第 1 页"],
+                  match: {
+                    status: "new",
+                    materialId: null,
+                    currentQuantity: null,
+                    packageName: null,
+                    note: null,
+                  },
+                },
+              ],
+            },
+          }),
+        ],
+      }),
+      "demo-netlist-image-error": snapshot({
+        conversation: conversation(
+          "demo-netlist-image-error",
+          "图片网表识别失败",
+          "/inventory",
+          25_000
+        ),
+        status: "idle",
+        usage: usage(600, 0, 1),
+        messages: [message("netlist-image-user", "user", [text("识别这张网表图片。")], 20_000)],
+        turns: [
+          turn({
+            id: "netlist-image-turn",
+            status: "failed",
+            userMessageId: "netlist-image-user",
+            assistantMessageIds: [],
+            ageMs: 20_000,
+            error: {
+              code: "invalid-request",
+              message: "Provider 拒绝图片输入：当前模型不支持图片，请改用文本网表或其它模型。",
+              retryable: false,
+            },
+          }),
+        ],
+      }),
+    },
+    usage: usage(2_400, 760, 2, ["inventory_netlist_candidates"]),
+    audit: [
+      {
+        id: "netlist-audit-1",
+        at: new Date(Date.now() - 19_000).toISOString(),
+        conversationId: "demo-netlist",
+        tool: "inventory_netlist_candidates",
+        status: "approval_required",
+        argumentsDigest: "demo-digest-netlist",
+        argumentsSummary: "网表候选审核",
+        approvalId: "netlist-pending",
+      },
+    ],
+    tasks: [
+      {
+        conversationId: "demo-netlist",
+        conversationTitle: "控制板网表识别",
+        turnId: "netlist-turn-1",
+        status: "completed",
+        createdAt: Date.now() - 20_000,
+        updatedAt: Date.now() - 19_000,
         modelSteps: 1,
         toolCalls: 1,
       },

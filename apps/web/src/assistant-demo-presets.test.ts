@@ -32,6 +32,7 @@ describe("assistant demo presets", () => {
       // Every approval must point at a conversation in the same preset.
       for (const approval of preset.snapshots[preset.activeConversationId]?.approvals ?? []) {
         expect(conversationIds).toContain(approval.conversationId)
+        expect(approval.target).toBeTruthy()
       }
 
       // A running preset must actually expose a running turn.
@@ -64,6 +65,22 @@ describe("assistant demo presets", () => {
       byId.get("approval-no-preview")?.snapshots["demo-approval-nopreview"]?.approvals[0]
     expect(noPreview?.status).toBe("pending")
     expect(noPreview?.preview).toBeNull()
+
+    // Netlist review: a pending structured candidate batch with instances.
+    const netlist = byId.get("netlist-review")?.snapshots["demo-netlist"]?.approvals[0]
+    expect(netlist?.status).toBe("pending")
+    expect(netlist?.batch?.kind).toBe("netlist-candidates")
+    expect(netlist?.batch?.items).toHaveLength(2)
+    const partial = byId.get("netlist-review")?.snapshots["demo-netlist-partial"]?.approvals[0]
+    expect(partial?.batch?.kind).toBe("netlist-candidates")
+    if (partial?.batch?.kind === "netlist-candidates") {
+      expect(partial.batch.coverage.partial).toBe(true)
+      expect(partial.batch.coverage.unprocessed).toEqual(["第 2 页"])
+    }
+    const imageError =
+      byId.get("netlist-review")?.snapshots["demo-netlist-image-error"]?.turns[0]?.error
+    expect(imageError?.code).toBe("invalid-request")
+    if (netlist) expect(netlist.expiresAt - netlist.createdAt).toBeGreaterThanOrEqual(7_200_000)
 
     // Unconfigured: disabled composer.
     expect(byId.get("unconfigured")?.status.configured).toBe(false)

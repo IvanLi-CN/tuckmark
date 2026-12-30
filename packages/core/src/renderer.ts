@@ -14,7 +14,7 @@ import type {
   TemplateDefinition,
   TemplateElement,
 } from "./types.js"
-import { renderOptionsSchema, safeTextLabelSchema } from "./types.js"
+import { directCanvasSchema, renderOptionsSchema, safeTextLabelSchema } from "./types.js"
 
 const continuousSafetyRowDensityThreshold = 320
 const continuousSafetyTargetDarkBits = 220
@@ -203,17 +203,18 @@ export function renderCanvasToPreview(
   canvas: DirectCanvasDefinition,
   options?: unknown
 ): { artifact: PreviewArtifact; png: Buffer; bitmap: Buffer; svg: string } {
+  const parsedCanvas = directCanvasSchema.parse(canvas)
   const renderOptions = renderOptionsSchema.parse(options ?? {})
-  const svg = buildSvg(canvas.width, canvas.height, canvas.elements, {})
+  const svg = buildSvg(parsedCanvas.width, parsedCanvas.height, parsedCanvas.elements, {})
   const png = normalizeContinuousPaperPng(renderSvgToPng(svg), renderOptions)
-  const bitmap = thresholdPngToBitmap(png, canvas.width, canvas.height)
+  const bitmap = thresholdPngToBitmap(png, parsedCanvas.width, parsedCanvas.height)
   const artifact = createPreviewArtifactBase({
     source: "canvas",
-    name: canvas.name,
+    name: parsedCanvas.name,
     renderOptions,
     input: {},
-    width: canvas.width,
-    height: canvas.height,
+    width: parsedCanvas.width,
+    height: parsedCanvas.height,
   })
 
   return { artifact, png, bitmap, svg }

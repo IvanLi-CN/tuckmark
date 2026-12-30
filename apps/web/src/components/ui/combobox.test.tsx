@@ -43,6 +43,13 @@ function optionLabels(): string[] {
   )
 }
 
+async function press(input: HTMLInputElement, key: string): Promise<void> {
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }))
+    await flush()
+  })
+}
+
 afterEach(() => {
   act(() => root?.unmount())
   root = null
@@ -77,5 +84,31 @@ describe("Combobox", () => {
       await flush()
     })
     expect(optionLabels()).toEqual(["gpt-4.1-mini"])
+  })
+
+  it("points aria-activedescendant at the active option", async () => {
+    const input = await render("")
+    await act(async () => {
+      input.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))
+      await flush()
+    })
+    const options = [...document.querySelectorAll("[role='option']")]
+    expect(options).toHaveLength(3)
+    for (const option of options) {
+      expect(option.id).toBeTruthy()
+    }
+    expect(input.getAttribute("aria-activedescendant")).toBe(options[0]?.id)
+
+    await press(input, "ArrowDown")
+    expect(input.getAttribute("aria-activedescendant")).toBe(options[1]?.id)
+    expect(document.getElementById(options[1]?.id ?? "")?.textContent?.trim()).toBe(
+      OPTIONS[1]?.label
+    )
+
+    await press(input, "ArrowDown")
+    expect(input.getAttribute("aria-activedescendant")).toBe(options[2]?.id)
+
+    await press(input, "Escape")
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false)
   })
 })

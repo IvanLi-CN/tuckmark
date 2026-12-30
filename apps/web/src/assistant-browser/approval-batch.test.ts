@@ -5,6 +5,7 @@ import {
   describeVerdicts,
   INVENTORY_IMPORT_MAX_ITEMS,
   inventoryItemId,
+  readInventoryImportBatchId,
   readInventoryImportItems,
   readInventoryImportSource,
   runInventoryImport,
@@ -33,6 +34,10 @@ describe("inventory import batch", () => {
     })
     expect(readInventoryImportSource({ source: "  订单数据 (3).xlsx " })).toBe("订单数据 (3).xlsx")
     expect(readInventoryImportSource({})).toBeNull()
+    expect(readInventoryImportBatchId({ batchId: "  batch-1 " })).toBe("batch-1")
+    expect(readInventoryImportBatchId({ batchId: "   " })).toBeNull()
+    expect(readInventoryImportBatchId({ batchId: 42 })).toBeNull()
+    expect(readInventoryImportBatchId({})).toBeNull()
   })
 
   it("rejects an empty batch, an oversized batch, and a nameless row", () => {
@@ -196,6 +201,24 @@ describe("inventory import batch", () => {
     ])
   })
 
+  it("passes each row index to restock so identical rows stay distinct", async () => {
+    const items = readInventoryImportItems({
+      items: [material("TPS62933DRLR", { quantity: 5 }), material("TPS62933DRLR", { quantity: 5 })],
+    })
+    const save = vi.fn(async (item: { fullName: string }) => ({
+      id: `material-${item.fullName}`,
+      fullName: item.fullName,
+    }))
+    const restock = vi.fn(
+      async (_item: unknown, stored: { id: string; fullName: string }, _index: number) => ({
+        ...stored,
+      })
+    )
+    await runInventoryImport(items, [], save, restock)
+    expect(restock).toHaveBeenCalledTimes(2)
+    expect(restock.mock.calls.map((call) => call[2])).toEqual([0, 1])
+  })
+
   it("refuses a quantity row when the batch has no stock writer", async () => {
     const items = readInventoryImportItems({
       items: [material("TPS62933DRLR", { quantity: 39 })],
@@ -219,7 +242,9 @@ describe("inventory import batch", () => {
     const restock = vi.fn(async () => {
       throw new Error("DEVD unavailable")
     })
-    const failure = await runInventoryImport(items, [], save, restock).then(
+    const failure = await runInventoryImport(items, [], save, restock, {
+      batchId: "batch-1",
+    }).then(
       () => null,
       (error: unknown) => error as Error
     )
@@ -227,6 +252,7 @@ describe("inventory import batch", () => {
     expect(failure?.message).toContain("material-TPS62933DRLR")
     expect(failure?.message).toContain("库存调整可能未生效")
     expect(failure?.message).toContain("重试该行时带上该物料 id")
+    expect(failure?.message).toContain("batchId=batch-1")
     expect(save).toHaveBeenCalledTimes(1)
   })
 
