@@ -166,6 +166,96 @@ export const ApprovalWithPreview: Story = {
   },
 }
 
+function createNetlistApprovalClient(): FixtureAssistantClient {
+  const client = new FixtureAssistantClient()
+  client.snapshots.set(
+    "conversation-1",
+    createSnapshot({
+      approvals: [
+        createPendingApproval({
+          tool: "inventory_netlist_candidates",
+          title: "网表候选审核",
+          summary: "控制板 · 2 个候选 / 3 个实例 · board.enet",
+          batch: {
+            kind: "netlist-candidates",
+            source: "board.enet",
+            name: "控制板",
+            buildQuantity: 1,
+            coverage: {
+              format: "enet",
+              formatConfidence: 0.96,
+              instanceCount: 3,
+              componentCount: 2,
+              declaredCount: 3,
+              partial: false,
+              unprocessed: [],
+            },
+            warnings: ["候选 c2 需要确认封装。"],
+            items: [
+              {
+                id: "c1",
+                fullName: "100nF/0402/±10%/50V/X7R",
+                baseName: "",
+                variantName: "",
+                packageName: "0402",
+                description: "",
+                deviceDetails: "",
+                quantity: 2,
+                designators: ["C1", "C2"],
+                needsAttention: [],
+                evidence: ["board.enet · line 4-5"],
+                match: {
+                  status: "existing",
+                  materialId: "material-1",
+                  currentQuantity: 8,
+                  packageName: "0402",
+                  note: null,
+                },
+              },
+              {
+                id: "c2",
+                fullName: "10kΩ/0402",
+                baseName: "",
+                variantName: "",
+                packageName: "0402",
+                description: "",
+                deviceDetails: "",
+                quantity: 1,
+                designators: ["R1"],
+                needsAttention: ["封装待确认"],
+                evidence: ["board.enet · line 8"],
+                match: {
+                  status: "new",
+                  materialId: null,
+                  currentQuantity: null,
+                  packageName: null,
+                  note: null,
+                },
+              },
+            ],
+          },
+        }),
+      ],
+    })
+  )
+  return client
+}
+
+export const NetlistCandidatesReview: Story = {
+  name: "Netlist candidate review",
+  render: (args) => <AssistantPanel {...args} client={createNetlistApprovalClient()} />,
+}
+
+export const NetlistCandidates: Story = {
+  name: "Netlist candidate confirm",
+  render: (args) => <AssistantPanel {...args} client={createNetlistApprovalClient()} />,
+  play: async () => {
+    await expect(await screen.findByText("库存已有")).toBeVisible()
+    await userEvent.click(await screen.findByRole("button", { name: "生成需求草稿" }))
+    await expect(await screen.findByText("已确认")).toBeVisible()
+  },
+}
+
 export const BatchIntake: Story = {
   name: "Batch intake",
   args: {

@@ -18,6 +18,7 @@ export type DataDirectoryManifestV1 = {
     workingCopies: number
     materials: number
     adjustments: number
+    demands?: number
   }
 }
 
@@ -62,6 +63,7 @@ export type RuntimeSnapshotSummary = {
   workingCopies: number
   materials: number
   adjustments: number
+  demands?: number
 }
 
 export type DataDirectoryHealth =

@@ -236,7 +236,7 @@ describe("SystemDataStorageCard", () => {
         versions: [],
         workingCopies: [],
       },
-      inventory: { materials: [], adjustments: [] },
+      inventory: { materials: [], adjustments: [], demands: [] },
     }
     devdDataClientMocks.exportArchive.mockResolvedValue(archive)
     const createObjectUrl = vi.fn((_: Blob) => "blob:tuckmark-test")
@@ -321,6 +321,7 @@ describe("SystemDataStorageCard", () => {
           inventorySnapshot: {
             materials: [],
             adjustments: [],
+            demands: [],
           },
           summary: {
             exportedAt: new Date().toISOString(),

@@ -930,6 +930,46 @@ describe("cli smoke", () => {
     })
   })
 
+  it("rejects demand links on non-out CLI adjustments", {
+    timeout: 20_000,
+  }, async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "tuckmark-cli-inventory-demand-link-"))
+    tempDirs.push(dataDir)
+    await withDevd(dataDir, async (instance) => {
+      const created = JSON.parse(
+        (await runCliOn(instance, ["inventory", "create", "--full-name", "DEMAND-LINK-TEST"]))
+          .stdout
+      ) as { material: { id: string } }
+
+      const rejected = await runCliWithEnvAllowFailure(
+        [
+          "inventory",
+          "adjust",
+          "--id",
+          created.material.id,
+          "--kind",
+          "in",
+          "--quantity",
+          "1",
+          "--demand",
+          "demand-1",
+          "--demand-line",
+          "line-1",
+          "--instance",
+          instance,
+        ],
+        {}
+      )
+      expect(rejected.stderr).toContain("Only out adjustments can link a demand line.")
+
+      const shown = JSON.parse(
+        (await runCliOn(instance, ["inventory", "show", "--id", created.material.id])).stdout
+      ) as { material: { currentQuantity: number }; adjustments: unknown[] }
+      expect(shown.material.currentQuantity).toBe(0)
+      expect(shown.adjustments).toHaveLength(0)
+    })
+  })
+
   it("recovers an interrupted inventory adjustment before listing materials", {
     timeout: 20_000,
   }, async () => {
