@@ -47,8 +47,6 @@ import {
   DEFAULT_TEXT_VERTICAL_ALIGN,
   encodeDataMatrix,
   getTextFontFamilyStack,
-  MAX_CANVAS_AREA,
-  MAX_CANVAS_DIMENSION,
   normalizeTextLineHeight,
   resolveTextAxisFit,
   resolveTextLayout,
@@ -166,6 +164,7 @@ import {
   CANVAS_DOTS_PER_MILLIMETER,
   canvasDotsToMillimeters,
   canvasMillimetersToDots,
+  getCanvasLimitValidationError,
 } from "./lib/canvas-units.js"
 import { recordTextFontRecentUse, recordTextFontUsageDuration } from "./lib/text-font-usage.js"
 import { preloadCanvasTextFonts } from "./lib/text-fonts.js"
@@ -2101,23 +2100,6 @@ function getPrintTargetWidth(controller: WorkbenchController): number {
 function getCanvasCapabilityWarning(draft: CanvasDraftDocument, controller: WorkbenchController) {
   const targetWidth = getPrintTargetWidth(controller)
   return getCanvasDimensionCapabilityMessage(draft, targetWidth)
-}
-
-function getCanvasLimitValidationError(
-  dimension: CanvasDimension,
-  printerDpi: number
-): string | null {
-  const dotsPerMillimeter = printerDpi / 25.4
-  const widthDots = Math.round(dimension.width * dotsPerMillimeter)
-  const heightDots = Math.round(dimension.height * dotsPerMillimeter)
-  if (
-    widthDots > MAX_CANVAS_DIMENSION ||
-    heightDots > MAX_CANVAS_DIMENSION ||
-    widthDots * heightDots > MAX_CANVAS_AREA
-  ) {
-    return `标签尺寸过大：在 ${printerDpi} DPI 下为 ${widthDots} × ${heightDots} dots，超过画布上限（单边 ${MAX_CANVAS_DIMENSION}、面积 ${MAX_CANVAS_AREA}）。`
-  }
-  return null
 }
 
 function getVisibleGridBounds(
@@ -4570,8 +4552,12 @@ function CanvasOutput({
 
   const draftIssues = React.useMemo(() => getVisibleDraftIssues(state.draft), [state.draft])
   const draftWarnings = React.useMemo(() => getVisibleDraftWarnings(state.draft), [state.draft])
-  const capabilityWarning = getCanvasCapabilityWarning(state.draft, controller)
-  const canSubmitOutput = draftIssues.length === 0
+  const canvasLimitError = getCanvasLimitValidationError(
+    { width: state.draft.width, height: state.draft.height },
+    controller.renderOptions.printerDpi
+  )
+  const capabilityWarning = canvasLimitError ?? getCanvasCapabilityWarning(state.draft, controller)
+  const canSubmitOutput = draftIssues.length === 0 && canvasLimitError === null
   const outputHint = canSubmitOutput
     ? readOnly
       ? "历史快照只读，恢复当前草稿后才能继续输出。"

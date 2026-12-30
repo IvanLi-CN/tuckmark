@@ -8,6 +8,7 @@ import path from "node:path"
 import {
   compileUserTemplatePackageToCanvas,
   formatReleaseMetadata,
+  MAX_CANVAS_DIMENSION,
   parseUserTemplatePackage,
   type RenderOptions,
   resolveUserTemplatePackageRenderOptions,
@@ -37,8 +38,8 @@ const templateInputSchema = z.object({
 
 const canvasInputSchema = z.object({
   name: z.string().default("Canvas"),
-  width: z.number().positive(),
-  height: z.number().positive(),
+  width: z.number().positive().max(MAX_CANVAS_DIMENSION),
+  height: z.number().positive().max(MAX_CANVAS_DIMENSION),
   text: z.string().default(""),
 })
 

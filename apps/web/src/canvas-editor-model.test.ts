@@ -26,7 +26,7 @@ import {
   toCanvasPrintSource,
   toggleElementBinding,
 } from "./canvas-editor-model.js"
-import { CANVAS_DOTS_PER_MILLIMETER } from "./lib/canvas-units.js"
+import { CANVAS_DOTS_PER_MILLIMETER, getCanvasLimitValidationError } from "./lib/canvas-units.js"
 import type { CanvasDraftDocument, CanvasDraftElement } from "./types.js"
 
 type CompiledCanvasElement = ReturnType<typeof compileDraftToCanvasDefinition>["elements"][number]
@@ -1128,5 +1128,11 @@ describe("canvas-editor-model monochrome contract", () => {
     if (normalizedDuplicate?.kind === "text") {
       expect(normalizedDuplicate.value).toBe(normalized.fields[0]?.defaultValue)
     }
+  })
+
+  it("validates canvas limits at both export and printer densities", () => {
+    expect(getCanvasLimitValidationError({ width: 100, height: 100 }, 203)).toBeNull()
+    expect(getCanvasLimitValidationError({ width: 500, height: 501 }, 203)).toContain("8 dots/mm")
+    expect(getCanvasLimitValidationError({ width: 500, height: 400 }, 300)).toContain("300 DPI")
   })
 })

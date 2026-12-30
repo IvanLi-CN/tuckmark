@@ -165,4 +165,25 @@ describe("encodeBrowserPngBytes", () => {
     expect(preview.artifact.source).toBe("safe_text")
     expect(preview.artifact.templateId).toBe("safe-text-label")
   })
+
+  it("rejects oversized canvas sources before browser materialization", async () => {
+    const { materializeBrowserPreview } = await import("./browser-print-payload.js")
+    await expect(
+      materializeBrowserPreview({
+        kind: "canvas",
+        canvas: { id: "oversized", name: "Oversized", width: 5000, height: 96, elements: [] },
+        renderOptions: {
+          printerModel: "P2",
+          printerDpi: 203,
+          paperType: "continuous",
+          threshold: 150,
+          printWidthDots: 384,
+          xOffsetDots: 0,
+          yOffsetDots: 0,
+          printStrengthLevel: 0,
+          previewScale: 4,
+        },
+      })
+    ).rejects.toThrow(/too big|maximum|4096/iu)
+  })
 })

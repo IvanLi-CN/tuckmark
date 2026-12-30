@@ -75,7 +75,7 @@ export type {
   TemplateElement,
   TemplateField,
 } from "./types.js"
-export { MAX_CANVAS_AREA, MAX_CANVAS_DIMENSION } from "./types.js"
+export { directCanvasSchema, MAX_CANVAS_AREA, MAX_CANVAS_DIMENSION } from "./types.js"
 export type { UserTemplatePackage, UserTemplatePackageField } from "./user-template-package.js"
 export {
   compileUserTemplatePackageToCanvas,

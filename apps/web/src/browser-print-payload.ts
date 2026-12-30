@@ -1,5 +1,5 @@
 import type { DirectCanvasDefinition, SafeTextLabelInput } from "../../../packages/core/src/web.js"
-import { buildSvg, getTemplateById } from "../../../packages/core/src/web.js"
+import { buildSvg, directCanvasSchema, getTemplateById } from "../../../packages/core/src/web.js"
 import { encodeBrowserPngMessages } from "./browser-print-wasm.js"
 import { resolvePositionedPrintFrame } from "./output-settings.js"
 import type { ArtifactData, ArtifactPackets, PreviewArtifact, RenderOptions } from "./types.js"
@@ -405,21 +405,22 @@ export async function materializeBrowserPreview(
   }
 
   if (source.kind === "canvas") {
-    const svg = buildSvg(source.canvas.width, source.canvas.height, source.canvas.elements, {})
+    const canvas = directCanvasSchema.parse(source.canvas)
+    const svg = buildSvg(canvas.width, canvas.height, canvas.elements, {})
     const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
     const artifact: PreviewArtifact = {
       id: `browser-${crypto.randomUUID()}`,
       source: "canvas",
-      name: source.canvas.name,
-      templateId: source.canvas.id,
+      name: canvas.name,
+      templateId: canvas.id,
       createdAt: new Date().toISOString(),
       renderOptions,
       input: {},
       pngPath: "browser://preview.png",
       bitmapPath: "browser://preview.bin",
       svgPath: "browser://preview.svg",
-      width: source.canvas.width,
-      height: source.canvas.height,
+      width: canvas.width,
+      height: canvas.height,
     }
 
     return { artifact, dataUrl, source }
