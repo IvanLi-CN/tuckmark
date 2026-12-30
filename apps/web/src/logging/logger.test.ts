@@ -59,7 +59,9 @@ describe("diagnostic logger", () => {
       },
     } as unknown as DiagnosticsIdbSink
     const logger = new DiagnosticLogger({ sink })
+    logger.info("app", DIAGNOSTIC_CODES.appBoot, { message: "boot" })
     await expect(logger.clear()).rejects.toThrow("clear failed")
+    expect(logger.getStatus().memoryEventCount).toBe(1)
   })
 
   it("degrades to memory-only with exactly one warn when persistence fails", async () => {

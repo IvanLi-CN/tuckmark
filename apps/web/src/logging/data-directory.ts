@@ -25,6 +25,7 @@ export const DIAGNOSTICS_DATA_DIRECTORY_STORAGE_KEY = "tuckmark.diagnostics.data
 
 const BATCH_SIZE = 50
 const FLUSH_DELAY_MS = 2_000
+const MAX_BROWSER_SEGMENTS_PER_DAY = 20
 
 export type DiagnosticsDataDirectoryStatus = DiagnosticsSecondaryStatus & {
   readonly surface: AppSurface
@@ -41,6 +42,7 @@ export type DiagnosticsDataDirectoryOptions = {
   onDegraded?: (reason: string) => void
   flushDelayMs?: number
   batchSize?: number
+  segmentBytes?: number
 }
 
 function resolveAmbientSurface(): AppSurface {
@@ -78,6 +80,7 @@ export class DiagnosticsDataDirectoryPersistence {
   private readonly onDegraded: ((reason: string) => void) | undefined
   private readonly flushDelayMs: number
   private readonly batchSize: number
+  private readonly segmentBytes: number
   private readonly listeners = new Set<() => void>()
 
   private surface: AppSurface
@@ -114,6 +117,7 @@ export class DiagnosticsDataDirectoryPersistence {
     this.onDegraded = options.onDegraded
     this.flushDelayMs = Math.max(0, options.flushDelayMs ?? FLUSH_DELAY_MS)
     this.batchSize = Math.max(1, options.batchSize ?? BATCH_SIZE)
+    this.segmentBytes = Math.max(1, options.segmentBytes ?? DIAGNOSTIC_LOG_SEGMENT_BYTES)
   }
 
   /** Called once at app boot with the resolved surface and runtime mode. */
@@ -466,18 +470,20 @@ export class DiagnosticsDataDirectoryPersistence {
     date: Date,
     incomingBytes: number
   ): Promise<FileSystemFileHandle> {
-    for (let segment = 0; segment < 1_000; segment += 1) {
+    for (let segment = 0; segment < MAX_BROWSER_SEGMENTS_PER_DAY; segment += 1) {
       const name = diagnosticLogFileName("web", date, segment)
       const existing = await logs.getFileHandle(name).catch(() => null)
       if (!existing) {
         return await logs.getFileHandle(name, { create: true })
       }
       const file = await existing.getFile()
-      if (file.size === 0 || file.size + incomingBytes <= DIAGNOSTIC_LOG_SEGMENT_BYTES) {
+      if (file.size === 0 || file.size + incomingBytes <= this.segmentBytes) {
         return existing
       }
     }
-    throw new Error("Diagnostics log segment limit reached.")
+    const oldestName = diagnosticLogFileName("web", date, 0)
+    await logs.removeEntry(oldestName).catch(() => undefined)
+    return await logs.getFileHandle(oldestName, { create: true })
   }
 
   private async pruneOldFiles(logs: FileSystemDirectoryHandle, today: string): Promise<void> {

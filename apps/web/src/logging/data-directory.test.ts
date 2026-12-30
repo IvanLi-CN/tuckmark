@@ -349,6 +349,33 @@ describe("data directory diagnostics persistence", () => {
     expect(files.has("web-20260101.jsonl")).toBe(false)
   })
 
+  it("caps daily segments and rotates the oldest browser log segment", async () => {
+    const files = new Map<string, string>()
+    for (let segment = 0; segment < 20; segment += 1) {
+      const name =
+        segment === 0
+          ? "web-20261217.jsonl"
+          : `web-20261217-${String(segment).padStart(2, "0")}.jsonl`
+      files.set(name, "x")
+    }
+    const handle = createFakeLogsDirectory(files)
+    const persistence = new DiagnosticsDataDirectoryPersistence({
+      surface: "browser-static",
+      storage: createMemoryStorage({ [DIAGNOSTICS_DATA_DIRECTORY_STORAGE_KEY]: "true" }),
+      loadHandle: async () => createDirectoryRoot(handle),
+      now: () => NOW,
+      segmentBytes: 1,
+    })
+    persistence.configure({ surface: "browser-static", mode: "runtime" })
+    await persistence.setEnabled(true)
+    persistence.enqueue(createEvent(1))
+    await persistence.flush()
+
+    expect(files.size).toBe(20)
+    expect(files.get("web-20261217.jsonl")).toContain("event-1")
+    expect(files.has("web-20261217-19.jsonl")).toBe(true)
+  })
+
   it("disables the toggle without an attached data directory", async () => {
     const persistence = new DiagnosticsDataDirectoryPersistence({
       surface: "browser-static",

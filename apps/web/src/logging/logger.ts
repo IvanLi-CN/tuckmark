@@ -446,8 +446,8 @@ export class DiagnosticLogger {
 
   /** Clear diagnostic events only. Business data is never touched. */
   async clear(): Promise<void> {
-    this.ring.clear()
     await this.sink?.clear()
+    this.ring.clear()
     this.invalidateStatus()
     this.info("app", DIAGNOSTIC_CODES.diagnosticsClear, {
       message: "已清除本机诊断日志。",
