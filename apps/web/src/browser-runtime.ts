@@ -1,7 +1,21 @@
 import type { DirectCanvasDefinition, TemplateDefinition } from "../../../packages/core/src/web.js"
-import { buildSvg, presetTemplateData, wrapText } from "../../../packages/core/src/web.js"
+import {
+  buildSvg,
+  directCanvasSchema,
+  presetTemplateData,
+  renderOptionsSchema,
+  wrapText,
+} from "../../../packages/core/src/web.js"
 import { isRuntimeIndexedDbAvailable, resolveRuntimeIndexedDbName } from "./demo/runtime-storage.js"
 import type { ArtifactData, PreviewArtifact, RenderOptions, Template } from "./types.js"
+
+function parseRenderOptions(value: unknown): RenderOptions {
+  const parsed = renderOptionsSchema.parse(value)
+  return {
+    ...parsed,
+    printStrengthLevel: parsed.printStrengthLevel as RenderOptions["printStrengthLevel"],
+  }
+}
 
 export type StoredArtifact = {
   artifact: PreviewArtifact
@@ -46,7 +60,8 @@ function renderSafeTextSvg(
   text: string,
   renderOptions: RenderOptions
 ): { svg: string; width: number; height: number } {
-  const width = renderOptions.printWidthDots
+  const parsedOptions = parseRenderOptions(renderOptions)
+  const width = parsedOptions.printWidthDots
   const lineHeight = 34
   const horizontalPadding = 16
   const verticalPadding = 16
@@ -464,11 +479,12 @@ export async function previewTemplateInBrowser(input: {
 }): Promise<{ artifact: PreviewArtifact }> {
   const template = getTemplateById(input.templateId)
   const normalizedInput = normalizeTemplateInput(template, input.input)
-  const renderOptions = createArtifactRenderOptions(input.renderOptions)
+  const inputOptions = parseRenderOptions(input.renderOptions)
+  const renderOptions = createArtifactRenderOptions(inputOptions)
   const svg = buildSvg(template.width, template.height, template.elements, normalizedInput)
   const normalizedImage = normalizeContinuousPaperImageData(
     await svgToImageData(svg, template.width, template.height),
-    input.renderOptions
+    inputOptions
   )
   const artifact: PreviewArtifact = {
     id: createArtifactId(),
@@ -493,23 +509,25 @@ export async function previewCanvasInBrowser(input: {
   canvas: DirectCanvasDefinition
   renderOptions: RenderOptions
 }): Promise<{ artifact: PreviewArtifact }> {
-  const renderOptions = createArtifactRenderOptions(input.renderOptions)
-  const svg = buildSvg(input.canvas.width, input.canvas.height, input.canvas.elements, {})
+  const canvas = directCanvasSchema.parse(input.canvas)
+  const inputOptions = parseRenderOptions(input.renderOptions)
+  const renderOptions = createArtifactRenderOptions(inputOptions)
+  const svg = buildSvg(canvas.width, canvas.height, canvas.elements, {})
   const normalizedImage = normalizeContinuousPaperImageData(
-    await svgToImageData(svg, input.canvas.width, input.canvas.height),
-    input.renderOptions
+    await svgToImageData(svg, canvas.width, canvas.height),
+    inputOptions
   )
   const artifact: PreviewArtifact = {
     id: createArtifactId(),
     source: "canvas",
-    name: input.canvas.name,
-    templateId: input.canvas.id,
+    name: canvas.name,
+    templateId: canvas.id,
     createdAt: new Date().toISOString(),
     pngPath: "browser://preview.png",
     bitmapPath: "browser://preview.bin",
     svgPath: "browser://preview.svg",
-    width: input.canvas.width,
-    height: input.canvas.height,
+    width: canvas.width,
+    height: canvas.height,
     renderOptions,
     input: {},
   }
@@ -523,7 +541,8 @@ export async function previewSafeTextInBrowser(input: {
   title: string
   renderOptions: RenderOptions
 }): Promise<{ artifact: PreviewArtifact }> {
-  const renderOptions = createArtifactRenderOptions(input.renderOptions, {
+  const inputOptions = parseRenderOptions(input.renderOptions)
+  const renderOptions = createArtifactRenderOptions(inputOptions, {
     paperType: "continuous",
   })
   const { svg, width, height } = renderSafeTextSvg(input.text, renderOptions)

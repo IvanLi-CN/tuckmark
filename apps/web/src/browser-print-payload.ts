@@ -1,5 +1,10 @@
 import type { DirectCanvasDefinition, SafeTextLabelInput } from "../../../packages/core/src/web.js"
-import { buildSvg, directCanvasSchema, getTemplateById } from "../../../packages/core/src/web.js"
+import {
+  buildSvg,
+  directCanvasSchema,
+  getTemplateById,
+  renderOptionsSchema,
+} from "../../../packages/core/src/web.js"
 import { encodeBrowserPngMessages } from "./browser-print-wasm.js"
 import { resolvePositionedPrintFrame } from "./output-settings.js"
 import type { ArtifactData, ArtifactPackets, PreviewArtifact, RenderOptions } from "./types.js"
@@ -99,7 +104,8 @@ function createSafeTextDefinition(request: SafeTextLabelInput): {
   elements: DirectCanvasDefinition["elements"]
   input: Record<string, string>
 } {
-  const width = request.renderOptions?.printWidthDots ?? 384
+  const parsedOptions = renderOptionsSchema.parse(request.renderOptions ?? {})
+  const width = parsedOptions.printWidthDots
   const lineHeight = 34
   const horizontalPadding = 16
   const verticalPadding = 16
@@ -377,9 +383,12 @@ export async function encodeBrowserPngBytes(
 export async function materializeBrowserPreview(
   source: BrowserPrintSource
 ): Promise<BrowserPreviewMaterialization> {
-  const renderOptions = {
-    ...source.renderOptions,
-    previewScale: source.renderOptions.previewScale ?? DEFAULT_PREVIEW_SCALE,
+  const parsedOptions = renderOptionsSchema.parse(source.renderOptions)
+  const renderOptions: BrowserRenderOptions = {
+    ...parsedOptions,
+    printStrengthLevel:
+      parsedOptions.printStrengthLevel as BrowserRenderOptions["printStrengthLevel"],
+    previewScale: parsedOptions.previewScale ?? DEFAULT_PREVIEW_SCALE,
   }
 
   if (source.kind === "template") {

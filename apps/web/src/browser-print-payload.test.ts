@@ -186,4 +186,26 @@ describe("encodeBrowserPngBytes", () => {
       })
     ).rejects.toThrow(/too big|maximum|4096/iu)
   })
+
+  it("rejects oversized safe-text widths before browser materialization", async () => {
+    const { materializeBrowserPreview } = await import("./browser-print-payload.js")
+    await expect(
+      materializeBrowserPreview({
+        kind: "safe-text",
+        text: "Tuckmark",
+        title: "Oversized",
+        renderOptions: {
+          printerModel: "P2",
+          printerDpi: 203,
+          paperType: "continuous",
+          threshold: 150,
+          printWidthDots: 100_000,
+          xOffsetDots: 0,
+          yOffsetDots: 0,
+          printStrengthLevel: 0,
+          previewScale: 4,
+        },
+      })
+    ).rejects.toThrow(/4096|too big|maximum/iu)
+  })
 })
