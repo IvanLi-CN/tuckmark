@@ -76,7 +76,7 @@ cd apps/web && bunx tsc --noEmit -p tsconfig.json
 # passed (with generated detonger-wasm status stub in this worktree)
 
 bun run --filter @tuckmark/server test
-# 9 files, 94 tests passed
+# 9 files, 95 tests passed
 
 bun run --filter @tuckmark/server typecheck
 # passed
