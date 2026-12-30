@@ -97,6 +97,8 @@ type InventoryPersistence =
 type InventoryAdjustmentIdempotencyOptions = {
   /** Reuse an already-applied exact inbound adjustment note (import retries). */
   skipIfNote?: string
+  /** Allow matching an import note after stripping a duplicate-row batch-size suffix. */
+  skipIfNoteMatch?: "exact" | "normalized"
   /** Atomically apply only the missing inbound delta for one approval marker. */
   idempotentInbound?: {
     marker: string
@@ -119,13 +121,17 @@ function planInventoryAdjustment(
   adjustments: readonly InventoryAdjustment[]
 ): InventoryAdjustmentPlan {
   if (args.skipIfNote) {
-    const normalizedSkipNote = normalizeImportAdjustmentNote(args.skipIfNote)
+    const allowNormalized = args.skipIfNoteMatch === "normalized"
+    const normalizedSkipNote = allowNormalized
+      ? normalizeImportAdjustmentNote(args.skipIfNote)
+      : undefined
     const existing = adjustments.find(
       (adjustment) =>
         adjustment.materialId === materialId &&
         adjustment.kind === "in" &&
         (adjustment.note === args.skipIfNote ||
-          normalizeImportAdjustmentNote(adjustment.note) === normalizedSkipNote)
+          (allowNormalized &&
+            normalizeImportAdjustmentNote(adjustment.note) === normalizedSkipNote))
     )
     if (existing) return { kind: "reuse", adjustment: existing }
   }

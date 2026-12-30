@@ -806,55 +806,78 @@ async function readSpreadsheet(file: File, limit: number) {
     pushLine("")
   }
   const full = lines.join("\n").trimEnd()
-  const { keptChars, ...capped } = capText(full, limit)
-  const unprocessed: string[] = []
-  // The truncation marker is reserved inside the limit, so rows are retained
-  // only up to the prefix capText kept rather than the raw `limit`.
-  let stopSheetIndex: number | null = null
-  let partialRowNumber: number | null = null
-  let firstUnprocessedRow: number | null = null
-  if (capped.truncated) {
-    const span = rowSpans.find((entry) => entry.end > keptChars)
-    if (span) {
-      stopSheetIndex = span.sheetIndex
-      if (span.start < keptChars) {
-        partialRowNumber = span.rowIndex + 1
-        firstUnprocessedRow = partialRowNumber + 1
-      } else {
-        firstUnprocessedRow = span.rowIndex + 1
+  const buildUnprocessed = (cappedTruncated: boolean, keptChars: number): string[] => {
+    const unprocessed: string[] = []
+    // The truncation marker is reserved inside the limit, so rows are retained
+    // only up to the prefix capText kept rather than the raw `limit`.
+    let stopSheetIndex: number | null = null
+    let partialRowNumber: number | null = null
+    let firstUnprocessedRow: number | null = null
+    if (cappedTruncated) {
+      const span = rowSpans.find((entry) => entry.end > keptChars)
+      if (span) {
+        stopSheetIndex = span.sheetIndex
+        if (span.start < keptChars) {
+          partialRowNumber = span.rowIndex + 1
+          firstUnprocessedRow = partialRowNumber + 1
+        } else {
+          firstUnprocessedRow = span.rowIndex + 1
+        }
       }
+    } else if (exhaustedAt) {
+      // Trimming trailing whitespace kept the whole crossing row; later rows are
+      // still unprocessed because reading stopped there.
+      stopSheetIndex = exhaustedAt.sheetIndex
+      firstUnprocessedRow = exhaustedAt.rowIndex + 2
     }
-  } else if (exhaustedAt) {
-    // Trimming trailing whitespace kept the whole crossing row; later rows are
-    // still unprocessed because reading stopped there.
-    stopSheetIndex = exhaustedAt.sheetIndex
-    firstUnprocessedRow = exhaustedAt.rowIndex + 2
-  }
-  if (stopSheetIndex !== null) {
-    const stoppedSheet = sheets[stopSheetIndex]
-    if (stoppedSheet) {
-      const sheetName = stoppedSheet.sheet
-      if (partialRowNumber !== null) {
-        unprocessed.push(`工作表“${sheetName}”第 ${partialRowNumber} 行尾部`)
+    if (stopSheetIndex !== null) {
+      const stoppedSheet = sheets[stopSheetIndex]
+      if (stoppedSheet) {
+        const sheetName = stoppedSheet.sheet
+        if (partialRowNumber !== null) {
+          unprocessed.push(`工作表“${sheetName}”第 ${partialRowNumber} 行尾部`)
+        }
+        if (firstUnprocessedRow !== null && firstUnprocessedRow <= stoppedSheet.data.length) {
+          unprocessed.push(
+            `工作表“${sheetName}”第 ${firstUnprocessedRow}-${stoppedSheet.data.length} 行`
+          )
+        }
       }
-      if (firstUnprocessedRow !== null && firstUnprocessedRow <= stoppedSheet.data.length) {
+      for (let sheetIndex = stopSheetIndex + 1; sheetIndex < sheets.length; sheetIndex += 1) {
+        const sheet = sheets[sheetIndex]
+        if (!sheet) continue
+        const rowCount = sheet.data.length
         unprocessed.push(
-          `工作表“${sheetName}”第 ${firstUnprocessedRow}-${stoppedSheet.data.length} 行`
+          rowCount > 0 ? `工作表“${sheet.sheet}”第 1-${rowCount} 行` : `工作表“${sheet.sheet}”`
         )
       }
+    } else if (cappedTruncated) {
+      unprocessed.push(`超出 ${limit} 字符上限后的文本`)
     }
-    for (let sheetIndex = stopSheetIndex + 1; sheetIndex < sheets.length; sheetIndex += 1) {
-      const sheet = sheets[sheetIndex]
-      if (!sheet) continue
-      const rowCount = sheet.data.length
-      unprocessed.push(
-        rowCount > 0 ? `工作表“${sheet.sheet}”第 1-${rowCount} 行` : `工作表“${sheet.sheet}”`
-      )
-    }
-  } else if (capped.truncated) {
-    unprocessed.push(`超出 ${limit} 字符上限后的文本`)
+    return unprocessed
   }
-  return { ...capped, truncated: capped.truncated || exhaustedAt !== null, unprocessed }
+  let effectiveLimit = limit
+  let capped = capText(full, effectiveLimit)
+  let unprocessed = buildUnprocessed(capped.truncated, capped.keptChars)
+  let note = unprocessed.length > 0 ? `\n未处理：${unprocessed.join("、")}` : ""
+  // The serialized note is part of the model-visible attachment budget. Reserve
+  // it inside the per-file limit so two max-size workbooks still fit the total.
+  for (
+    let iteration = 0;
+    iteration < 8 && capped.text.length + note.length > limit;
+    iteration += 1
+  ) {
+    effectiveLimit = Math.max(0, limit - note.length)
+    capped = capText(full, effectiveLimit)
+    unprocessed = buildUnprocessed(capped.truncated, capped.keptChars)
+    note = unprocessed.length > 0 ? `\n未处理：${unprocessed.join("、")}` : ""
+  }
+  const { keptChars: _keptChars, ...cappedText } = capped
+  return {
+    ...cappedText,
+    truncated: capped.truncated || exhaustedAt !== null,
+    unprocessed,
+  }
 }
 
 class PdfPageTimeoutError extends Error {

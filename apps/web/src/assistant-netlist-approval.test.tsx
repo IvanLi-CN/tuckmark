@@ -894,6 +894,8 @@ describe("AssistantNetlistApproval", () => {
       throw new Error("missing package inputs")
     }
     await typeInto(rowPackage, "")
+    await typeInto(rowPackage, "0")
+    await typeInto(rowPackage, "06")
     await typeInto(rowPackage, "0603")
     expect(instancePackage.value).toBe("0603")
     expect(drafts[drafts.length - 1]?.rows[0]?.instances[0]?.packageName).toBe("0603")

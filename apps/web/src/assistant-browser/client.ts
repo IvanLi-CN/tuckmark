@@ -1169,20 +1169,22 @@ export class BrowserAssistantClient implements AssistantClient {
   ) {
     const now = Date.now()
     return stored.map((approval): AssistantApproval => {
+      const liveRetrying =
+        approval.status === "retrying" &&
+        (this.confirming.has(approval.id) || isRecentRetryClaim(approval, now))
       const expiredInterruptedRetry =
         approval.status === "confirmed" && approval.result === null && approval.retried === true
       const expired =
         approval.expiresAt <= now &&
         (approval.status === "pending" ||
           approval.status === "failed" ||
-          approval.status === "retrying" ||
+          (approval.status === "retrying" && !liveRetrying) ||
           expiredInterruptedRetry)
       // A retry claim that never produced a result is an interruption, not a
       // confirmation. This also covers rows persisted before claims used the
       // explicit "retrying" status. A recent claim may belong to another live
       // tab, so only stale claims are handed back as retryable failures.
-      const retryingRecent =
-        !expired && approval.status === "retrying" && isRecentRetryClaim(approval, now)
+      const retryingRecent = !expired && approval.status === "retrying" && liveRetrying
       const interruptedRetry =
         !expired && ((approval.status === "retrying" && !retryingRecent) || expiredInterruptedRetry)
       let status: AssistantApproval["status"]
@@ -1247,14 +1249,19 @@ export class BrowserAssistantClient implements AssistantClient {
       (approval) =>
         (approval.status === "pending" ||
           approval.status === "failed" ||
-          approval.status === "retrying") &&
-        approval.expiresAt > now
+          (approval.status === "retrying" &&
+            (approval.expiresAt > now ||
+              this.confirming.has(approval.id) ||
+              isRecentRetryClaim(approval, now)))) &&
+        (approval.status === "retrying" || approval.expiresAt > now)
     )
     const expiredReviewable = approvals.filter(
       (approval) =>
         (approval.status === "pending" ||
           approval.status === "failed" ||
-          approval.status === "retrying" ||
+          (approval.status === "retrying" &&
+            !this.confirming.has(approval.id) &&
+            !isRecentRetryClaim(approval, now)) ||
           (approval.status === "confirmed" &&
             approval.result === null &&
             approval.retried === true)) &&
@@ -1846,10 +1853,7 @@ export class BrowserAssistantClient implements AssistantClient {
       throw new AssistantClientError("invalid-request", "审批不属于当前会话。", false, 409)
     }
     if (approval.status === "retrying") {
-      if (
-        approval.expiresAt > Date.now() &&
-        (this.confirming.has(approvalId) || isRecentRetryClaim(approval))
-      ) {
+      if (this.confirming.has(approvalId) || isRecentRetryClaim(approval)) {
         throw new AssistantClientError("invalid-request", "该审批正在重试中。", false, 409)
       }
       // A claim left by a page that never settled (reload/crash) is an

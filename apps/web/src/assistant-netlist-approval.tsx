@@ -687,7 +687,14 @@ export function AssistantNetlistApproval({
           patch.packageName !== undefined &&
           patch.packageName.trim() !== "" &&
           next.instances.length > 0 &&
-          next.instances.every((instance) => instance.packageName.trim().length === 0)
+          next.instances.every((instance) => {
+            const instancePackage = instance.packageName.trim()
+            const previousPackage = row.packageName.trim()
+            return (
+              instancePackage.length === 0 ||
+              (previousPackage.length > 0 && instancePackage === previousPackage)
+            )
+          })
         ) {
           const nextPackage = patch.packageName.trim()
           next = {

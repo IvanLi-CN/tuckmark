@@ -517,7 +517,7 @@ describe("browser assistant netlist retry", () => {
       expiresAt: Date.now() - 1,
       result: null,
       retryingBy: "page-other",
-      retryingAt: Date.now(),
+      retryingAt: Date.now() - 6 * 60 * 1000,
       batch: null,
     })
     await store.saveReviewDraft("approval-expired-retrying", { rows: [] })
@@ -547,6 +547,63 @@ describe("browser assistant netlist retry", () => {
       ).rejects.toMatchObject({ code: "approval-expired" })
     } finally {
       expiredClient.close()
+    }
+  })
+
+  it("keeps a live retrying approval active across expiry and preserves its draft", async () => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-retry-live-${crypto.randomUUID()}`,
+    })
+    const conversationId = "conversation-retry-live"
+    await store.createConversation({
+      id: conversationId,
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    await store.saveApproval({
+      id: "approval-live-retrying",
+      conversationId,
+      toolCallId: "call-live-retrying",
+      toolName: "inventory_netlist_candidates",
+      inputDigest: "sha256:live-retrying",
+      title: "网表候选审核",
+      summary: "控制板",
+      surface: "browser-static",
+      target: "浏览器本地",
+      status: "retrying",
+      createdAt: 1,
+      expiresAt: Date.now() - 1,
+      result: null,
+      retryingBy: "page-other",
+      retryingAt: Date.now(),
+      batch: null,
+    })
+    await store.saveReviewDraft("approval-live-retrying", { rows: [] })
+    const liveClient = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    try {
+      const snapshot = await liveClient.getSnapshot(conversationId)
+      expect(
+        snapshot.approvals.find((approval) => approval.id === "approval-live-retrying")?.status
+      ).toBe("retrying")
+      expect(await store.getReviewDraft("approval-live-retrying")).toEqual({ rows: [] })
+      await expect(
+        liveClient.retryApproval(conversationId, "approval-live-retrying", [])
+      ).rejects.toMatchObject({ code: "invalid-request" })
+    } finally {
+      liveClient.close()
     }
   })
 

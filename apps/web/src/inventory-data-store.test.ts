@@ -604,6 +604,34 @@ describe("inventory-data-store", () => {
     expect(await listInventoryDemands()).toHaveLength(1)
   })
 
+  it("only normalizes duplicate-row import notes when the retry has a stable row", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    const material = await saveInventoryMaterial({ fullName: "IMPORT-DUP-PART" })
+    const baseNote = `批量导入 订单（IMPORT-DUP-PART / 数量 5 / 行 1 / 物料 ${material.id} / 批次 batch-dup）`
+    const initialNote = `${baseNote.slice(0, -1)} / 批次行数 2）`
+    await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input: { kind: "in", quantity: 5, note: initialNote, actor: "assistant" },
+    })
+    const exact = await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input: { kind: "in", quantity: 5, note: baseNote, actor: "assistant" },
+      skipIfNote: baseNote,
+      skipIfNoteMatch: "exact",
+    })
+    expect(exact.reused).toBeUndefined()
+    expect((await listInventoryMaterials())[0]?.currentQuantity).toBe(10)
+
+    const normalized = await applyInventoryMaterialAdjustment({
+      materialId: material.id,
+      input: { kind: "in", quantity: 5, note: baseNote, actor: "assistant" },
+      skipIfNote: baseNote,
+      skipIfNoteMatch: "normalized",
+    })
+    expect(normalized.reused).toBe(true)
+    expect((await listInventoryMaterials())[0]?.currentQuantity).toBe(10)
+  })
+
   it("preserves demand metadata and source when updating a data-directory draft", async () => {
     const handle = {
       queryPermission: vi.fn().mockResolvedValue("granted"),

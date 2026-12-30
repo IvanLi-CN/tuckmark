@@ -333,6 +333,9 @@ export class DiagnosticsIdbSink {
     }
     this.clearTimer()
     this.pending = []
+    if (this.factory === null || this.degradedReason === "unavailable") {
+      return
+    }
     try {
       const db = await this.open()
       const clear = Promise.withResolvers<void>()

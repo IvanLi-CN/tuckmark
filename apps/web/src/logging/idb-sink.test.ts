@@ -179,4 +179,10 @@ describe("diagnostics IndexedDB sink", () => {
     const reader = createSink({ databaseName })
     expect(await reader.readAll()).toEqual([])
   })
+
+  it("resolves clear when IndexedDB is unavailable", async () => {
+    const sink = createSink({ factory: null })
+    await expect(sink.clear()).resolves.toBeUndefined()
+    expect(sink.stats.mode).toBe("memory-only")
+  })
 })

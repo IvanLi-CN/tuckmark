@@ -568,6 +568,7 @@ const inventoryMutationArgsSchemas = {
     materialId: dataIdentifierSchema,
     input: inventoryAdjustmentInputArgsSchema,
     skipIfNote: z.string().min(1).optional(),
+    skipIfNoteMatch: z.enum(["exact", "normalized"]).optional(),
     idempotentInbound: z
       .object({
         marker: z.string().min(1),
@@ -1748,13 +1749,15 @@ export class DevdDataService {
       )
       const skipIfNote = typeof args.skipIfNote === "string" ? args.skipIfNote : undefined
       const normalizeSkipNote = (note: string) => note.replace(/ \/ 批次行数 \d+(?=）$)/u, "")
-      const normalizedSkipNote = skipIfNote ? normalizeSkipNote(skipIfNote) : undefined
+      const allowNormalized = args.skipIfNoteMatch === "normalized"
+      const normalizedSkipNote =
+        skipIfNote && allowNormalized ? normalizeSkipNote(skipIfNote) : undefined
       let reusedAdjustment = skipIfNote
         ? materialAdjustments.find(
             (adjustment) =>
               adjustment.kind === "in" &&
               (adjustment.note === skipIfNote ||
-                normalizeSkipNote(adjustment.note) === normalizedSkipNote)
+                (allowNormalized && normalizeSkipNote(adjustment.note) === normalizedSkipNote))
           )
         : undefined
       let input = args.input as InventoryAdjustmentInput

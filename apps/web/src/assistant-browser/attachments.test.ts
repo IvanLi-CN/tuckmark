@@ -543,6 +543,12 @@ describe("assistant attachments", () => {
     expect(composeMessageText("", [attachment])).toContain(
       "未处理：工作表“物料”第 1 行尾部、工作表“物料”第 2-2 行"
     )
+    const second = await readAttachment(
+      new File([xlsx], "marker-cap-2.xlsx", {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      })
+    )
+    expect(() => composeMessageText("", [attachment, second])).not.toThrow()
   })
 
   it("aborts oversized EasyEDA netlists at component, group and character budgets", async () => {

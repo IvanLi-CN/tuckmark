@@ -1,6 +1,7 @@
 import {
   type InventoryAdjustment,
   type InventoryDemand,
+  type InventoryMaterial,
   inventoryAdjustmentInputSchema,
 } from "@tuckmark/inventory"
 import { jsonSchema, type ToolSet, tool } from "ai"
@@ -269,6 +270,23 @@ function hasDuplicateImportRows(items: readonly InventoryImportItem[]): boolean 
   return false
 }
 
+/** Names that resolve to exactly one active material; duplicates stay unlinked. */
+function uniqueActiveMaterialsByName(
+  materials: readonly InventoryMaterial[]
+): Map<string, InventoryMaterial | null> {
+  const byName = new Map<string, InventoryMaterial | null>()
+  for (const material of materials) {
+    if (material.archivedAt) continue
+    const key = material.fullName.trim()
+    if (byName.has(key)) {
+      byName.set(key, null)
+    } else {
+      byName.set(key, material)
+    }
+  }
+  return byName
+}
+
 function importRowAlreadyApplied(
   source: string | null,
   item: InventoryImportItem,
@@ -298,9 +316,10 @@ function importRowAlreadyApplied(
 
 function appliedInboundQuantity(
   adjustments: readonly InventoryAdjustment[],
-  approvalId: string
+  approvalId: string,
+  rowId: string
 ): number {
-  const marker = `（审批 ${approvalId} /`
+  const marker = `（审批 ${approvalId} / 行 ${rowId} /`
   return adjustments
     .filter((adjustment) => adjustment.kind === "in" && adjustment.note.includes(marker))
     .reduce(
@@ -737,6 +756,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
                 actor: "assistant",
               },
               skipIfNote: note,
+              skipIfNoteMatch: item.rowIndex !== null ? "normalized" : "exact",
             })
             return adjusted.material
           },
@@ -828,9 +848,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
           }
         }
         const materials = await listInventoryMaterials("", { includeArchived: false })
-        const materialByName = new Map(
-          materials.map((material) => [material.fullName.trim(), material] as const)
-        )
+        const materialByName = uniqueActiveMaterialsByName(materials)
         const demand = await saveInventoryDemandDraft({
           ...(demandId ? { id: demandId } : {}),
           ...(demandId || !idempotencyKey ? {} : { idempotencyKey }),
@@ -842,7 +860,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
               : { buildQuantity: 1 }
             : { buildQuantity: args.buildQuantity }),
           lines: args.lines.map((line) => {
-            const material = materialByName.get(line.fullName)
+            const material = materialByName.get(line.fullName.trim()) ?? null
             return {
               materialId: material?.id ?? null,
               fullName: material?.fullName ?? line.fullName,
@@ -907,11 +925,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
             demand = existingByIdempotency
             reused = true
           } else {
-            const activeByName = new Map(
-              materials
-                .filter((material) => !material.archivedAt)
-                .map((material) => [material.fullName.trim(), material] as const)
-            )
+            const activeByName = uniqueActiveMaterialsByName(materials)
             const reusedDraftId = existingByIdempotency?.id
             reused = Boolean(reusedDraftId)
             demand = await saveInventoryDemandDraft({
@@ -921,7 +935,10 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
               source: toolArgs.source,
               buildQuantity: toolArgs.buildQuantity,
               lines: resolved.selected.map((row) => {
-                const material = activeByName.get(row.fullName)
+                const material =
+                  row.match.status === "existing"
+                    ? (activeByName.get(row.fullName.trim()) ?? null)
+                    : null
                 return {
                   materialId: material?.id ?? null,
                   fullName: material?.fullName ?? row.fullName,
@@ -950,11 +967,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
           }
           names.add(row.fullName)
         }
-        const activeByName = new Map(
-          materials
-            .filter((material) => !material.archivedAt)
-            .map((material) => [material.fullName.trim(), material] as const)
-        )
+        const activeByName = uniqueActiveMaterialsByName(materials)
         const saved: Array<{
           id: string
           fullName: string
@@ -962,8 +975,21 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
           link: string
         }> = []
         for (const [index, row] of resolved.selected.entries()) {
-          const existing = activeByName.get(row.fullName)
+          const existing = activeByName.get(row.fullName.trim()) ?? null
           try {
+            const appliedBefore =
+              row.inboundQuantity !== null && approvalId && existing
+                ? appliedInboundQuantity(
+                    await listInventoryAdjustments(existing.id),
+                    approvalId,
+                    row.id
+                  )
+                : 0
+            if (row.inboundQuantity !== null && row.inboundQuantity < appliedBefore) {
+              throw new Error(
+                `本行已应用入库 ${appliedBefore}，不能减少到 ${row.inboundQuantity}；请改用库存调整。`
+              )
+            }
             const materialArgs: InventoryMaterialSaveArgs = existing
               ? {
                   id: existing.id,
@@ -996,11 +1022,9 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
             let material = await saveInventoryMaterial(materialArgs)
             if (row.inboundQuantity !== null) {
               const note = approvalId
-                ? `网表 ${toolArgs.source ?? toolArgs.name}（审批 ${approvalId} / 物料 ${material.id}）`
+                ? `网表 ${toolArgs.source ?? toolArgs.name}（审批 ${approvalId} / 行 ${row.id} / 物料 ${material.id}）`
                 : `网表 ${toolArgs.source ?? toolArgs.name}`
-              const applied = approvalId
-                ? appliedInboundQuantity(await listInventoryAdjustments(material.id), approvalId)
-                : 0
+              const applied = approvalId ? appliedBefore : 0
               const delta = row.inboundQuantity - applied
               if (delta < 0) {
                 throw new Error(
@@ -1019,7 +1043,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
                   ...(approvalId
                     ? {
                         idempotentInbound: {
-                          marker: `（审批 ${approvalId} /`,
+                          marker: `（审批 ${approvalId} / 行 ${row.id} /`,
                           targetQuantity: row.inboundQuantity,
                         },
                       }

@@ -293,6 +293,7 @@ describe("browser assistant tools", () => {
       },
       skipIfNote:
         "批量导入 订单数据 (3).xlsx（TPS62933DRLR / 数量 39 / 行 1 / 物料 material-TPS62933DRLR）",
+      skipIfNoteMatch: "exact",
     })
     expect(result).toMatchObject({
       saved: [{ id: "material-TPS62933DRLR", fullName: "TPS62933DRLR", quantity: 39 }],
@@ -375,6 +376,7 @@ describe("browser assistant tools", () => {
       materialId: "material-B",
       input: expect.objectContaining({ kind: "in", quantity: 3 }),
       skipIfNote: expect.any(String),
+      skipIfNoteMatch: "exact",
     })
     expect(retried).toMatchObject({
       batchId: "approval-import-1",
@@ -428,6 +430,7 @@ describe("browser assistant tools", () => {
       materialId: "material-A",
       input: expect.objectContaining({ quantity: 6 }),
       skipIfNote: expect.any(String),
+      skipIfNoteMatch: "exact",
     })
   })
 
@@ -481,6 +484,35 @@ describe("browser assistant tools", () => {
       demand: { id: "demand-1", status: "draft", lineCount: 2, unresolvedCount: 1 },
       link: "/inventory/demands/demand-1",
     })
+  })
+
+  it("keeps duplicate active full names unresolved in demand drafts", async () => {
+    inventoryStore.list.mockResolvedValueOnce([
+      { id: "material-dup-1", fullName: "DUP-PART" },
+      { id: "material-dup-2", fullName: "DUP-PART" },
+    ])
+    inventoryStore.saveDemand.mockClear()
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+    })
+    const execute = tools.inventory_create_demand_draft?.execute as
+      | ((input: unknown) => Promise<unknown>)
+      | undefined
+    await execute?.({
+      name: "重复物料",
+      lines: [{ fullName: "DUP-PART", quantity: 2 }],
+    })
+    expect(inventoryStore.saveDemand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lines: [expect.objectContaining({ materialId: null, fullName: "DUP-PART" })],
+      })
+    )
   })
 
   it("keeps omitted source and buildQuantity when updating a draft demand", async () => {
@@ -829,7 +861,7 @@ describe("browser assistant tools", () => {
           }
         | undefined
     )?.input?.note
-    expect(note).toContain("审批 approval-1")
+    expect(note).toContain("审批 approval-1 / 行 c1 /")
     expect(first).toMatchObject({ saved: [{ quantity: 7 }] })
 
     inventoryStore.list.mockResolvedValueOnce([{ ...existing, currentQuantity: 7 }])
@@ -928,7 +960,7 @@ describe("browser assistant tools", () => {
       },
     })
 
-    // A row id from the earlier attempt must not force a second inbound write.
+    // Retrying the same row id must not force a second inbound write.
     inventoryStore.list.mockResolvedValueOnce([existing])
     inventoryStore.save.mockResolvedValueOnce({
       id: "material-existing",
@@ -936,7 +968,11 @@ describe("browser assistant tools", () => {
       currentQuantity: 5,
     })
     inventoryStore.listAdjustments.mockResolvedValueOnce([
-      { kind: "in", note: "网表 控制板（审批 approval-1 / old-row-id）", quantityDelta: 2 },
+      {
+        kind: "in",
+        note: "网表 控制板（审批 approval-1 / 行 c1~edited / 物料 material-existing）",
+        quantityDelta: 2,
+      },
     ])
     inventoryStore.adjust.mockClear()
     setApprovalVerdicts("call-netlist-row-change", [verdict(2, "c1~edited")])
@@ -956,7 +992,7 @@ describe("browser assistant tools", () => {
     inventoryStore.listAdjustments.mockResolvedValueOnce([
       {
         kind: "in",
-        note: "网表 控制板（审批 approval-1 / 物料 material-existing）",
+        note: "网表 控制板（审批 approval-1 / 行 c1 / 物料 material-existing）",
         quantityDelta: 2,
       },
     ])
@@ -974,7 +1010,7 @@ describe("browser assistant tools", () => {
       materialId: "material-existing",
       input: expect.objectContaining({ kind: "in", quantity: 3 }),
       idempotentInbound: {
-        marker: "（审批 approval-1 /",
+        marker: "（审批 approval-1 / 行 c1 /",
         targetQuantity: 5,
       },
     })
@@ -982,15 +1018,11 @@ describe("browser assistant tools", () => {
 
     // Reducing the requested quantity cannot be expressed as an inbound delta.
     inventoryStore.list.mockResolvedValueOnce([{ ...existing, currentQuantity: 10 }])
-    inventoryStore.save.mockResolvedValueOnce({
-      id: "material-existing",
-      fullName: "10kΩ/0402",
-      currentQuantity: 10,
-    })
+    inventoryStore.save.mockClear()
     inventoryStore.listAdjustments.mockResolvedValueOnce([
       {
         kind: "in",
-        note: "网表 控制板（审批 approval-1 / 物料 material-existing）",
+        note: "网表 控制板（审批 approval-1 / 行 c1 / 物料 material-existing）",
         quantityDelta: 5,
       },
     ])
@@ -1003,6 +1035,7 @@ describe("browser assistant tools", () => {
       )
     ).rejects.toThrow(/不能减少到/u)
     expect(inventoryStore.adjust).not.toHaveBeenCalled()
+    expect(inventoryStore.save).not.toHaveBeenCalled()
   })
 
   it("creates a new draft instead of overwriting an existing draft with the same source and name", async () => {
@@ -1123,6 +1156,7 @@ describe("browser assistant tools", () => {
         note: expect.stringContaining("批次 batch-new"),
       }),
       skipIfNote: expect.stringContaining("批次 batch-new"),
+      skipIfNoteMatch: "exact",
     })
   })
 
