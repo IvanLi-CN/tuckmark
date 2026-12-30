@@ -844,14 +844,8 @@ export function createApp(
     let redactError = false
     try {
       const command = inventoryDataCommandSchema.parse(req.params.command)
-      redactError = DEMAND_MUTATION_COMMANDS.has(command)
+      redactError = command === "apply-adjustment" || DEMAND_MUTATION_COMMANDS.has(command)
       const payload = dataMutationSchema.parse(req.body)
-      if (
-        command === "apply-adjustment" &&
-        (payload.args.demandId !== undefined || payload.args.demandLineId !== undefined)
-      ) {
-        redactError = true
-      }
       res.json(
         await requireDevdDataService(devdDataService).mutateInventory({
           command,

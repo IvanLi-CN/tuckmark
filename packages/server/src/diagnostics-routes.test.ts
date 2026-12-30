@@ -306,6 +306,24 @@ describe("DEVD diagnostics HTTP contract", () => {
         })
       ).status
     ).toBe(200)
+    const overReserved = await command("apply-adjustment", 5, {
+      materialId: "sentinel-material",
+      input: {
+        kind: "out",
+        quantity: 999,
+        actor: "web",
+        demandId,
+        demandLineId: lineId,
+      },
+    })
+    expect(overReserved.status).toBe(400)
+    expect(await overReserved.text()).not.toContain("预留")
+    const unlinkedOut = await command("apply-adjustment", 5, {
+      materialId: "sentinel-material",
+      input: { kind: "out", quantity: 999, actor: "web" },
+    })
+    expect(unlinkedOut.status).toBe(400)
+    expect(await unlinkedOut.text()).not.toContain("预留")
     expect((await command("cancel-demand", 5, { demandId, actor: "web" })).status).toBe(200)
 
     const duplicateMaterial = await command("save-material", await dataService.currentRevision(), {
