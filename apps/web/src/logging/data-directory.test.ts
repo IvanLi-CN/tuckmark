@@ -356,7 +356,12 @@ describe("data directory diagnostics persistence", () => {
         segment === 0
           ? "web-20261217.jsonl"
           : `web-20261217-${String(segment).padStart(2, "0")}.jsonl`
-      files.set(name, "x")
+      files.set(
+        name,
+        JSON.stringify(
+          createEvent(segment, { timestamp: new Date(NOW + segment * 100).toISOString() })
+        )
+      )
     }
     const handle = createFakeLogsDirectory(files)
     const persistence = new DiagnosticsDataDirectoryPersistence({
@@ -368,12 +373,18 @@ describe("data directory diagnostics persistence", () => {
     })
     persistence.configure({ surface: "browser-static", mode: "runtime" })
     await persistence.setEnabled(true)
-    persistence.enqueue(createEvent(1))
+    persistence.enqueue(createEvent(1, { timestamp: new Date(NOW + 5_000).toISOString() }))
     await persistence.flush()
 
     expect(files.size).toBe(20)
     expect(files.get("web-20261217.jsonl")).toContain("event-1")
     expect(files.has("web-20261217-19.jsonl")).toBe(true)
+
+    persistence.enqueue(createEvent(2, { timestamp: new Date(NOW + 5_001).toISOString() }))
+    await persistence.flush()
+    expect(files.get("web-20261217.jsonl")).toContain("event-1")
+    expect(files.get("web-20261217-01.jsonl")).toContain("event-2")
+    expect(files.get("web-20261217-01.jsonl")).not.toContain("event-1")
   })
 
   it("disables the toggle without an attached data directory", async () => {

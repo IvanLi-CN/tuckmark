@@ -470,6 +470,9 @@ export class DiagnosticsDataDirectoryPersistence {
     date: Date,
     incomingBytes: number
   ): Promise<FileSystemFileHandle> {
+    let oldestName: string | null = null
+    let oldestTime = Number.POSITIVE_INFINITY
+    const fullSegments: Array<{ name: string; file: File }> = []
     for (let segment = 0; segment < MAX_BROWSER_SEGMENTS_PER_DAY; segment += 1) {
       const name = diagnosticLogFileName("web", date, segment)
       const existing = await logs.getFileHandle(name).catch(() => null)
@@ -480,8 +483,19 @@ export class DiagnosticsDataDirectoryPersistence {
       if (file.size === 0 || file.size + incomingBytes <= this.segmentBytes) {
         return existing
       }
+      fullSegments.push({ name, file })
     }
-    const oldestName = diagnosticLogFileName("web", date, 0)
+    for (const segment of fullSegments) {
+      const startTime = await readSegmentStartTimestamp(segment.file)
+      const time = startTime ?? segment.file.lastModified
+      if (time < oldestTime) {
+        oldestTime = time
+        oldestName = segment.name
+      }
+    }
+    if (oldestName === null) {
+      throw new Error("Diagnostics log segment rotation failed.")
+    }
     await logs.removeEntry(oldestName).catch(() => undefined)
     return await logs.getFileHandle(oldestName, { create: true })
   }
@@ -534,5 +548,22 @@ export class DiagnosticsDataDirectoryPersistence {
         // A broken subscriber must not break diagnostics.
       }
     }
+  }
+}
+
+async function readSegmentStartTimestamp(file: File): Promise<number | null> {
+  const content = await file
+    .slice(0, 1024)
+    .text()
+    .catch(() => "")
+  const firstLine = content.split("\n").find((line) => line.trim().length > 0)
+  if (!firstLine) return null
+  try {
+    const parsed = JSON.parse(firstLine.trim()) as { timestamp?: unknown }
+    if (typeof parsed.timestamp !== "string") return null
+    const timestamp = Date.parse(parsed.timestamp)
+    return Number.isFinite(timestamp) ? timestamp : null
+  } catch {
+    return null
   }
 }

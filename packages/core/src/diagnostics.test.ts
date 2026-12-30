@@ -110,6 +110,11 @@ describe("diagnostic sanitization", () => {
     expect(sanitizeDiagnosticMessage("request failed for ?token=SENTINEL")).toBe(
       "request failed for [redacted]"
     )
+    expect(sanitizeDiagnosticMessage("/templates#token=SENTINEL")).toBe("/templates")
+    expect(sanitizeDiagnosticMessage("failed at /templates#access_token=SECRET")).toBe(
+      "failed at /templates"
+    )
+    expect(sanitizeDiagnosticMessage("请求/templates?token=SENTINEL失败")).toBe("请求/templates")
     expect(
       sanitizeDiagnosticData({ path: "file:///Users/owner/secret.json", status: 200 })
     ).toEqual({ path: "[path]", status: 200 })

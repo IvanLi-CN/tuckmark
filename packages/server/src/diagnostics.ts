@@ -481,6 +481,7 @@ export class DevdDiagnosticsService {
     date: Date,
     incomingBytes: number
   ): Promise<string> {
+    const fullSegments: Array<{ filePath: string; mtimeMs: number }> = []
     for (let segment = 0; segment < MAX_SEGMENTS_PER_DAY; segment += 1) {
       const filePath = path.join(this.logsDirectory, diagnosticLogFileName(source, date, segment))
       const info = await stat(filePath).catch((error: unknown) => {
@@ -493,11 +494,24 @@ export class DevdDiagnosticsService {
         return filePath
       }
       if (info.size > 0 && info.size + incomingBytes > this.segmentBytes) {
+        fullSegments.push({ filePath, mtimeMs: info.mtimeMs })
         continue
       }
       return filePath
     }
-    const oldestPath = path.join(this.logsDirectory, diagnosticLogFileName(source, date, 0))
+    let oldestPath: string | null = null
+    let oldestTime = Number.POSITIVE_INFINITY
+    for (const segment of fullSegments) {
+      const startTime = await readSegmentStartTimestamp(segment.filePath)
+      const time = startTime ?? segment.mtimeMs
+      if (time < oldestTime) {
+        oldestTime = time
+        oldestPath = segment.filePath
+      }
+    }
+    if (oldestPath === null) {
+      throw new Error("Diagnostics log segment rotation failed.")
+    }
     await unlink(oldestPath).catch((error: unknown) => {
       if (!isMissingFile(error)) throw error
     })
@@ -594,6 +608,20 @@ async function readLogSlice(filePath: string, offset: number, length: number): P
     return buffer.subarray(0, bytesRead).toString("utf8")
   } finally {
     await handle.close()
+  }
+}
+
+async function readSegmentStartTimestamp(filePath: string): Promise<number | null> {
+  const content = await readLogSlice(filePath, 0, 1024).catch(() => "")
+  const firstLine = content.split("\n").find((line) => line.trim().length > 0)
+  if (!firstLine) return null
+  try {
+    const event = parseDiagnosticEvent(JSON.parse(firstLine.trim()))
+    if (!event) return null
+    const timestamp = Date.parse(event.timestamp)
+    return Number.isFinite(timestamp) ? timestamp : null
+  } catch {
+    return null
   }
 }
 

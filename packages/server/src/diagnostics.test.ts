@@ -176,10 +176,19 @@ describe("DEVD diagnostics service", () => {
     expect(await readFile(path.join(root, "logs", "web-20261217.jsonl"), "utf8")).toContain(
       "cap-20"
     )
+    service.acceptWebEvents([event(21)])
+    await service.flush()
+    const afterSecondRotation = await Promise.all(
+      (await readdir(path.join(root, "logs"))).map((name) =>
+        readFile(path.join(root, "logs", name), "utf8")
+      )
+    )
+    expect(afterSecondRotation.join("\n")).toContain("cap-20")
+    expect(afterSecondRotation.join("\n")).not.toContain('"cap-1"')
     expect((await service.status()).degradedReason).toBeNull()
 
     clock.advance(86_400_000)
-    service.acceptWebEvents([event(21)])
+    service.acceptWebEvents([event(22)])
     await service.flush()
     expect(await readdir(path.join(root, "logs"))).toContain("web-20261218.jsonl")
     expect((await service.status()).degradedReason).toBeNull()
