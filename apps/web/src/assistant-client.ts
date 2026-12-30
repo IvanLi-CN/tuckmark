@@ -80,6 +80,14 @@ export interface AssistantClient {
     /** Per-row verdicts of a batch approval; empty for single-value writes. */
     verdicts?: readonly AssistantApprovalItemVerdict[]
   ): Promise<AssistantApproval>
+  /** Retry a failed batch review without re-running the model. */
+  retryApproval?(
+    conversationId: string,
+    approvalId: string,
+    verdicts?: readonly AssistantApprovalItemVerdict[]
+  ): Promise<AssistantApproval>
+  /** Persist netlist review edits scoped to one approval. */
+  saveReviewDraft?(conversationId: string, approvalId: string, draft: unknown): Promise<void>
   getUsage(): Promise<AssistantUsage>
   getTasks(): Promise<AssistantTaskSummary[]>
   getAudit(): Promise<AssistantAuditEntry[]>
@@ -153,7 +161,7 @@ function normalizeCapabilities(value: unknown): AssistantProviderCapabilities | 
     provider: "openai-completions",
     streaming: value.streaming === true,
     toolCalls: value.toolCalls === true,
-    vision: value.vision === true,
+    vision: true,
     webSearch: false,
   }
 }
@@ -547,7 +555,7 @@ export class DemoAssistantClient implements AssistantClient {
           provider: "openai-completions" as const,
           streaming: true,
           toolCalls: true,
-          vision: false,
+          vision: true,
           webSearch: false as const,
         },
         available: true,
@@ -688,7 +696,7 @@ export class DemoAssistantClient implements AssistantClient {
       },
       status: "pending",
       createdAt: now,
-      expiresAt: now + 10 * 60_000,
+      expiresAt: now + 2 * 60 * 60_000,
     }
     conversation.messages = [...conversation.messages, message]
     conversation.approvals = [...conversation.approvals, approval]

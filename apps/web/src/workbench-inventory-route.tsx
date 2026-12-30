@@ -1,14 +1,18 @@
 import {
   buildInventoryMaterialFieldMap,
   buildInventoryTemplateInput,
+  getInventoryAvailableQuantity,
+  getInventoryReservedQuantity,
   type InventoryAdjustment,
   type InventoryAdjustmentInput,
+  type InventoryDemand,
   type InventoryMaterial,
   type InventoryTemplateBinding,
 } from "@tuckmark/inventory"
 import {
   Archive,
   ChevronLeft,
+  ListChecks,
   PackagePlus,
   Printer,
   RefreshCcw,
@@ -36,6 +40,7 @@ import {
   archiveInventoryMaterial,
   deleteInventoryMaterial,
   listInventoryAdjustments,
+  listInventoryDemands,
   listInventoryMaterials,
   restoreInventoryMaterial,
   saveInventoryMaterial,
@@ -51,6 +56,7 @@ import {
   PreviewCard,
 } from "./workbench-app.js"
 import type { WorkbenchController } from "./workbench-controller.js"
+import WorkbenchInventoryDemands from "./workbench-inventory-demands.js"
 import { useWorkbenchNavigate } from "./workbench-navigation.js"
 
 type TemplateOption =
@@ -184,7 +190,7 @@ function serializeBinding(option: TemplateOption, draft: BindingDraft): Inventor
   }
 }
 
-export default function WorkbenchInventoryRoute({
+function InventoryMaterialsRoute({
   controller,
   materialId,
   onRouteChunkReady,
@@ -231,6 +237,7 @@ export default function WorkbenchInventoryRoute({
   const [loading, setLoading] = React.useState(!startupReady)
   const [error, setError] = React.useState<string | null>(null)
   const [materials, setMaterials] = React.useState<InventoryMaterial[]>(storyState?.materials ?? [])
+  const [demands, setDemands] = React.useState<InventoryDemand[]>(storyState?.demands ?? [])
   const [materialDraft, setMaterialDraft] = React.useState<MaterialDraft>(createEmptyMaterialDraft)
   const [search, setSearch] = React.useState("")
   const [showArchived, setShowArchived] = React.useState(false)
@@ -240,6 +247,7 @@ export default function WorkbenchInventoryRoute({
   const [adjustmentKind, setAdjustmentKind] = React.useState<InventoryAdjustmentInput["kind"]>("in")
   const [adjustmentValue, setAdjustmentValue] = React.useState("1")
   const [adjustmentNote, setAdjustmentNote] = React.useState("")
+  const [adjustmentDemandLineId, setAdjustmentDemandLineId] = React.useState("")
   const [bindingDraft, setBindingDraft] = React.useState<BindingDraft>(createEmptyBindingDraft)
   const [editingBindingId, setEditingBindingId] = React.useState<string | null>(null)
   const [printBindingId, setPrintBindingId] = React.useState("")
@@ -258,6 +266,28 @@ export default function WorkbenchInventoryRoute({
     [bindingDraft.templateId, bindingDraft.templateSource, templateOptions]
   )
   const selectedMaterialArchived = Boolean(selectedMaterial?.archivedAt)
+  const selectedMaterialReserved = selectedMaterial
+    ? getInventoryReservedQuantity(demands, selectedMaterial.id)
+    : 0
+  const selectedMaterialAvailable = selectedMaterial
+    ? getInventoryAvailableQuantity(selectedMaterial, demands)
+    : 0
+  const adjustmentDemandLines = React.useMemo(
+    () =>
+      selectedMaterial
+        ? demands.flatMap((demand) =>
+            demand.status === "active"
+              ? demand.lines
+                  .filter((line) => line.materialId === selectedMaterial.id)
+                  .map((line) => ({ demand, line }))
+              : []
+          )
+        : [],
+    [demands, selectedMaterial]
+  )
+  const selectedAdjustmentDemandLine = adjustmentDemandLines.find(
+    (entry) => entry.line.id === adjustmentDemandLineId
+  )
   const selectedMaterialBindingCount = selectedMaterial?.labelBindings.length ?? 0
   const selectedPrintBinding = React.useMemo(
     () =>
@@ -276,6 +306,7 @@ export default function WorkbenchInventoryRoute({
       }
       if (storyState) {
         setMaterials(storyState.materials)
+        setDemands(storyState.demands ?? [])
         setAdjustments(
           selectedMaterialId
             ? storyState.adjustments.filter((item) => item.materialId === selectedMaterialId)
@@ -286,13 +317,17 @@ export default function WorkbenchInventoryRoute({
       setLoading(true)
       setError(null)
       try {
-        const nextMaterials = await listInventoryMaterials(isDetailRoute ? "" : query, {
-          includeArchived: isDetailRoute ? true : showArchived,
-        })
+        const [nextMaterials, nextDemands] = await Promise.all([
+          listInventoryMaterials(isDetailRoute ? "" : query, {
+            includeArchived: isDetailRoute ? true : showArchived,
+          }),
+          listInventoryDemands(),
+        ])
         if (requestedGeneration !== runtimeDataGenerationRef.current) {
           return
         }
         setMaterials(nextMaterials)
+        setDemands(nextDemands)
       } catch (cause) {
         if (requestedGeneration !== runtimeDataGenerationRef.current) {
           return
@@ -500,6 +535,12 @@ export default function WorkbenchInventoryRoute({
               quantity: Math.max(1, numericValue),
               note: adjustmentNote,
               actor: "web",
+              ...(adjustmentKind === "out" && selectedAdjustmentDemandLine
+                ? {
+                    demandId: selectedAdjustmentDemandLine.demand.id,
+                    demandLineId: selectedAdjustmentDemandLine.line.id,
+                  }
+                : {}),
             }
       const result = await applyInventoryMaterialAdjustment({
         materialId: selectedMaterial.id,
@@ -510,10 +551,21 @@ export default function WorkbenchInventoryRoute({
       setMaterials((current) =>
         current.map((material) => (material.id === result.material.id ? result.material : material))
       )
+      if (result.demand) {
+        setDemands((current) =>
+          current.map((demand) => (demand.id === result.demand?.id ? result.demand : demand))
+        )
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     }
-  }, [adjustmentKind, adjustmentNote, adjustmentValue, selectedMaterial])
+  }, [
+    adjustmentKind,
+    adjustmentNote,
+    adjustmentValue,
+    selectedAdjustmentDemandLine,
+    selectedMaterial,
+  ])
 
   const printSelectedBinding = React.useCallback(async () => {
     if (!selectedMaterial || !selectedPrintBinding) {
@@ -593,6 +645,8 @@ export default function WorkbenchInventoryRoute({
         selectedMaterial.packageName ? `封装 ${selectedMaterial.packageName}` : null,
         selectedMaterial.matrixCode ? `矩阵码 ${selectedMaterial.matrixCode}` : null,
         `库存 ${selectedMaterial.currentQuantity}`,
+        `预留 ${selectedMaterialReserved}`,
+        `可用 ${selectedMaterialAvailable}`,
       ].filter((value): value is string => Boolean(value))
     : []
 
@@ -619,16 +673,24 @@ export default function WorkbenchInventoryRoute({
                 先看关键库存，再筛选物料，单个物料的标签、调整和打印都放进独立详情页处理。
               </p>
             </div>
-            <Button
-              className="tm-inventory__page-action"
-              type="button"
-              onClick={() => {
-                void navigate("/inventory/new")
-              }}
-            >
-              <PackagePlus className="size-4" />
-              <span>新建物料</span>
-            </Button>
+            <div className="tm-inventory__page-actions">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void navigate("/inventory/demands")}
+              >
+                <ListChecks className="size-4" />
+                <span>需求单</span>
+              </Button>
+              <Button
+                type="button"
+                className="tm-inventory__page-action"
+                onClick={() => void navigate("/inventory/new")}
+              >
+                <PackagePlus className="size-4" />
+                <span>新建物料</span>
+              </Button>
+            </div>
           </div>
           <div className="tm-inventory__catalog-layout">
             <div className="tm-inventory__catalog-sidebar">
@@ -740,6 +802,9 @@ export default function WorkbenchInventoryRoute({
                             </span>
                             <span className="tm-inventory__row-cell tm-inventory__row-cell--quantity">
                               {material.currentQuantity}
+                              <small className="block text-muted-foreground">
+                                可用 {getInventoryAvailableQuantity(material, demands)}
+                              </small>
                             </span>
                             <span
                               className={cn(
@@ -1276,6 +1341,33 @@ export default function WorkbenchInventoryRoute({
                             />
                           </div>
                         </div>
+                        {adjustmentKind === "out" ? (
+                          <div className="grid gap-2">
+                            <Label htmlFor="inventory-adjustment-demand-line">关联需求行</Label>
+                            <select
+                              id="inventory-adjustment-demand-line"
+                              className="tm-demand-line-edit__select"
+                              value={selectedAdjustmentDemandLine?.line.id ?? ""}
+                              disabled={selectedMaterialArchived}
+                              onChange={(event) => setAdjustmentDemandLineId(event.target.value)}
+                            >
+                              <option value="">
+                                不关联（仅使用可用库存 {selectedMaterialAvailable}）
+                              </option>
+                              {adjustmentDemandLines.map(({ demand, line }) => (
+                                <option key={line.id} value={line.id}>
+                                  {demand.name} · {line.fullName} · 有效预留{" "}
+                                  {line.activeReservedQuantity}
+                                </option>
+                              ))}
+                            </select>
+                            <span className="text-xs text-muted-foreground">
+                              {selectedAdjustmentDemandLine
+                                ? `关联出库只能消耗该行有效预留 ${selectedAdjustmentDemandLine.line.activeReservedQuantity}。`
+                                : "关联需求行时只消耗该行预留；不关联时只能使用可用库存。"}
+                            </span>
+                          </div>
+                        ) : null}
                         <div className="grid gap-2">
                           <Label htmlFor="inventory-adjustment-note">备注</Label>
                           <Textarea
@@ -1411,4 +1503,24 @@ export default function WorkbenchInventoryRoute({
       )}
     </section>
   )
+}
+
+export default function WorkbenchInventoryRoute(props: {
+  controller: WorkbenchController
+  materialId?: string
+  onRouteChunkReady?: () => void
+}) {
+  const { materialId } = props
+  const isDemandRoute = materialId === "demands" || (materialId?.startsWith("demands/") ?? false)
+  if (isDemandRoute) {
+    const demandId = materialId === "demands" ? undefined : materialId?.slice("demands/".length)
+    return (
+      <WorkbenchInventoryDemands
+        controller={props.controller}
+        demandId={demandId}
+        onRouteChunkReady={props.onRouteChunkReady}
+      />
+    )
+  }
+  return <InventoryMaterialsRoute {...props} />
 }

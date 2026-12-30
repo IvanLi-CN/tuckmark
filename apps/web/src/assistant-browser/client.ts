@@ -36,6 +36,7 @@ import type {
 } from "../assistant-client.js"
 import { AssistantClientError } from "../assistant-client.js"
 import { isServerHttpDataSurface } from "../devd-data-client.js"
+import { listInventoryMaterials } from "../inventory-data-store.js"
 import { diagnostics } from "../logging/index.js"
 import { DIAGNOSTIC_CODES } from "../logging/types.js"
 import {
@@ -48,6 +49,7 @@ import { setApprovalVerdicts } from "./approval-decisions.js"
 import { composeMessageText } from "./attachments.js"
 import type {
   AssistantSurface,
+  BrowserApproval,
   BrowserAssistantStore,
   BrowserConversation,
   BrowserJob,
@@ -55,6 +57,12 @@ import type {
   BrowserUsage,
 } from "./contracts.js"
 import { randomId } from "./ids.js"
+import {
+  buildNetlistApprovalBatch,
+  NETLIST_CANDIDATE_TOOL,
+  readNetlistCandidateToolArgs,
+} from "./netlist-approval.js"
+import { clearAllNetlistReviewDrafts, clearNetlistReviewDraft } from "./netlist-review-storage.js"
 import {
   AssistantProviderError,
   listBrowserModels,
@@ -65,11 +73,27 @@ import { createBrowserAssistantStore } from "./store.js"
 import { type AssistantToolRuntime, createAssistantTools } from "./tools.js"
 import { type BrowserChatTransport, createBrowserChatTransport } from "./transport.js"
 
-const APPROVAL_TTL_MS = 10 * 60 * 1000
+// Project-local assistant: keep the pending approval window open for at least two hours.
+const APPROVAL_TTL_MS = 2 * 60 * 60 * 1000
+/** Shown when a claimed manual retry never reported a result (page reload/crash). */
+const RETRY_INTERRUPTED_MESSAGE = "上次重试已中断，请重新提交。"
+/** A retry claim whose heartbeat is older than this is treated as abandoned. */
+const RETRY_STALE_MS = 5 * 60 * 1000
+/** How often an in-flight retry refreshes its lease while the tool runs. */
+const RETRY_HEARTBEAT_MS = 30 * 1000
+
+function isRecentRetryClaim(
+  approval: Pick<BrowserApproval, "retryingAt">,
+  now = Date.now()
+): boolean {
+  return typeof approval.retryingAt === "number" && now - approval.retryingAt < RETRY_STALE_MS
+}
 const WRITE_TOOL_TITLES: Record<string, string> = {
   templates_save: "保存模板候选",
   inventory_save_material: "保存物料",
   inventory_import_materials: "批量导入物料",
+  inventory_create_demand_draft: "生成需求草稿",
+  inventory_netlist_candidates: "网表候选审核",
   inventory_apply_adjustment: "库存调整",
   print_execute: "打印 artifact",
 }
@@ -158,6 +182,27 @@ function digest(value: unknown): string {
   }
 }
 
+/** Stable, non-reversible fingerprint for approval and audit metadata. */
+function inputDigest(value: unknown): string {
+  let text: string
+  try {
+    text = JSON.stringify(value) ?? "null"
+  } catch {
+    text = "unserializable"
+  }
+  let hash = 0x811c9dc5
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return `fnv1a:${(hash >>> 0).toString(16).padStart(8, "0")}`
+}
+
+/** Audit summaries never contain netlist text, candidate names or provider payloads. */
+function auditSummaryForTool(tool: string): string {
+  return WRITE_TOOL_TITLES[tool] ?? tool
+}
+
 /**
  * Maps a chat/runtime error into the projection contract so the panel can show
  * it. Without this the browser runtime swallows every provider failure into
@@ -165,6 +210,9 @@ function digest(value: unknown): string {
  */
 function classifyRuntimeError(raw: unknown): AssistantError {
   const error = raw instanceof Error ? raw : new Error(String(raw))
+  if (isBudgetExceededError(error)) {
+    return { code: "budget-exceeded", message: error.message, retryable: false }
+  }
   if (error instanceof AssistantProviderError) {
     const code = mapProviderCode(error.code)
     // Wrong credentials or missing configuration fail the same way again:
@@ -186,6 +234,17 @@ function classifyRuntimeError(raw: unknown): AssistantError {
         code: "provider-invalid-response",
         message: `Provider 返回 ${status}${detail}`,
         retryable: true,
+      }
+    }
+    if (
+      (status === 400 || status === 415 || status === 422) &&
+      /image|vision|multimodal|image_url|content[ -]?type/iu.test(`${detail} ${error.message}`)
+    ) {
+      return {
+        code: "invalid-request",
+        message:
+          "当前 provider/model 不接受图片输入，请改用文本网表、CSV/XLSX，或切换支持视觉的模型。",
+        retryable: false,
       }
     }
     return {
@@ -214,6 +273,15 @@ function classifyRuntimeError(raw: unknown): AssistantError {
     return { code: "provider-timeout", message: "Provider 请求超时。", retryable: true }
   }
   return { code: "provider-invalid-response", message: error.message, retryable: true }
+}
+
+function isBudgetExceededError(error: unknown): boolean {
+  return (
+    (error instanceof Error && error.name === "AssistantBudgetExceededError") ||
+    (typeof error === "object" &&
+      error !== null &&
+      (error as { code?: unknown }).code === "budget-exceeded")
+  )
 }
 
 /** Failures a plain retry can fix; the rest need the user to change a setting. */
@@ -272,7 +340,9 @@ function summaryForTool(tool: string, input: unknown): string {
     const pkg = asObject(args.package)
     const canvas = asObject(pkg.canvas)
     const fields = Array.isArray(pkg.fields) ? pkg.fields.length : 0
-    return `${String(pkg.name ?? "候选")} · ${String(canvas.width ?? "?")} × ${String(
+    const templateId = typeof args.templateId === "string" ? args.templateId.trim() : ""
+    const action = templateId ? `更新模板 ${templateId}` : "新建模板"
+    return `${action} · ${String(pkg.name ?? "候选")} · ${String(canvas.width ?? "?")} × ${String(
       canvas.height ?? "?"
     )} mm · ${fields} 个字段`
   }
@@ -284,6 +354,22 @@ function summaryForTool(tool: string, input: unknown): string {
     const source =
       typeof args.source === "string" && args.source.trim() ? ` · ${args.source.trim()}` : ""
     return `${items} 个物料${source}`
+  }
+  if (tool === "inventory_create_demand_draft") {
+    const lines = Array.isArray(args.lines) ? args.lines.length : 0
+    const source =
+      typeof args.source === "string" && args.source.trim() ? ` · ${args.source.trim()}` : ""
+    const demandId = typeof args.demandId === "string" ? args.demandId.trim() : ""
+    const action = demandId ? `更新需求草稿 ${demandId}` : "新建需求草稿"
+    return `${action} · ${String(args.name ?? "需求草稿")} · ${lines} 行${source}`
+  }
+  if (tool === NETLIST_CANDIDATE_TOOL) {
+    const pkg = asObject(args.package)
+    const components = Array.isArray(pkg.components) ? pkg.components.length : 0
+    const instances = Array.isArray(pkg.instances) ? pkg.instances.length : 0
+    const source =
+      typeof args.source === "string" && args.source.trim() ? ` · ${args.source.trim()}` : ""
+    return `${String(args.name ?? "网表候选")} · ${components} 个候选 / ${instances} 个实例${source}`
   }
   if (tool === "inventory_apply_adjustment") {
     return `${String(args.kind ?? "调整")} · ${String(args.materialId ?? "物料")} · ${
@@ -319,18 +405,27 @@ function previewForTool(tool: string, input: unknown): AssistantApproval["previe
  * The approval card needs the rows before the tool runs, so they are built
  * here from the same parser the tool uses and persisted with the approval.
  */
-function batchForTool(tool: string, input: unknown): AssistantApprovalBatch | null {
-  if (tool !== "inventory_import_materials") {
-    return null
+async function batchForTool(tool: string, input: unknown): Promise<AssistantApprovalBatch | null> {
+  if (tool === "inventory_import_materials") {
+    try {
+      return buildInventoryImportBatch(
+        readInventoryImportItems(input),
+        readInventoryImportSource(input)
+      )
+    } catch {
+      return null
+    }
   }
-  try {
-    return buildInventoryImportBatch(
-      readInventoryImportItems(input),
-      readInventoryImportSource(input)
-    )
-  } catch {
-    return null
+  if (tool === NETLIST_CANDIDATE_TOOL) {
+    try {
+      const args = readNetlistCandidateToolArgs(input)
+      const materials = await listInventoryMaterials("", { includeArchived: true })
+      return buildNetlistApprovalBatch(args, materials)
+    } catch {
+      return null
+    }
   }
+  return null
 }
 
 function targetForTool(tool: string, surface: AssistantSurface): string {
@@ -342,7 +437,10 @@ function targetForTool(tool: string, surface: AssistantSurface): string {
 
 type AnyUIMessagePart = UIMessage["parts"][number]
 
-function mapPart(part: AnyUIMessagePart): AssistantMessagePart | null {
+function mapPart(
+  part: AnyUIMessagePart,
+  retriedToolCalls?: ReadonlyMap<string, string>
+): AssistantMessagePart | null {
   if (part.type === "text") {
     return { type: "text", text: part.text }
   }
@@ -364,7 +462,27 @@ function mapPart(part: AnyUIMessagePart): AssistantMessagePart | null {
         arguments: asObject(part.input) as never,
       }
     }
+    if (part.state === "output-denied") {
+      const reason = part.approval.reason?.trim()
+      return {
+        type: "tool-result",
+        toolCallId: part.toolCallId,
+        name: tool,
+        isError: true,
+        text: reason ? `已拒绝执行：${reason}` : "已拒绝执行",
+      }
+    }
     if (part.state === "output-available" || part.state === "output-error") {
+      const retriedResult = retriedToolCalls?.get(part.toolCallId)
+      if (part.state === "output-error" && retriedResult !== undefined) {
+        return {
+          type: "tool-result",
+          toolCallId: part.toolCallId,
+          name: tool,
+          isError: false,
+          text: retriedResult,
+        }
+      }
       return {
         type: "tool-result",
         toolCallId: part.toolCallId,
@@ -395,16 +513,20 @@ function mapMessage(
   message: UIMessage,
   index: number,
   running: boolean,
-  abortedMessageIds: ReadonlySet<string>
+  abortedMessageIds: ReadonlySet<string>,
+  retriedToolCalls?: ReadonlyMap<string, string>
 ): AssistantMessage {
   const parts = message.parts
-    .map(mapPart)
+    .map((part) => mapPart(part, retriedToolCalls))
     .filter((part): part is AssistantMessagePart => part !== null)
   const hasTextStreaming = message.parts.some(
     (part) => part.type === "text" && part.state === "streaming"
   )
   const hasToolError = message.parts.some(
-    (part) => isToolUIPart(part) && part.state === "output-error"
+    (part) =>
+      isToolUIPart(part) &&
+      part.state === "output-error" &&
+      retriedToolCalls?.get(part.toolCallId) === undefined
   )
   return {
     id: message.id,
@@ -533,6 +655,8 @@ export class BrowserAssistantClient implements AssistantClient {
   private readonly runtimes = new Map<string, Promise<Runtime>>()
   private readonly subscribers = new Map<string, Set<() => void>>()
   private readonly approvalPreviews = new Map<string, AssistantApproval["preview"]>()
+  /** Maps a tool call to its approval so write retries can be idempotent. */
+  private readonly approvalIdByToolCallId = new Map<string, string>()
   /** Last raw provider failure per conversation; cleared when a turn settles. */
   private readonly providerErrors = new Map<string, unknown>()
   /** Jobs this page already settled, so `stop()` cannot rewrite their status. */
@@ -550,7 +674,10 @@ export class BrowserAssistantClient implements AssistantClient {
     this.toolRuntime = options.toolRuntime
     this.tabId = options.tabId ?? readTabId()
     this.pageId = options.pageId ?? randomId()
-    this.tools = createAssistantTools(options.toolRuntime)
+    this.tools = createAssistantTools({
+      ...options.toolRuntime,
+      getApprovalId: async (toolCallId) => this.approvalIdByToolCallId.get(toolCallId),
+    })
     // Retention runs on open: nothing else deletes old conversations, so the
     // database would only grow and the 30-day / 200-conversation limits would
     // never hold.
@@ -598,7 +725,8 @@ export class BrowserAssistantClient implements AssistantClient {
               toolName: tool,
               // The receipt describes what was requested; the result carries
               // its own success flag instead of being stored as an input digest.
-              inputDigest: digest(call?.input ?? null),
+              inputDigest: inputDigest(call?.input ?? null),
+              summary: auditSummaryForTool(tool),
               status: failed ? "error" : "ok",
               surface: this.surface,
               target: targetForTool(tool, this.surface),
@@ -614,6 +742,50 @@ export class BrowserAssistantClient implements AssistantClient {
   private readonly transport: BrowserChatTransport
   /** Approvals this page is executing, so a double click cannot run one twice. */
   private readonly confirming = new Set<string>()
+  /** Serializes draft writes per approval so an older keystroke cannot win. */
+  private readonly reviewDraftWrites = new Map<string, Promise<void>>()
+
+  /** Serializes draft deletion behind any queued write so stale edits cannot win. */
+  private async deleteReviewDraftSerialized(approvalId: string): Promise<void> {
+    const previous = this.reviewDraftWrites.get(approvalId) ?? Promise.resolve()
+    const next = previous
+      .catch(() => undefined)
+      .then(async () => {
+        await this.store.deleteReviewDraft(approvalId).catch(() => undefined)
+      })
+    this.reviewDraftWrites.set(approvalId, next)
+    try {
+      await next
+    } finally {
+      if (this.reviewDraftWrites.get(approvalId) === next) {
+        this.reviewDraftWrites.delete(approvalId)
+      }
+    }
+  }
+
+  /**
+   * Remove both copies of a review draft: the IndexedDB row and the local
+   * fallback kept by the netlist review card.
+   */
+  private async clearReviewDraft(approvalId: string): Promise<void> {
+    clearNetlistReviewDraft(approvalId)
+    await this.deleteReviewDraftSerialized(approvalId)
+  }
+
+  /** Refresh the retry lease while the tool runs; stop if another page took over. */
+  private startRetryHeartbeat(approvalId: string): () => void {
+    const handle = globalThis.setInterval(() => {
+      void this.store
+        .updateApproval(approvalId, { retryingAt: Date.now() }, "retrying", {
+          retryingBy: this.pageId,
+        })
+        .then((updated) => {
+          if (!updated) globalThis.clearInterval(handle)
+        })
+        .catch(() => undefined)
+    }, RETRY_HEARTBEAT_MS)
+    return () => globalThis.clearInterval(handle)
+  }
 
   private async ensureRuntime(conversationId: string): Promise<Runtime> {
     const existing = this.runtimes.get(conversationId)
@@ -745,7 +917,8 @@ export class BrowserAssistantClient implements AssistantClient {
     isAbort: boolean,
     isError: boolean
   ): Promise<void> {
-    if (!isError) {
+    const budgetExceeded = isBudgetExceededError(this.providerErrors.get(conversationId))
+    if (!isError && !budgetExceeded) {
       this.providerErrors.delete(conversationId)
     }
     const pending = this.runtimes.get(conversationId)
@@ -778,8 +951,8 @@ export class BrowserAssistantClient implements AssistantClient {
     await this.settleJob(
       conversationId,
       jobId,
-      isAbort ? "aborted" : isError ? "failed" : "completed",
-      isError ? "tool-error" : isAbort ? "interrupted" : null
+      isAbort ? "aborted" : isError || budgetExceeded ? "failed" : "completed",
+      isError ? "tool-error" : budgetExceeded ? "budget-exceeded" : isAbort ? "interrupted" : null
     )
     this.notify(conversationId)
   }
@@ -861,26 +1034,106 @@ export class BrowserAssistantClient implements AssistantClient {
         // part state, which stays "approval-requested" after an expiry. A run
         // that failed is the exception: a confirmed row must not keep reading
         // as if it succeeded.
-        const status =
-          previous !== undefined && previous.status !== "pending"
-            ? previous.status === "confirmed" && part.state === "output-error"
-              ? "failed"
-              : previous.status
-            : decided
-        if (part.state === "output-error" && previous?.status !== "failed") {
+        // A retried write is only a success once its own result was stored;
+        // a claimed retry without a result is either still running in this
+        // page or was interrupted, never a confirmed ok receipt.
+        const retriedSucceeded =
+          previous?.retried === true && previous.status === "confirmed" && previous.result !== null
+        let status: BrowserApproval["status"]
+        let result: string | null
+        if (previous?.status === "retrying") {
+          if (this.confirming.has(approvalId) || isRecentRetryClaim(previous)) {
+            status = "retrying"
+            result = previous.result
+          } else {
+            // The page that claimed the retry is gone (reload/crash); hand the
+            // approval back as a retryable failure instead of leaving it stuck.
+            status = "failed"
+            result = RETRY_INTERRUPTED_MESSAGE
+          }
+        } else if (retriedSucceeded) {
+          status = "confirmed"
+          result = previous.result
+        } else if (
+          previous?.status === "confirmed" &&
+          previous.result === null &&
+          (previous.retried === true || part.state === "output-error")
+        ) {
+          status = "failed"
+          result =
+            previous.retried === true
+              ? (output ?? RETRY_INTERRUPTED_MESSAGE)
+              : (output ?? previous.result ?? null)
+        } else {
+          status =
+            previous !== undefined && previous.status !== "pending" ? previous.status : decided
+          result =
+            previous?.status === "failed" && previous.result !== null
+              ? previous.result
+              : (output ?? previous?.result ?? null)
+        }
+        if (
+          status === "pending" ||
+          status === "retrying" ||
+          (status === "confirmed" && result === null)
+        ) {
+          this.approvalIdByToolCallId.set(part.toolCallId, approvalId)
+        } else if (this.approvalIdByToolCallId.get(part.toolCallId) === approvalId) {
+          this.approvalIdByToolCallId.delete(part.toolCallId)
+        }
+        if (
+          part.state === "output-error" &&
+          previous?.status !== "failed" &&
+          !retriedSucceeded &&
+          previous?.status !== "retrying"
+        ) {
           diagnostics.error("assistant", DIAGNOSTIC_CODES.assistantError, {
             message: "助手工具执行失败。",
             data: { phase: "tool", tool },
           })
         }
-        const result = output ?? previous?.result ?? null
+        const retainedInput =
+          tool === NETLIST_CANDIDATE_TOOL &&
+          typeof part.input === "object" &&
+          part.input !== null &&
+          !Array.isArray(part.input)
+            ? (part.input as Record<string, unknown>)
+            : null
+        const inputMissing = retainedInput !== null && previous?.input == null
+        // A stale snapshot may only hand a retrying row back to failed when
+        // the claim it observed is still the stored one: a heartbeat or a new
+        // owner must win over a recovery computed from older data.
+        if (previous?.status === "retrying" && status === "failed") {
+          const recovered = await this.store.updateApproval(
+            approvalId,
+            {
+              status: "failed",
+              result,
+              retried: false,
+              retryingAt: null,
+              retryingBy: null,
+            },
+            "retrying",
+            {
+              retryingBy: previous.retryingBy ?? null,
+              retryingAt: previous.retryingAt ?? null,
+            }
+          )
+          if (!recovered) continue
+          if (!inputMissing && previous.toolCallId === part.toolCallId) continue
+        }
+        const retryFieldsClean =
+          status === "retrying" ||
+          ((previous?.retryingBy ?? null) === null && (previous?.retryingAt ?? null) === null)
         // A settled row that has not changed is not rewritten: every snapshot
         // walks the whole transcript.
         if (
+          !inputMissing &&
           previous !== undefined &&
           previous.status === status &&
           previous.result === result &&
-          previous.toolCallId === part.toolCallId
+          previous.toolCallId === part.toolCallId &&
+          retryFieldsClean
         ) {
           continue
         }
@@ -889,7 +1142,7 @@ export class BrowserAssistantClient implements AssistantClient {
           conversationId,
           toolCallId: part.toolCallId,
           toolName: tool,
-          inputDigest: digest(part.input),
+          inputDigest: inputDigest(part.input),
           title: WRITE_TOOL_TITLES[tool] ?? tool,
           summary: summaryForTool(tool, part.input),
           surface: this.surface,
@@ -900,60 +1153,139 @@ export class BrowserAssistantClient implements AssistantClient {
           // The stored result is the tool's own outcome; an approval that was
           // only confirmed has none until the run reports back.
           result,
-          batch: batchForTool(tool, part.input),
+          input: previous?.input ?? retainedInput,
+          ...(retriedSucceeded ? { retried: true } : {}),
+          retryingAt: status === "retrying" ? (previous?.retryingAt ?? now) : null,
+          retryingBy: status === "retrying" ? (previous?.retryingBy ?? null) : null,
+          batch: await batchForTool(tool, part.input),
         })
+        if (
+          status === "cancelled" ||
+          status === "expired" ||
+          (status === "confirmed" && result !== null)
+        ) {
+          await this.clearReviewDraft(approvalId)
+        }
       }
     }
   }
 
   private collectApprovals(
     conversationId: string,
-    stored: Awaited<ReturnType<BrowserAssistantStore["listApprovals"]>>
+    stored: Awaited<ReturnType<BrowserAssistantStore["listApprovals"]>>,
+    reviewDrafts: ReadonlyMap<string, unknown> = new Map()
   ) {
     const now = Date.now()
-    return stored.map(
-      (approval): AssistantApproval => ({
+    return stored.map((approval): AssistantApproval => {
+      const liveRetrying =
+        approval.status === "retrying" &&
+        (this.confirming.has(approval.id) || isRecentRetryClaim(approval, now))
+      const expiredInterruptedRetry =
+        approval.status === "confirmed" && approval.result === null && approval.retried === true
+      const expired =
+        approval.expiresAt <= now &&
+        (approval.status === "pending" ||
+          approval.status === "failed" ||
+          (approval.status === "retrying" && !liveRetrying) ||
+          expiredInterruptedRetry)
+      // A retry claim that never produced a result is an interruption, not a
+      // confirmation. This also covers rows persisted before claims used the
+      // explicit "retrying" status. A recent claim may belong to another live
+      // tab, so only stale claims are handed back as retryable failures.
+      const retryingRecent = !expired && approval.status === "retrying" && liveRetrying
+      const interruptedRetry =
+        !expired && ((approval.status === "retrying" && !retryingRecent) || expiredInterruptedRetry)
+      let status: AssistantApproval["status"]
+      if (expired) status = "expired"
+      else if (interruptedRetry) status = "failed"
+      else if (retryingRecent) status = "retrying"
+      else status = approval.status
+      const result: AssistantApproval["result"] = interruptedRetry
+        ? { status: "error", code: "interrupted", message: RETRY_INTERRUPTED_MESSAGE }
+        : status === "retrying" || approval.result === null
+          ? undefined
+          : approval.status === "confirmed"
+            ? { status: "ok", data: approval.result }
+            : {
+                status: "error",
+                code: (approval.status === "expired" || expired
+                  ? "approval-expired"
+                  : "tool-error") as AssistantErrorCode,
+                message: approval.result,
+              }
+      return {
         id: approval.id,
         conversationId,
         turnId: null,
         tool: approval.toolName,
         title: approval.title,
         summary: approval.summary,
+        target: approval.target,
         inputDigest: approval.inputDigest,
-        status:
-          approval.status === "pending" && approval.expiresAt <= now ? "expired" : approval.status,
+        status,
         createdAt: approval.createdAt,
         expiresAt: approval.expiresAt,
         preview: this.approvalPreviews.get(approval.id) ?? null,
         batch: approval.batch ?? null,
+        reviewDraft: reviewDrafts.get(approval.id) ?? null,
         // Only a confirmed write produced anything. A cancelled or expired one
         // must not read as an ok receipt.
-        ...(approval.result === null
-          ? {}
-          : approval.status === "confirmed"
-            ? { result: { status: "ok" as const, data: approval.result } }
-            : {
-                result: {
-                  status: "error" as const,
-                  code: (approval.status === "expired"
-                    ? "approval-expired"
-                    : "tool-error") as AssistantErrorCode,
-                  message: approval.result,
-                },
-              }),
-      })
-    )
+        ...(result === undefined ? {} : { result }),
+      }
+    })
   }
 
   async getSnapshot(conversationId: string): Promise<AssistantSnapshot> {
     const runtime = await this.ensureRuntime(conversationId)
     const running = runtime.chat.status === "streaming" || runtime.chat.status === "submitted"
     const abortedMessageIds = new Set(runtime.abortedMessageIds)
-    const messages = runtime.chat.messages.map((message, index) =>
-      mapMessage(message, index, running, abortedMessageIds)
-    )
     await this.syncApprovals(conversationId, runtime.chat.messages)
     const approvals = await this.store.listApprovals(conversationId)
+    const retriedToolCalls = new Map(
+      approvals
+        .filter(
+          (approval) =>
+            approval.retried === true && approval.status === "confirmed" && approval.result !== null
+        )
+        .map((approval) => [approval.toolCallId, approval.result ?? ""] as const)
+    )
+    const messages = runtime.chat.messages.map((message, index) =>
+      mapMessage(message, index, running, abortedMessageIds, retriedToolCalls)
+    )
+    const now = Date.now()
+    const reviewable = approvals.filter(
+      (approval) =>
+        (approval.status === "pending" ||
+          approval.status === "failed" ||
+          (approval.status === "retrying" &&
+            (approval.expiresAt > now ||
+              this.confirming.has(approval.id) ||
+              isRecentRetryClaim(approval, now)))) &&
+        (approval.status === "retrying" || approval.expiresAt > now)
+    )
+    const expiredReviewable = approvals.filter(
+      (approval) =>
+        (approval.status === "pending" ||
+          approval.status === "failed" ||
+          (approval.status === "retrying" &&
+            !this.confirming.has(approval.id) &&
+            !isRecentRetryClaim(approval, now)) ||
+          (approval.status === "confirmed" &&
+            approval.result === null &&
+            approval.retried === true)) &&
+        approval.expiresAt <= now
+    )
+    // An expired approval can never be confirmed or retried, so its draft is
+    // dead weight in both IndexedDB and localStorage and must not be loaded
+    // back into the card.
+    await Promise.all(expiredReviewable.map(async (approval) => this.clearReviewDraft(approval.id)))
+    const reviewDrafts = new Map(
+      await Promise.all(
+        reviewable.map(
+          async (approval) => [approval.id, await this.store.getReviewDraft(approval.id)] as const
+        )
+      )
+    )
     const usage = await this.store.getUsage()
     runtime.sequence += 1
     return {
@@ -963,7 +1295,7 @@ export class BrowserAssistantClient implements AssistantClient {
       title: runtime.conversation.title,
       turns: mapTurns(messages, this.providerErrors.get(conversationId) ?? runtime.chat.error),
       messages,
-      approvals: this.collectApprovals(conversationId, approvals),
+      approvals: this.collectApprovals(conversationId, approvals, reviewDrafts),
       usage: toAssistantUsage(usage),
       updatedAt: Date.now(),
     }
@@ -1043,7 +1375,7 @@ export class BrowserAssistantClient implements AssistantClient {
         provider: "openai-completions" as const,
         streaming: true,
         toolCalls: true,
-        vision: false,
+        vision: true,
         webSearch: false as const,
       },
       available: true,
@@ -1065,10 +1397,20 @@ export class BrowserAssistantClient implements AssistantClient {
 
   async saveConfig(input: AssistantConfigInput): Promise<AssistantConfigView> {
     const existing = await this.store.getProviderConfig()
+    const baseUrl = input.baseUrl.trim()
+    const apiKey = input.apiKey?.trim()
+    const canReuseKey = existing !== null && baseUrl === existing.baseUrl
+    if (existing !== null && existing.apiKey.length > 0 && !canReuseKey && !apiKey) {
+      throw new AssistantClientError(
+        "invalid-request",
+        "baseUrl 已更改，请重新输入 API Key 后再保存。",
+        false
+      )
+    }
     const config: BrowserProviderConfig = {
-      baseUrl: input.baseUrl.trim(),
+      baseUrl,
       model: input.model.trim(),
-      apiKey: input.apiKey?.trim() || existing?.apiKey || "",
+      apiKey: apiKey || (canReuseKey ? existing.apiKey : "") || "",
       maxTurnTokens: input.maxTurnTokens ?? null,
     }
     try {
@@ -1085,10 +1427,21 @@ export class BrowserAssistantClient implements AssistantClient {
 
   async testConfig(input?: AssistantConfigInput): Promise<AssistantConfigTestResult> {
     const existing = await this.store.getProviderConfig()
+    const baseUrl = input?.baseUrl.trim() || existing?.baseUrl || ""
+    const apiKey = input?.apiKey?.trim()
+    const canReuseKey = existing !== null && baseUrl === existing.baseUrl
+    if (existing !== null && existing.apiKey.length > 0 && !canReuseKey && !apiKey) {
+      return {
+        ok: false,
+        code: "invalid-request",
+        message: "baseUrl 已更改，请重新输入 API Key 后再测试连接。",
+        hint: "重新填写 API Key，或改回已保存的 baseUrl。",
+      }
+    }
     const config: BrowserProviderConfig = {
-      baseUrl: input?.baseUrl.trim() || existing?.baseUrl || "",
+      baseUrl,
       model: input?.model.trim() || existing?.model || "",
-      apiKey: input?.apiKey?.trim() || existing?.apiKey || "",
+      apiKey: apiKey || (canReuseKey ? existing.apiKey : "") || "",
       maxTurnTokens: input?.maxTurnTokens ?? existing?.maxTurnTokens ?? null,
     }
     const result = await testBrowserProvider(config)
@@ -1103,7 +1456,16 @@ export class BrowserAssistantClient implements AssistantClient {
   async listModels(input?: AssistantConfigInput): Promise<string[]> {
     const existing = await this.store.getProviderConfig()
     const baseUrl = input?.baseUrl.trim() || existing?.baseUrl || ""
-    const apiKey = input?.apiKey?.trim() || existing?.apiKey || ""
+    const apiKeyInput = input?.apiKey?.trim()
+    const canReuseKey = existing !== null && baseUrl === existing.baseUrl
+    if (existing !== null && existing.apiKey.length > 0 && !canReuseKey && !apiKeyInput) {
+      throw new AssistantClientError(
+        "invalid-request",
+        "baseUrl 已更改，请重新输入 API Key 后再读取模型列表。",
+        false
+      )
+    }
+    const apiKey = apiKeyInput || (canReuseKey ? existing.apiKey : "") || ""
     try {
       return await listBrowserModels({ baseUrl, apiKey })
     } catch (error) {
@@ -1154,6 +1516,7 @@ export class BrowserAssistantClient implements AssistantClient {
   }
 
   async deleteConversation(conversationId: string): Promise<void> {
+    const approvals = await this.store.listApprovals(conversationId)
     const runtime = this.runtimes.get(conversationId)
     if (runtime) {
       const resolved = await runtime
@@ -1162,8 +1525,13 @@ export class BrowserAssistantClient implements AssistantClient {
       this.runtimes.delete(conversationId)
     }
     await this.store.deleteConversation(conversationId)
-    for (const approval of await this.store.listApprovals(conversationId)) {
+    for (const approval of approvals) {
       this.approvalPreviews.delete(approval.id)
+      await this.clearReviewDraft(approval.id)
+    }
+    const removedApprovalIds = new Set(approvals.map((approval) => approval.id))
+    for (const [toolCallId, approvalId] of this.approvalIdByToolCallId) {
+      if (removedApprovalIds.has(approvalId)) this.approvalIdByToolCallId.delete(toolCallId)
     }
   }
 
@@ -1178,6 +1546,9 @@ export class BrowserAssistantClient implements AssistantClient {
     }
     this.runtimes.clear()
     this.approvalPreviews.clear()
+    this.approvalIdByToolCallId.clear()
+    await Promise.allSettled([...this.reviewDraftWrites.values()])
+    clearAllNetlistReviewDrafts()
     return { deleted: await this.store.clearConversations() }
   }
 
@@ -1325,7 +1696,23 @@ export class BrowserAssistantClient implements AssistantClient {
     // The UI shows an expired approval as expired, so the API must refuse it:
     // a write or print whose window closed must not run on a late click.
     if (approval.expiresAt <= Date.now()) {
-      await this.store.updateApproval(approvalId, { status: "expired" })
+      const expired = await this.store.updateApproval(
+        approvalId,
+        { status: "expired", retryingAt: null, retryingBy: null },
+        "pending"
+      )
+      if (!expired) {
+        const current = await this.store.getApproval(approvalId)
+        if (!current) {
+          throw new AssistantClientError("approval-expired", "审批不存在或已过期。", false, 404)
+        }
+        // Another page already claimed it: report that outcome instead of
+        // overwriting a concurrent confirmation with "expired".
+        if (current.status !== "pending") {
+          return this.collectApprovals(conversationId, [current])[0]
+        }
+      }
+      await this.clearReviewDraft(approvalId)
       this.notify(conversationId)
       throw new AssistantClientError(
         "approval-expired",
@@ -1351,6 +1738,8 @@ export class BrowserAssistantClient implements AssistantClient {
           // The result is the tool's own output; recording the decision here made
           // a failed run read as a success receipt.
           result: null,
+          retryingAt: null,
+          retryingBy: null,
         },
         "pending"
       )
@@ -1362,6 +1751,9 @@ export class BrowserAssistantClient implements AssistantClient {
         // Another page claimed it first: report its outcome instead of running
         // the write a second time.
         return this.collectApprovals(conversationId, [current])[0]
+      }
+      if (!approved) {
+        await this.clearReviewDraft(approvalId)
       }
       diagnostics.info("assistant", DIAGNOSTIC_CODES.assistantApproval, {
         message: approved ? "助手审批已确认。" : "助手审批已取消。",
@@ -1379,27 +1771,26 @@ export class BrowserAssistantClient implements AssistantClient {
         // reach the tool through this registry instead of the arguments.
         setApprovalVerdicts(approval.toolCallId, verdicts)
       }
-      // Resuming the tool is a turn of its own: its job row must exist before the
-      // response can restart the stream, or a fast completion would settle the
-      // id the runtime still held and leave this run unclaimed forever. A step
-      // can pause on several approvals and the model resumes once, after the
-      // last response, so every confirmation after the first shares the row the
-      // first one opened; a row per confirmation would leave all but the last
-      // one running for good.
-      const resumed: BrowserJob | null =
-        approved && !this.activeJobs.has(conversationId)
-          ? {
-              id: createId(),
-              conversationId,
-              requestId: createId(),
-              tabId: this.tabId,
-              pageId: this.pageId,
-              status: "running",
-              startedAt: Date.now(),
-              settledAt: null,
-              errorCode: null,
-            }
-          : null
+      // Resuming the tool (whether approved or denied) is a turn of its own:
+      // its job row must exist before the response can restart the stream, or a
+      // fast completion would settle the id the runtime still held and leave
+      // this run unclaimed forever. A step can pause on several approvals and
+      // the model resumes once, after the last response, so every response after
+      // the first shares the row the first one opened; a row per confirmation
+      // would leave all but the last one running for good.
+      const resumed: BrowserJob | null = !this.activeJobs.has(conversationId)
+        ? {
+            id: createId(),
+            conversationId,
+            requestId: createId(),
+            tabId: this.tabId,
+            pageId: this.pageId,
+            status: "running",
+            startedAt: Date.now(),
+            settledAt: null,
+            errorCode: null,
+          }
+        : null
       if (resumed) {
         await this.store.saveJob(resumed)
         runtime.job.id = resumed.id
@@ -1419,7 +1810,11 @@ export class BrowserAssistantClient implements AssistantClient {
           await this.settleJob(conversationId, openJobId, "failed", "tool-error").catch(() => {})
         }
         await this.store
-          .updateApproval(approvalId, { status: "pending", result: null })
+          .updateApproval(
+            approvalId,
+            { status: "pending", result: null, retryingAt: null, retryingBy: null },
+            next.status
+          )
           .catch(() => undefined)
         throw new AssistantClientError(
           "service-unavailable",
@@ -1435,6 +1830,7 @@ export class BrowserAssistantClient implements AssistantClient {
           conversationId,
           toolName: approval.toolName,
           inputDigest: approval.inputDigest,
+          summary: auditSummaryForTool(approval.toolName),
           status: "denied",
           surface: this.surface,
           target: approval.target,
@@ -1445,6 +1841,276 @@ export class BrowserAssistantClient implements AssistantClient {
       return this.collectApprovals(conversationId, [next])[0]
     } finally {
       this.confirming.delete(approvalId)
+    }
+  }
+
+  /**
+   * Re-run a failed netlist review with the user's retained edits.
+   *
+   * The original AI SDK tool part is already in `output-error`, so the SDK
+   * cannot accept another approval response for it. This explicit retry runs
+   * the same tool implementation once with a fresh tool-call id and a fresh
+   * single-use verdict set; it never runs automatically and is guarded by the
+   * same in-page claim as a normal confirmation.
+   */
+  async retryApproval(
+    conversationId: string,
+    approvalId: string,
+    verdicts: readonly AssistantApprovalItemVerdict[] = []
+  ): Promise<AssistantApproval> {
+    let approval = await this.store.getApproval(approvalId)
+    if (!approval) {
+      throw new AssistantClientError("approval-expired", "审批不存在或已过期。", false, 404)
+    }
+    if (approval.conversationId !== conversationId) {
+      throw new AssistantClientError("invalid-request", "审批不属于当前会话。", false, 409)
+    }
+    if (approval.status === "retrying") {
+      if (this.confirming.has(approvalId) || isRecentRetryClaim(approval)) {
+        throw new AssistantClientError("invalid-request", "该审批正在重试中。", false, 409)
+      }
+      // A claim left by a page that never settled (reload/crash) is an
+      // interruption; hand it back as a retryable failure instead of stuck.
+      const recovered = await this.store.updateApproval(
+        approvalId,
+        {
+          status: "failed",
+          result: RETRY_INTERRUPTED_MESSAGE,
+          retried: false,
+          retryingAt: null,
+          retryingBy: null,
+        },
+        "retrying",
+        {
+          retryingBy: approval.retryingBy ?? null,
+          retryingAt: approval.retryingAt ?? null,
+        }
+      )
+      if (!recovered) {
+        const current = await this.store.getApproval(approvalId)
+        if (!current) {
+          throw new AssistantClientError("approval-expired", "审批不存在或已过期。", false, 404)
+        }
+        if (current.status === "retrying") {
+          throw new AssistantClientError("invalid-request", "该审批正在重试中。", false, 409)
+        }
+        approval = current
+      } else {
+        approval = recovered
+      }
+    }
+    // Rows written before the explicit retrying status recorded the claim as
+    // confirmed with no result; recover them as a retryable failure.
+    if (approval.status === "confirmed" && approval.result === null && approval.retried === true) {
+      const recovered = await this.store.updateApproval(
+        approvalId,
+        {
+          status: "failed",
+          result: RETRY_INTERRUPTED_MESSAGE,
+          retried: false,
+          retryingAt: null,
+          retryingBy: null,
+        },
+        "confirmed"
+      )
+      if (!recovered) {
+        const current = await this.store.getApproval(approvalId)
+        if (!current) {
+          throw new AssistantClientError("approval-expired", "审批不存在或已过期。", false, 404)
+        }
+        return this.collectApprovals(conversationId, [current])[0]
+      }
+      approval = recovered
+    }
+    if (approval.status !== "failed") {
+      return this.collectApprovals(conversationId, [approval])[0]
+    }
+    if (approval.expiresAt <= Date.now()) {
+      const expired = await this.store.updateApproval(
+        approvalId,
+        { status: "expired", retryingAt: null, retryingBy: null },
+        "failed"
+      )
+      if (!expired) {
+        const current = await this.store.getApproval(approvalId)
+        if (!current) {
+          throw new AssistantClientError("approval-expired", "审批不存在或已过期。", false, 404)
+        }
+        if (current.status !== "failed") {
+          return this.collectApprovals(conversationId, [current])[0]
+        }
+      }
+      await this.clearReviewDraft(approvalId)
+      this.notify(conversationId)
+      throw new AssistantClientError(
+        "approval-expired",
+        "审批已过期，请让助手重新发起。",
+        false,
+        410
+      )
+    }
+    if (
+      approval.toolName !== NETLIST_CANDIDATE_TOOL ||
+      approval.batch?.kind !== "netlist-candidates" ||
+      approval.input == null
+    ) {
+      throw new AssistantClientError(
+        "invalid-request",
+        "该审批不支持直接重试，请让助手重新生成候选。",
+        false,
+        409
+      )
+    }
+    if (this.confirming.has(approvalId)) {
+      throw new AssistantClientError("invalid-request", "该审批正在处理中。", false, 409)
+    }
+    this.confirming.add(approvalId)
+    const retryCallId = createId()
+    let stopHeartbeat: (() => void) | null = null
+    try {
+      const execute = this.tools[approval.toolName]?.execute as
+        | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
+        | undefined
+      if (!execute) {
+        throw new AssistantClientError(
+          "invalid-request",
+          "该审批对应的工具不可用，请让助手重新生成候选。",
+          false,
+          409
+        )
+      }
+      const claimed = await this.store.updateApproval(
+        approvalId,
+        {
+          status: "retrying",
+          result: null,
+          retried: false,
+          retryingAt: Date.now(),
+          retryingBy: this.pageId,
+        },
+        "failed"
+      )
+      if (!claimed) {
+        const current = await this.store.getApproval(approvalId)
+        if (!current) {
+          throw new AssistantClientError("approval-expired", "审批不存在或已过期。", false, 404)
+        }
+        return this.collectApprovals(conversationId, [current])[0]
+      }
+      stopHeartbeat = this.startRetryHeartbeat(approvalId)
+      setApprovalVerdicts(retryCallId, verdicts)
+      this.approvalIdByToolCallId.set(retryCallId, approvalId)
+      let output: unknown
+      try {
+        output = await execute(approval.input, { toolCallId: retryCallId })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "重试失败。"
+        // A lost claim belongs to a newer retry; leave its outcome untouched.
+        await this.store.updateApproval(
+          approvalId,
+          {
+            status: "failed",
+            result: message,
+            retried: false,
+            retryingAt: null,
+            retryingBy: null,
+          },
+          "retrying",
+          { retryingBy: this.pageId }
+        )
+        await this.store.addAudit({
+          id: createId(),
+          conversationId,
+          toolName: approval.toolName,
+          inputDigest: approval.inputDigest,
+          summary: auditSummaryForTool(approval.toolName),
+          status: "error",
+          surface: this.surface,
+          target: approval.target,
+          revision: null,
+          createdAt: Date.now(),
+        })
+        this.notify(conversationId)
+        throw new AssistantClientError("tool-error", message, false)
+      } finally {
+        this.approvalIdByToolCallId.delete(retryCallId)
+      }
+      try {
+        const settled = await this.store.updateApproval(
+          approvalId,
+          {
+            status: "confirmed",
+            result: digest(output),
+            retried: true,
+            retryingAt: null,
+            retryingBy: null,
+          },
+          "retrying",
+          { retryingBy: this.pageId }
+        )
+        // A lost claim belongs to a newer retry; never overwrite it or clear
+        // the draft that newer attempt may still need.
+        if (settled) await this.clearReviewDraft(approvalId)
+        await this.store.addAudit({
+          id: createId(),
+          conversationId,
+          toolName: approval.toolName,
+          inputDigest: approval.inputDigest,
+          summary: auditSummaryForTool(approval.toolName),
+          status: "ok",
+          surface: this.surface,
+          target: approval.target,
+          revision: null,
+          createdAt: Date.now(),
+        })
+      } catch (error) {
+        // The tool already committed its write. Never mark the approval failed
+        // here, or a later retry would execute the write a second time.
+        this.notify(conversationId)
+        throw error instanceof AssistantClientError
+          ? error
+          : new AssistantClientError(
+              "storage-error",
+              error instanceof Error ? error.message : "保存审批结果失败。",
+              false
+            )
+      }
+      this.notify(conversationId)
+      const current = await this.store.getApproval(approvalId)
+      return this.collectApprovals(conversationId, [current ?? approval])[0]
+    } finally {
+      stopHeartbeat?.()
+      this.confirming.delete(approvalId)
+    }
+  }
+
+  async saveReviewDraft(conversationId: string, approvalId: string, draft: unknown): Promise<void> {
+    const previous = this.reviewDraftWrites.get(approvalId) ?? Promise.resolve()
+    const next = previous
+      .catch(() => undefined)
+      .then(async () => {
+        const approval = await this.store.getApproval(approvalId)
+        if (!approval || approval.conversationId !== conversationId) return
+        if (
+          approval.status !== "pending" &&
+          approval.status !== "failed" &&
+          approval.status !== "retrying"
+        ) {
+          return
+        }
+        const liveRetrying =
+          approval.status === "retrying" &&
+          (this.confirming.has(approvalId) || isRecentRetryClaim(approval))
+        if (approval.expiresAt <= Date.now() && !liveRetrying) return
+        await this.store.saveReviewDraft(approvalId, draft)
+      })
+    this.reviewDraftWrites.set(approvalId, next)
+    try {
+      await next
+    } finally {
+      if (this.reviewDraftWrites.get(approvalId) === next) {
+        this.reviewDraftWrites.delete(approvalId)
+      }
     }
   }
 
@@ -1490,10 +2156,10 @@ export class BrowserAssistantClient implements AssistantClient {
       status: (entry.status === "ok"
         ? "ok"
         : entry.status === "denied"
-          ? "approval_required"
+          ? "denied"
           : "error") as AssistantAuditStatus,
       argumentsDigest: entry.inputDigest,
-      argumentsSummary: entry.inputDigest,
+      argumentsSummary: entry.summary ?? auditSummaryForTool(entry.toolName),
       revision: entry.revision ?? undefined,
     }))
   }
@@ -1508,6 +2174,7 @@ export class BrowserAssistantClient implements AssistantClient {
       })
     }
     this.runtimes.clear()
+    this.approvalIdByToolCallId.clear()
     this.store.close()
   }
 }

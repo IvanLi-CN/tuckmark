@@ -7,6 +7,8 @@ import { AlertCircle, CheckCircle2, Clock3, ImageOff, ShieldCheck, XCircle } fro
 import React from "react"
 
 import { AssistantBatchApproval } from "./assistant-batch-approval.js"
+import { clearNetlistReviewDraft } from "./assistant-browser/netlist-review-storage.js"
+import { AssistantNetlistApproval } from "./assistant-netlist-approval.js"
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
 import { Badge } from "./components/ui/badge.js"
 import { Button } from "./components/ui/button.js"
@@ -19,7 +21,11 @@ type AssistantApprovalCardProps = {
     approval: AssistantApproval,
     verdicts?: readonly AssistantApprovalItemVerdict[]
   ) => void
+  /** Retry a failed netlist review with the retained edits. */
+  onRetry?: (approval: AssistantApproval, verdicts: readonly AssistantApprovalItemVerdict[]) => void
   onCancel: (approval: AssistantApproval) => void
+  /** Persist netlist review edits in the assistant store. */
+  onReviewDraftChange?: (approval: AssistantApproval, draft: unknown) => void
   /** API mount point of the local service; used to resolve artifact URLs. */
   apiBasePath?: string
 }
@@ -30,6 +36,7 @@ const STATUS_LABELS: Record<AssistantApproval["status"], string> = {
   failed: "执行失败",
   expired: "已过期",
   cancelled: "已取消",
+  retrying: "重试中",
 }
 
 const STATUS_VARIANTS: Record<
@@ -41,6 +48,7 @@ const STATUS_VARIANTS: Record<
   failed: "destructive",
   expired: "outline",
   cancelled: "outline",
+  retrying: "default",
 }
 
 function formatExpiry(value: number): string {
@@ -118,14 +126,29 @@ export function AssistantApprovalCard({
   approval,
   busy = false,
   onConfirm,
+  onRetry,
   onCancel,
+  onReviewDraftChange,
   apiBasePath = "/api",
 }: AssistantApprovalCardProps) {
   const isPending = approval.status === "pending"
   const result = approval.result
   const preview = readApprovalPreview(approval.preview, apiBasePath)
   const batch = approval.batch ?? null
+  const canRetryNetlist =
+    approval.status === "failed" &&
+    approval.expiresAt > Date.now() &&
+    batch?.kind === "netlist-candidates" &&
+    onRetry !== undefined
   const [previewFailed, setPreviewFailed] = React.useState(false)
+  React.useEffect(() => {
+    if (batch?.kind !== "netlist-candidates") return
+    const settled =
+      approval.status === "cancelled" ||
+      approval.status === "expired" ||
+      (approval.status === "confirmed" && result !== undefined && result !== null)
+    if (settled) clearNetlistReviewDraft(approval.id)
+  }, [approval.id, approval.status, batch?.kind, result])
   // A batch carries its own rows; the artifact preview block would only repeat
   // "no preview" above them, so a batch shows the block only when there is
   // something to say about its own preview.
@@ -160,6 +183,12 @@ export function AssistantApprovalCard({
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <dt>工具</dt>
               <dd className="min-w-0 break-all font-mono text-foreground">{approval.tool}</dd>
+              {approval.target ? (
+                <>
+                  <dt>目标位置</dt>
+                  <dd className="min-w-0 break-all text-foreground">{approval.target}</dd>
+                </>
+              ) : null}
               <dt>输入摘要</dt>
               <dd className="min-w-0 break-all font-mono text-foreground">
                 {approval.inputDigest}
@@ -229,13 +258,30 @@ export function AssistantApprovalCard({
           ) : null}
         </div>
 
-        {batch && isPending ? (
-          <AssistantBatchApproval
-            batch={batch}
-            disabled={busy}
-            onConfirm={(verdicts) => onConfirm(approval, verdicts)}
-            onCancel={() => onCancel(approval)}
-          />
+        {batch && (isPending || canRetryNetlist) ? (
+          batch.kind === "netlist-candidates" ? (
+            <AssistantNetlistApproval
+              batch={batch}
+              approvalId={approval.id}
+              initialDraft={approval.reviewDraft ?? null}
+              disabled={busy}
+              retry={canRetryNetlist}
+              onDraftChange={
+                onReviewDraftChange ? (draft) => onReviewDraftChange(approval, draft) : undefined
+              }
+              onConfirm={(verdicts) =>
+                canRetryNetlist ? onRetry?.(approval, verdicts) : onConfirm(approval, verdicts)
+              }
+              onCancel={canRetryNetlist ? undefined : () => onCancel(approval)}
+            />
+          ) : (
+            <AssistantBatchApproval
+              batch={batch}
+              disabled={busy}
+              onConfirm={(verdicts) => onConfirm(approval, verdicts)}
+              onCancel={() => onCancel(approval)}
+            />
+          )
         ) : null}
 
         {isPending && batch === null ? (
@@ -277,6 +323,9 @@ export function AssistantApprovalCard({
             <AlertTitle>操作失败</AlertTitle>
             <AlertDescription>
               {result.status === "error" ? `${result.code}：${result.message}` : "未知错误。"}
+              {canRetryNetlist ? (
+                <p className="mt-1">候选与编辑已保留，可修改后重新提交。</p>
+              ) : null}
             </AlertDescription>
           </Alert>
         ) : null}

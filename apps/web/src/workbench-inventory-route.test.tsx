@@ -2,16 +2,23 @@
 
 import { act } from "react"
 import ReactDOM from "react-dom/client"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const inventoryStoreMocks = vi.hoisted(() => ({
+  activateInventoryDemandById: vi.fn(),
+  adjustInventoryDemandReservation: vi.fn(),
   applyInventoryMaterialAdjustment: vi.fn(),
   archiveInventoryMaterial: vi.fn(),
+  cancelInventoryDemandById: vi.fn(),
+  completeInventoryDemandById: vi.fn(),
   deleteInventoryMaterial: vi.fn(),
+  deleteInventoryDemand: vi.fn(),
   getInventoryDataDirectoryReady: vi.fn(),
   listInventoryAdjustments: vi.fn(),
+  listInventoryDemands: vi.fn(),
   listInventoryMaterials: vi.fn(),
   restoreInventoryMaterial: vi.fn(),
+  saveInventoryDemandDraft: vi.fn(),
   saveInventoryMaterial: vi.fn(),
 }))
 
@@ -103,6 +110,10 @@ function createController(overrides: Record<string, unknown> = {}) {
 }
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+beforeEach(() => {
+  inventoryStoreMocks.listInventoryDemands.mockResolvedValue([])
+})
 
 afterEach(async () => {
   if (mountedRoot) {
@@ -353,6 +364,100 @@ describe("WorkbenchInventoryRoute", () => {
         }),
       }),
       3
+    )
+  })
+
+  it("lists demands and consumes a demand line through the active detail view", async () => {
+    const material = {
+      id: "inventory-material-1",
+      fullName: "TPS62933DRLR",
+      packageName: "SOT-583",
+      description: "同步降压 28V",
+      deviceDetails: "",
+      packagingRemark: "",
+      currentQuantity: 10,
+      createdAt: "2026-07-20T09:00:00.000Z",
+      updatedAt: "2026-07-20T10:30:00.000Z",
+      archivedAt: null,
+      labelBindings: [],
+    }
+    const demand = {
+      id: "demand-1",
+      name: "控制板打样",
+      source: "board.net",
+      buildQuantity: 1,
+      status: "active" as const,
+      lines: [
+        {
+          id: "demand-line-1",
+          demandId: "demand-1",
+          materialId: material.id,
+          fullName: material.fullName,
+          packageName: material.packageName,
+          description: "",
+          deviceDetails: "",
+          baseQuantity: 5,
+          quantityOverridden: false,
+          requiredQuantity: 5,
+          fulfilledQuantity: 0,
+          activeReservedQuantity: 5,
+          releasedQuantity: 0,
+          createdAt: "2026-07-20T09:00:00.000Z",
+          updatedAt: "2026-07-20T09:00:00.000Z",
+        },
+      ],
+      createdAt: "2026-07-20T09:00:00.000Z",
+      updatedAt: "2026-07-20T09:00:00.000Z",
+    }
+    const controller = createController({
+      inventoryStoryState: { materials: [material], adjustments: [], demands: [demand] },
+    })
+
+    await renderNode(createInventoryRouteNode(controller, "/inventory/demands"))
+    expect(document.body.textContent).toContain("需求列表")
+    expect(document.body.textContent).toContain("控制板打样")
+    const listTable = document.querySelector(".tm-demand-table")
+    expect(listTable).not.toBeNull()
+    expect(listTable?.textContent).toContain("需求行")
+    expect(listTable?.textContent).toContain("缺料")
+    expect(listTable?.textContent).toContain("进行中")
+
+    inventoryStoreMocks.applyInventoryMaterialAdjustment.mockResolvedValue({
+      material: { ...material, currentQuantity: 9 },
+      adjustment: { id: "adj-1" },
+      demand: {
+        ...demand,
+        lines: [{ ...demand.lines[0], fulfilledQuantity: 1, activeReservedQuantity: 4 }],
+      },
+    })
+    await rerenderNode(createInventoryRouteNode(controller, "/inventory/demands/demand-1"))
+    const lineRow = Array.from(document.querySelectorAll(".tm-demand-table--lines tbody tr")).find(
+      (row) => row.textContent?.includes("TPS62933DRLR")
+    )
+    expect(lineRow).not.toBeNull()
+    expect(lineRow?.querySelector('[data-label="需求"]')?.textContent).toBe("5")
+    expect(lineRow?.querySelector('[data-label="有效预留"]')?.textContent).toBe("5")
+
+    const consumeButton = Array.from(document.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("关联出库")
+    )
+    if (!consumeButton) {
+      throw new Error("Missing demand consume button")
+    }
+    await act(async () => {
+      consumeButton.click()
+      await flush()
+    })
+    expect(inventoryStoreMocks.applyInventoryMaterialAdjustment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        materialId: material.id,
+        input: expect.objectContaining({
+          kind: "out",
+          quantity: 1,
+          demandId: demand.id,
+          demandLineId: demand.lines[0]?.id,
+        }),
+      })
     )
   })
 })

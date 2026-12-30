@@ -2,10 +2,14 @@ import {
   type InventoryDirectorySnapshot,
   inventoryAdjustmentSchema,
   inventoryAdjustmentTransactionSchema,
+  inventoryDemandSchema,
   inventoryDirectorySnapshotSchema,
   inventoryMaterialSchema,
   sortInventoryAdjustmentsNewestFirst,
+  sortInventoryDemandsNewestFirst,
   sortInventoryMaterialsByName,
+  validateInventoryAdjustmentLinks,
+  validateInventoryDemands,
 } from "@tuckmark/inventory"
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate"
 import { clearEphemeralCanvasDrafts } from "./canvas-draft-ephemeral.js"
@@ -54,6 +58,7 @@ const INVENTORY_DIR = "inventory"
 const LOGS_DIR = "logs"
 const MATERIALS_DIR = `${INVENTORY_DIR}/materials`
 const ADJUSTMENTS_DIR = `${INVENTORY_DIR}/adjustments`
+const DEMANDS_DIR = `${INVENTORY_DIR}/demands`
 const TRANSACTIONS_DIR = `${INVENTORY_DIR}/transactions`
 const MANIFEST_PATH = "manifest.json"
 const MANUAL_BACKUPS_DIR = `${BACKUPS_DIR}/manual`
@@ -195,6 +200,7 @@ function createEmptyInventorySnapshot(): InventoryDirectorySnapshot {
   return {
     materials: [],
     adjustments: [],
+    demands: [],
   }
 }
 
@@ -202,9 +208,12 @@ function normalizeInventorySnapshot(
   snapshot: InventoryDirectorySnapshot
 ): InventoryDirectorySnapshot {
   const normalized = inventoryDirectorySnapshotSchema.parse(snapshot)
+  validateInventoryDemands(normalized.materials, normalized.demands)
+  validateInventoryAdjustmentLinks(normalized.adjustments, normalized.demands)
   return {
     materials: [...normalized.materials].sort(sortInventoryMaterialsByName),
     adjustments: [...normalized.adjustments].sort(sortInventoryAdjustmentsNewestFirst),
+    demands: [...normalized.demands].sort(sortInventoryDemandsNewestFirst),
   }
 }
 
@@ -221,6 +230,7 @@ function toRuntimeSummary(
     workingCopies: snapshot.workingCopies.length,
     materials: normalizedInventory.materials.length,
     adjustments: normalizedInventory.adjustments.length,
+    demands: normalizedInventory.demands.length,
   }
 }
 
@@ -244,6 +254,7 @@ function createDemoManifest(summary: RuntimeSnapshotSummary): DataDirectoryManif
       workingCopies: summary.workingCopies,
       materials: summary.materials,
       adjustments: summary.adjustments,
+      demands: summary.demands ?? 0,
     },
   }
 }
@@ -260,6 +271,7 @@ function createDemoAttachmentInspection(): DataDirectoryAttachmentInspection {
       workingCopies: 1,
       materials: 2,
       adjustments: 3,
+      demands: 0,
     }),
   }
 }
@@ -464,6 +476,10 @@ function buildSnapshotTree(
     files.set(`${ADJUSTMENTS_DIR}/${adjustment.id}.json`, JSON.stringify(adjustment, null, 2))
   }
 
+  for (const demand of normalizedInventory.demands) {
+    files.set(`${DEMANDS_DIR}/${demand.id}.json`, JSON.stringify(demand, null, 2))
+  }
+
   const manifest: DataDirectoryManifestV1 = {
     schema: MANIFEST_SCHEMA,
     generatedAt: new Date().toISOString(),
@@ -482,6 +498,7 @@ function buildSnapshotTree(
       workingCopies: normalized.workingCopies.length,
       materials: normalizedInventory.materials.length,
       adjustments: normalizedInventory.adjustments.length,
+      demands: normalizedInventory.demands.length,
     },
   }
   files.set(MANIFEST_PATH, JSON.stringify(manifest, null, 2))
@@ -504,6 +521,7 @@ function parseManifest(raw: string): DataDirectoryManifestV1 {
       ...parsed.counts,
       materials: parsed.counts?.materials ?? 0,
       adjustments: parsed.counts?.adjustments ?? 0,
+      demands: parsed.counts?.demands ?? 0,
     },
   }
 }
@@ -569,6 +587,7 @@ function parseSnapshotFromFiles(files: Map<string, string>): RuntimeStoreSnapsho
 function parseInventorySnapshotFromFiles(files: Map<string, string>): InventoryDirectorySnapshot {
   const materials = []
   const adjustments = []
+  const demands = []
 
   for (const [path, raw] of files) {
     const segments = path.split("/")
@@ -588,10 +607,19 @@ function parseInventorySnapshotFromFiles(files: Map<string, string>): InventoryD
       segments[2].endsWith(".json")
     ) {
       adjustments.push(inventoryAdjustmentSchema.parse(JSON.parse(raw)))
+      continue
+    }
+    if (
+      segments[0] === "inventory" &&
+      segments[1] === "demands" &&
+      segments.length === 3 &&
+      segments[2].endsWith(".json")
+    ) {
+      demands.push(inventoryDemandSchema.parse(JSON.parse(raw)))
     }
   }
 
-  return normalizeInventorySnapshot({ materials, adjustments })
+  return normalizeInventorySnapshot({ materials, adjustments, demands })
 }
 
 function parseDirectoryStateFromFiles(files: Map<string, string>): ManagedDirectoryState {
@@ -613,7 +641,8 @@ function assertArchiveCompleteness(files: Map<string, string>, state: ManagedDir
     counts.versions !== actual.versions ||
     counts.workingCopies !== actual.workingCopies ||
     counts.materials !== actual.materials ||
-    counts.adjustments !== actual.adjustments
+    counts.adjustments !== actual.adjustments ||
+    (counts.demands ?? 0) !== actual.demands
   ) {
     throw new Error("ZIP 数据清单与内容不一致。")
   }
@@ -842,6 +871,13 @@ async function recoverInventoryAdjustmentTransactionsFromDirectory(
       `${ADJUSTMENTS_DIR}/${transaction.adjustment.id}.json`,
       `${JSON.stringify(transaction.adjustment, null, 2)}\n`
     )
+    if (transaction.demand) {
+      await writeTextFileToDirectoryHandle(
+        handle,
+        `${DEMANDS_DIR}/${transaction.demand.id}.json`,
+        `${JSON.stringify(transaction.demand, null, 2)}\n`
+      )
+    }
     try {
       await transactionsDirectory.removeEntry(`${transaction.adjustment.id}.json`)
     } catch (cause) {
@@ -856,7 +892,11 @@ async function readInventorySnapshotFromDirectory(
   handle: FileSystemDirectoryHandle
 ): Promise<InventoryDirectorySnapshot> {
   await recoverInventoryAdjustmentTransactionsFromDirectory(handle)
-  const files = await collectManagedDirectoryFiles(handle, [MATERIALS_DIR, ADJUSTMENTS_DIR])
+  const files = await collectManagedDirectoryFiles(handle, [
+    MATERIALS_DIR,
+    ADJUSTMENTS_DIR,
+    DEMANDS_DIR,
+  ])
   return parseInventorySnapshotFromFiles(files)
 }
 
@@ -878,6 +918,7 @@ async function readDirectoryStateFromDirectory(
     DRAFTS_DIR,
     MATERIALS_DIR,
     ADJUSTMENTS_DIR,
+    DEMANDS_DIR,
   ])
   for (const [path, value] of managedFiles) {
     files.set(path, value)

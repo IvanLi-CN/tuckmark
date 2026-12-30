@@ -58,7 +58,19 @@ export type BrowserJob = {
   readonly toolCalls?: number
 }
 
-export type BrowserApprovalStatus = "pending" | "confirmed" | "cancelled" | "failed" | "expired"
+export type BrowserApprovalStatus =
+  | "pending"
+  | "confirmed"
+  | "cancelled"
+  | "failed"
+  | "expired"
+  | "retrying"
+
+/** Conditional-write guard for an in-flight retry claim. */
+export type BrowserApprovalRetryGuard = {
+  readonly retryingBy?: string | null
+  readonly retryingAt?: number | null
+}
 
 export type BrowserApproval = {
   readonly id: string
@@ -74,7 +86,15 @@ export type BrowserApproval = {
   readonly createdAt: number
   readonly expiresAt: number
   readonly result: string | null
-  /** Rows of a multi-row write; null for single-value writes. */
+  /** Original tool input, retained so a failed netlist review can be retried. */
+  readonly input?: Record<string, unknown> | null
+  /** True after an explicit manual retry succeeded despite the original tool error. */
+  readonly retried?: boolean
+  /** Timestamp of the in-flight retry claim, used to avoid cross-tab duplicate retries. */
+  readonly retryingAt?: number | null
+  /** Page that currently owns the in-flight retry claim. */
+  readonly retryingBy?: string | null
+  /** Rows of a multi-write; null for single-value writes. */
   readonly batch: AssistantApprovalBatch | null
 }
 
@@ -95,6 +115,8 @@ export type BrowserAuditEntry = {
   readonly conversationId: string
   readonly toolName: string
   readonly inputDigest: string
+  /** Safe metadata label; never full tool input or netlist content. */
+  readonly summary?: string
   readonly status: "ok" | "error" | "denied" | "expired"
   readonly surface: AssistantSurface
   readonly target: string
@@ -144,11 +166,19 @@ export interface BrowserAssistantStore {
   saveApproval(approval: BrowserApproval): Promise<void>
   getApproval(id: string): Promise<BrowserApproval | null>
   listApprovals(conversationId: string): Promise<BrowserApproval[]>
+  saveReviewDraft(approvalId: string, draft: unknown): Promise<void>
+  getReviewDraft(approvalId: string): Promise<unknown | null>
+  deleteReviewDraft(approvalId: string): Promise<void>
+  clearReviewDrafts(): Promise<void>
   updateApproval(
     id: string,
-    patch: Partial<Pick<BrowserApproval, "status" | "result">>,
+    patch: Partial<
+      Pick<BrowserApproval, "status" | "result" | "retried" | "retryingAt" | "retryingBy">
+    >,
     /** Refuses the write unless the stored status still equals this one. */
-    expectedStatus?: BrowserApproval["status"]
+    expectedStatus?: BrowserApproval["status"],
+    /** Refuses the write unless the stored retry claim still matches. */
+    guard?: BrowserApprovalRetryGuard
   ): Promise<BrowserApproval | null>
 
   getUsage(): Promise<BrowserUsage>

@@ -46,6 +46,7 @@ function createRuntimeSummary(counts: RuntimeSnapshotSummary): RuntimeSnapshotSu
     workingCopies: counts.workingCopies,
     materials: counts.materials,
     adjustments: counts.adjustments,
+    demands: counts.demands ?? 0,
   }
 }
 
@@ -78,6 +79,7 @@ function createArchiveInspection(
     inventorySnapshot: {
       materials: [],
       adjustments: [],
+      demands: [],
     },
     summary,
   }
