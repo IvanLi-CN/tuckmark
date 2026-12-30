@@ -1069,6 +1069,43 @@ describe("browser assistant tools", () => {
     expect(inventoryStore.adjust).not.toHaveBeenCalled()
   })
 
+  it("prefers a unique active material over archived duplicates in no-id imports", async () => {
+    inventoryStore.list.mockResolvedValueOnce([
+      { id: "material-arch-1", fullName: "DUP", currentQuantity: 1, archivedAt: "2026-01-01" },
+      { id: "material-arch-2", fullName: "DUP", currentQuantity: 2, archivedAt: "2026-01-02" },
+      { id: "material-active", fullName: "DUP", currentQuantity: 3, archivedAt: null },
+    ])
+    inventoryStore.save.mockClear()
+    inventoryStore.adjust.mockClear()
+    inventoryStore.save.mockResolvedValueOnce({
+      id: "material-active",
+      fullName: "DUP",
+      currentQuantity: 3,
+    })
+    inventoryStore.adjust.mockResolvedValueOnce({
+      material: { id: "material-active", fullName: "DUP", currentQuantity: 4 },
+      adjustment: { id: "adjustment-active" },
+    })
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+    })
+    const execute = tools.inventory_import_materials?.execute as
+      | ((input: unknown, options: { toolCallId: string }) => Promise<unknown>)
+      | undefined
+    setApprovalVerdicts("call-no-id-arch", [])
+    await execute?.(
+      { source: "订单", items: [{ fullName: "DUP", quantity: 1 }] },
+      { toolCallId: "call-no-id-arch" }
+    )
+    expect(inventoryStore.save).toHaveBeenCalledWith({ id: "material-active", fullName: "DUP" })
+  })
+
   it("creates a new draft instead of overwriting an existing draft with the same source and name", async () => {
     inventoryStore.list.mockResolvedValueOnce([])
     inventoryStore.saveDemand.mockClear()

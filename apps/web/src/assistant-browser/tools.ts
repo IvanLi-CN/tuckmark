@@ -698,20 +698,20 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         >()
         if (items.some((item) => !item.id)) {
           const materials = await listInventoryMaterials("", { includeArchived: true })
+          for (const [key, material] of uniqueActiveMaterialsByName(materials)) {
+            existingByName.set(key, material)
+          }
+          const archivedByName = new Map<
+            string,
+            { id: string; fullName: string; archivedAt?: string | null } | null
+          >()
           for (const material of materials) {
+            if (!material.archivedAt) continue
             const key = material.fullName.trim()
-            const previous = existingByName.get(key)
-            if (previous === undefined) {
-              existingByName.set(key, material)
-            } else if (previous === null) {
-            } else if (previous.archivedAt && !material.archivedAt) {
-              existingByName.set(key, material)
-            } else if (!previous.archivedAt && material.archivedAt) {
-            } else {
-              // Two active or two archived rows share this name; linking an
-              // arbitrary one would update the wrong material.
-              existingByName.set(key, null)
-            }
+            archivedByName.set(key, archivedByName.has(key) ? null : material)
+          }
+          for (const [key, material] of archivedByName) {
+            if (!existingByName.has(key)) existingByName.set(key, material)
           }
         }
         const duplicateRows = hasDuplicateImportRows(items)
@@ -737,11 +737,14 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
               }
             }
             const saved = await saveInventoryMaterial(saveArgs)
-            existingByName.set(saved.fullName.trim(), {
-              id: saved.id,
-              fullName: saved.fullName,
-              archivedAt: null,
-            })
+            const savedKey = saved.fullName.trim()
+            if (existingByName.get(savedKey) !== null) {
+              existingByName.set(savedKey, {
+                id: saved.id,
+                fullName: saved.fullName,
+                archivedAt: null,
+              })
+            }
             return saved
           },
           async (item, material, index) => {

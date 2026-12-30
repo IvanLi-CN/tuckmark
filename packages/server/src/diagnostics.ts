@@ -252,31 +252,43 @@ export class DevdDiagnosticsService {
       // before returning them through the API.
       merged.set(event.id, sanitizeDiagnosticEvent(event))
     }
-    const files = (await this.listLogFiles()).sort((left, right) => {
-      const leftDescriptor = parseDiagnosticLogFileName(left.name)
-      const rightDescriptor = parseDiagnosticLogFileName(right.name)
-      if (!leftDescriptor || !rightDescriptor) return 0
-      return (
-        rightDescriptor.dateStamp.localeCompare(leftDescriptor.dateStamp) ||
-        rightDescriptor.segment - leftDescriptor.segment ||
-        rightDescriptor.source.localeCompare(leftDescriptor.source)
+    const files = (
+      await Promise.all(
+        (
+          await this.listLogFiles()
+        ).map(async ({ name }) => {
+          const info = await stat(path.join(this.logsDirectory, name)).catch(() => null)
+          if (!info) return null
+          return { name, size: info.size, mtimeMs: info.mtimeMs }
+        })
       )
-    })
+    )
+      .filter((file): file is { name: string; size: number; mtimeMs: number } => file !== null)
+      .sort((left, right) => {
+        const byMtime = right.mtimeMs - left.mtimeMs
+        if (byMtime !== 0) return byMtime
+        const leftDescriptor = parseDiagnosticLogFileName(left.name)
+        const rightDescriptor = parseDiagnosticLogFileName(right.name)
+        if (!leftDescriptor || !rightDescriptor) return 0
+        return (
+          rightDescriptor.dateStamp.localeCompare(leftDescriptor.dateStamp) ||
+          rightDescriptor.segment - leftDescriptor.segment ||
+          rightDescriptor.source.localeCompare(leftDescriptor.source)
+        )
+      })
     let scannedBytes = 0
     let scanTruncated = false
-    for (const { name } of files) {
+    for (const { name, size } of files) {
       const descriptor = parseDiagnosticLogFileName(name)
       if (sourceFilter !== "all" && descriptor?.source !== sourceFilter) {
         continue
       }
       const filePath = path.join(this.logsDirectory, name)
-      const info = await stat(filePath).catch(() => null)
-      if (!info) continue
-      if (scannedBytes + info.size > MAX_EVENT_SCAN_BYTES) {
+      if (scannedBytes + size > MAX_EVENT_SCAN_BYTES) {
         scanTruncated = true
         break
       }
-      scannedBytes += info.size
+      scannedBytes += size
       const content = await readFile(filePath, "utf8").catch(() => "")
       for (const line of content.split("\n")) {
         const trimmed = line.trim()
