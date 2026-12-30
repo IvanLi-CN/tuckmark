@@ -48,6 +48,16 @@ Terms used across Tuckmark product and engineering documents. This file is gloss
 
 - `material`: a tracked inventory item with a stable identity, stock quantity, and optional template binding.
 - `inventory adjustment`: a recorded stock change for one material.
+- `demand`: a named requirement set for one build or project, with a lifecycle and demand lines.
+- `demand line`: one requirement inside a demand, carrying either a bound material or an unresolved component identity, and a required quantity.
+- `required quantity`: the quantity a demand line or netlist requires; distinct from inbound quantity and current stock.
+- `stock reservation`: an active claim of available stock for a demand line; it reduces available quantity without changing physical stock and is consumed by outbound or released.
+- `available quantity`: a material's on-hand quantity minus its active stock reservations.
+- `shortage`: the part of a demand line's required quantity not covered by fulfilled quantity and active stock reservations.
+- `build quantity`: the number of builds a demand covers; it multiplies per-build base quantities into required quantities.
+- `unresolved demand line`: a demand line with no bound material; it cannot hold stock reservations.
+- `fulfilled quantity`: the quantity of a demand line already consumed by linked outbound adjustments.
+- `released quantity`: the cumulative quantity of a demand line's reservations that were released; it is historical and does not reduce the current requirement.
 
 ## Assistant
 

@@ -913,6 +913,115 @@ describe("AssistantPanel", () => {
     expect(log?.getAttribute("aria-relevant")).toContain("text")
     expect(findButton("停止")).toBeInstanceOf(HTMLButtonElement)
   })
+
+  it("keeps the draft and shows an error when removing a netlist lowers the attachment budget", async () => {
+    const client = new FixtureAssistantClient()
+    await renderNode(
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+      />
+    )
+    await waitFor(() => {
+      const textarea = document.querySelector("textarea")
+      expect(textarea instanceof HTMLTextAreaElement && !textarea.disabled).toBe(true)
+    })
+    const dropTarget = document.querySelector('[aria-label="消息附件投放区"]')
+    if (!(dropTarget instanceof HTMLElement)) {
+      throw new Error("Missing composer container")
+    }
+    const files = [
+      new File(["R1 10k"], "board.enet", { type: "" }),
+      ...Array.from(
+        { length: 4 },
+        (_, index) => new File(["a".repeat(40_000)], `note-${index}.md`, { type: "text/markdown" })
+      ),
+    ]
+    const drop = new Event("drop", { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, "dataTransfer", { value: { files, types: ["Files"] } })
+    await act(async () => {
+      dropTarget.dispatchEvent(drop)
+      await flush()
+    })
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("board.enet")
+      expect(document.body.textContent).toContain("note-3.md")
+    })
+    const remove = document.querySelector('button[aria-label="移除 board.enet"]')
+    if (!(remove instanceof HTMLButtonElement)) throw new Error("Missing remove button")
+    await click(remove)
+    await waitFor(() => {
+      expect(document.body.textContent).not.toContain("board.enet")
+      expect(document.body.textContent).toContain("120000")
+    })
+    const textarea = document.querySelector("textarea") as HTMLTextAreaElement
+    await typeInto(textarea, "请整理附件")
+    await click(findButton("发送"))
+    await act(async () => {
+      await flush(20)
+    })
+    expect(client.calls.some((call) => call.method === "submitMessage")).toBe(false)
+    expect((document.querySelector("textarea") as HTMLTextAreaElement).value).toBe("请整理附件")
+    expect(document.body.textContent).toContain("note-0.md")
+    expect(document.body.textContent).toContain("120000")
+  })
+
+  it("does not restore a failed submission into a conversation the user switched to", async () => {
+    const client = new FixtureAssistantClient()
+    client.deferNextSubmit()
+    client.submitError = new AssistantClientError("provider-timeout", "请求超时。", true)
+    await renderNode(
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+      />
+    )
+    await waitFor(() => {
+      const textarea = document.querySelector("textarea")
+      expect(textarea instanceof HTMLTextAreaElement && !textarea.disabled).toBe(true)
+    })
+    const dropTarget = document.querySelector('[aria-label="消息附件投放区"]')
+    if (!(dropTarget instanceof HTMLElement)) {
+      throw new Error("Missing composer container")
+    }
+    const file = new File(["# 规则"], "rules.md", { type: "text/markdown" })
+    const drop = new Event("drop", { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, "dataTransfer", { value: { files: [file], types: ["Files"] } })
+    await act(async () => {
+      dropTarget.dispatchEvent(drop)
+      await flush()
+    })
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("rules.md")
+    })
+    await typeInto(document.querySelector("textarea") as HTMLTextAreaElement, "旧会话消息")
+    await click(findButton("发送"))
+    await waitFor(() => {
+      expect(client.calls.some((call) => call.method === "submitMessage")).toBe(true)
+    })
+    const newConversation = document.querySelector('button[aria-label="新建对话"]')
+    if (!(newConversation instanceof HTMLButtonElement)) {
+      throw new Error("Missing new conversation button")
+    }
+    await click(newConversation)
+    await waitFor(() => {
+      expect(client.calls.some((call) => call.method === "createConversation")).toBe(true)
+    })
+    client.releaseSubmit()
+    await act(async () => {
+      await flush(30)
+    })
+    expect((document.querySelector("textarea") as HTMLTextAreaElement).value).toBe("")
+    expect(document.body.textContent).not.toContain("rules.md")
+    expect(document.body.textContent).not.toContain("旧会话消息")
+    expect(document.body.textContent).not.toContain("请求超时")
+  })
 })
 
 describe("AssistantContextChip", () => {

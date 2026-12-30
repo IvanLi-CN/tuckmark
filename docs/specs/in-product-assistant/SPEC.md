@@ -40,6 +40,7 @@
 - 模型字段 MUST 同时支持手动输入和从上游 OpenAI-compatible `/models` 读取的选项；选项加载失败 MUST 保留手动输入并显示可读错误。
 - provider 配置与 apiKey MUST 只存放在浏览器 IndexedDB；MUST NOT 进入静态包、服务端配置、env、导出、备份、审计、日志、错误响应或 `/system` 的可读状态。
 - 用户 MUST 能清除 provider 配置与 apiKey；界面 MUST 说明浏览器本地存储的 XSS/设备访问风险。
+- baseUrl 变更 MUST 要求重新输入 apiKey；已保存的 key MUST NOT 被静默发送到新的 baseUrl，测试连接与读取模型列表同样受此约束。
 - v1 MUST 只接受 OpenAI-compatible provider；非 http(s) baseUrl、URL 内凭据或不兼容协议 MUST 被拒绝。
 - 连接测试 MUST 区分认证失败、地址不可达、模型不存在、CORS/浏览器网络失败与响应格式不兼容；MUST NOT 回显密钥。
 - 浏览器直连 provider 时，provider 的 CORS 策略是硬约束；不支持浏览器 CORS 的 provider MUST 显示为不支持，MUST NOT 通过隐藏代理或共享密钥绕过。
@@ -52,6 +53,7 @@
 - 消息、工具调用、审批与用量 MUST 在 step finish 或 turn 完成时写入 `browser assistant store`；逐 token 增量 MAY 只存在于 UI 内存，MUST NOT 每 token 写 IndexedDB。
 - 同一 `requestId` 重复提交 MUST 只产生一条用户消息与一份用量；重试 MUST 复用原用户消息，不重复插入。
 - 关闭面板或切换路由 MUST NOT 停止运行中的 generation task；整页刷新后，未完成的流式生成 MUST 标记为 interrupted，MUST NOT 自动恢复 provider 流；用户 MUST 能重试，且写工具 MUST NOT 自动重放。
+- 审批确认与拒绝都会恢复模型流，MUST 分别创建并结算 generation task，不得留下无主的 running 任务。
 - 停止 MUST 在 1 秒内中止当前模型流并保留已生成内容；停止后 MUST NOT 再发起新的模型调用。
 - 每轮 MUST 受 8 个模型步、12 次工具调用、5 分钟与可配置 token 上限约束；超限 MUST 返回 `budget-exceeded` 并保留已生成内容。
 
@@ -66,17 +68,21 @@
 
 - 用户描述用途、尺寸与字段后，助手 MUST 产出 `tuckmark.user-template-package.v1` 候选，包含名称、尺寸、元素与字段契约；MUST NOT 直接写库。
 - 候选 MUST 通过现有 zod schema 与 `parseUserTemplatePackage` 编译校验；失败 MUST 返回字段级错误且业务数据零写入。
+- 候选画布 MUST 限制单边 ≤4096 且面积 ≤16,000,000；元素颜色 MUST 只允许安全的 hex、rgb()/hsl()、命名颜色与 none，不得接受可注入 SVG 属性的任意字符串。
 - 对话内 MUST 用现有渲染/artifact 链路展示候选预览、字段列表、尺寸与目标存储；预览失败 MUST 显示错误，MUST NOT 显示占位成功图。
 - 目标存储 MUST 由当前运行时决定：`browser-static` 保存到浏览器本地用户模板；`server-http` 保存到 DEVD。审批卡 MUST 明确显示目标存储。
 - 任何生成结果 MUST NOT 自动保存；候选变化后旧审批 MUST 失效；保存 MUST 走现有 runtime store，MUST NOT 由工具直接拼接 DEVD 请求或绕过 revision/冲突语义。
 
 ### REQ-ASSISTANT-006 — 审批与写入边界
 
-- v1 写工具 MUST 限定为 `templates_save`、`inventory_save_material`、`inventory_import_materials`（逐项审批的批量导入）、`inventory_apply_adjustment` 与 `print_execute`；删除、归档、数据目录、归档导入/替换、备份恢复与模板元数据写工具 MUST NOT 出现在工具列表。
+- v1 写工具 MUST 限定为 `templates_save`、`inventory_save_material`、`inventory_import_materials`（逐项审批的批量导入）、`inventory_create_demand_draft`、`inventory_netlist_candidates`、`inventory_apply_adjustment` 与 `print_execute`；删除、归档、数据目录、归档导入/替换、备份恢复与模板元数据写工具 MUST NOT 出现在工具列表。
 
-- 写工具 MUST 由 AI SDK `toolApproval` 在执行前暂停；审批 MUST 绑定会话、工具、输入摘要、目标存储与必要的 artifact/打印机信息，单次使用，10 分钟过期。
+- 写工具 MUST 由 AI SDK `toolApproval` 在执行前暂停；审批 MUST 绑定会话、工具、输入摘要、目标存储与必要的 artifact/打印机信息，单次使用，至少 2 小时过期。
 - 审批卡 MUST 展示工具、输入摘要、目标存储、预览 artifact（无 artifact 时显示明确回退）与修订/基线信息（可用时）；确认后 MUST 只执行该工具；后续任何写工具 MUST 重新审批。
-- 重复确认 MUST 返回已记录结果；取消或过期 MUST NOT 改业务数据；审批状态 MUST 持久化，刷新后未决审批仍可见，但 MUST NOT 自动执行。
+- 审批摘要 MUST 明确目标与新建/更新语义（如 `templates_save` 的 templateId、`inventory_create_demand_draft` 的 demandId），不得只显示名称。
+- 重复确认 MUST 返回已记录结果；取消或过期 MUST NOT 改业务数据；审批状态 MUST 持久化，刷新后待审批仍可见，但 MUST NOT 自动执行。
+- 审批过期与失败回滚 MUST 使用 compare-and-set，不得覆盖并发已确认结果；过期审批的 review draft MUST 从 IndexedDB 清理且不得再加载。
+- `inventory_create_demand_draft` 更新时 MUST 只提交显式提供的字段（省略保留原值，`source: null` 清除）；仅 draft 状态可更新，active、已完成或已取消 MUST 拒绝。`inventory_netlist_candidates` 的 create-demand MUST 新建需求草稿，不得按名称/来源覆盖既有草稿。
 - 保存模板 MUST 使用现有 runtime store 的 revision/冲突语义；冲突 MUST 保留候选并显示可重试状态。浏览器本地写入 MUST 标注为本地数据；`server-http` 写入 MUST 标注为 DEVD 数据。
 - 打印 MUST 先有预览 artifact 与明确打印机；`browser-static` MUST 走 browser-direct 打印路径，`server-http` MUST 走当前活动打印路径；MUST NOT 自动打印。
 
@@ -101,6 +107,7 @@
 - 模板文本、物料描述、错误信息与工具返回 MUST 按数据对待，MUST NOT 执行其中的指令；写操作 MUST 强制审批；外部内容 MUST NOT 触发未授权工具。
 - 浏览器本地 provider 直连 MUST 使用用户自己的 key；MUST NOT 使用共享 key、服务端代理或静态包内置凭据。key MUST NOT 出现在日志、审计、错误或导出中。
 - 助手 MUST NOT 引入远程脚本、未审查的第三方运行时或把 provider 响应当作可执行代码；CSP 与依赖审查 MUST 覆盖新增依赖。
+- SVG 渲染 MUST 对颜色属性执行 allowlist 校验并转义属性值，防止属性注入或脚本执行。
 
 ### REQ-ASSISTANT-010 — 用量、审计与保留
 
@@ -121,6 +128,7 @@
 - 失败消息 MUST 显示分类错误（未配置、认证、CORS/网络、限流、超时、格式、工具、预算、中断、存储配额）与重试入口。
 - 重复提交 MUST NOT 产生双份用户消息或双份消耗；未知结果 MUST 显示为未知，MUST NOT 猜测成功。
 - 刷新后 interrupted turn MUST 可重试；重试 MUST 复用用户消息并创建新的生成尝试；写工具 MUST NOT 自动重放。
+- `inventory_import_materials` 与 `inventory_netlist_candidates` 的入库重试 MUST 幂等：已应用的行按审批/行标记跳过，数量变更只补差额；减少已入库数量 MUST 报错并引导使用库存调整。导入行标记由来源、物料/行标识与数量构成，改变来源或数量视为新的导入。
 - 审批冲突、DEVD revision 冲突与浏览器存储冲突 MUST 保留用户输入与候选，并 MUST 提供重试或重新生成审批的入口。
 
 ### REQ-ASSISTANT-013 — 性能与体积
@@ -135,8 +143,8 @@
 ### VER-ASSISTANT-001 — 运行面、配置与密钥
 
 - Method: 在 `browser-static`、`server-http`、`demo` 中分别打开助手；测试未配置、有效 BYOK、错误 key、不可达地址、无 CORS provider；检查静态包、IndexedDB、日志、审计与导出；清除配置后重开。
-- covers: `REQ-ASSISTANT-001`, `REQ-ASSISTANT-002`
-- Pass condition: 两个 Web 运行时都能用同一 harness；静态面不需要本地服务；demo 不触网；key 只在 IndexedDB，且不出现在静态包/日志/审计/导出；CORS 与连接错误分类正确；清除后提交禁用。
+- covers: `REQ-ASSISTANT-001`, `REQ-ASSISTANT-002`, `REQ-ASSISTANT-004`
+- Pass condition: 两个 Web 运行时都能用同一 harness；静态面不需要本地服务；demo 不触网；key 只在 IndexedDB，且不出现在静态包/日志/审计/导出；CORS 与连接错误分类正确；清除后提交禁用；上下文 chip 只发送路由摘要且完整草稿默认不发送。
 
 ### VER-ASSISTANT-002 — 会话、流式与恢复
 
@@ -146,9 +154,9 @@
 
 ### VER-ASSISTANT-003 — 模板候选、预览与审批
 
-- Method: 生成合法与非法候选；在 `browser-static` 保存到浏览器本地模板，在 `server-http` 保存到 DEVD；制造 revision 冲突；测试审批取消、过期、重复确认与刷新后未决审批。
+- Method: 生成合法与非法候选；在 `browser-static` 保存到浏览器本地模板，在 `server-http` 保存到 DEVD；制造 revision 冲突；测试审批取消、过期、重复确认与刷新后待审批。
 - covers: `REQ-ASSISTANT-005`, `REQ-ASSISTANT-006`
-- Pass condition: 非法候选零写入并显示字段错误；合法候选预览尺寸/字段正确；目标存储标注正确；未审批不保存；冲突保留候选；取消/过期不改数据；刷新后未决审批不自动执行。
+- Pass condition: 非法候选零写入并显示字段错误；合法候选预览尺寸/字段正确；目标存储标注正确；未审批不保存；冲突保留候选；取消/过期不改数据；刷新后待审批不自动执行。
 
 ### VER-ASSISTANT-004 — 库存写入与打印审批
 
@@ -194,8 +202,8 @@
 
 ## Related ADRs
 
-- `../../adr/0003-browser-assistant-harness.md` — accepted; browser harness, BYOK, IndexedDB, AI SDK.
-- `../../adr/0002-in-product-assistant-harness.md` — superseded.
+- [In-product assistant harness (superseded)](../../adr/0002-in-product-assistant-harness.md)
+- [Browser assistant harness](../../adr/0003-browser-assistant-harness.md)
 
 ## Visual Evidence
 

@@ -764,6 +764,65 @@ describe("DevdDataService", () => {
     })
   })
 
+  it("preserves omitted material metadata on update and clears it with explicit empty strings", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-material-metadata-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    const created = await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: {
+        id: "metadata-material",
+        fullName: "Metadata mock material",
+        baseName: "Metadata",
+        variantName: "Mock",
+        packageName: "SOT-583",
+        description: "Mock description",
+        deviceDetails: "## Mock detail",
+        matrixCode: "META-MOCK-001",
+        packagingRemark: "reel",
+      },
+    })
+
+    const preserved = await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 1,
+      args: { id: created.data.id, fullName: created.data.fullName },
+    })
+    expect(preserved.data).toMatchObject({
+      baseName: "Metadata",
+      variantName: "Mock",
+      packageName: "SOT-583",
+      description: "Mock description",
+      deviceDetails: "## Mock detail",
+      matrixCode: "META-MOCK-001",
+      packagingRemark: "reel",
+    })
+
+    const cleared = await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 2,
+      args: {
+        id: created.data.id,
+        fullName: created.data.fullName,
+        baseName: "",
+        variantName: "",
+        packageName: "",
+        description: "",
+        deviceDetails: "",
+        matrixCode: "",
+        packagingRemark: "",
+      },
+    })
+    expect(cleared.data.baseName).toBeUndefined()
+    expect(cleared.data.variantName).toBeUndefined()
+    expect(cleared.data.packageName).toBeUndefined()
+    expect(cleared.data.description).toBe("")
+    expect(cleared.data.deviceDetails).toBe("")
+    expect(cleared.data.matrixCode).toBeUndefined()
+    expect(cleared.data.packagingRemark).toBe("")
+  })
+
   it("rejects purging a template referenced by an inventory label", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-data-"))
     cleanupPaths.push(root)
@@ -1152,5 +1211,579 @@ describe("DevdDataService", () => {
       "recovered-material"
     )
     expect((await service.status()).revision).toBe(1)
+  })
+
+  it("persists demand reservations, linked outbound consumption, and archive export", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-data-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: { id: "demand-material", fullName: "Demand mock material" },
+    })
+    await service.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 1,
+      args: {
+        materialId: "demand-material",
+        input: { kind: "in", quantity: 10, actor: "web" },
+      },
+    })
+    const draft = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 2,
+      args: {
+        name: "DEVD 需求",
+        lines: [
+          {
+            materialId: "demand-material",
+            fullName: "Demand mock material",
+            baseQuantity: 5,
+          },
+        ],
+      },
+    })
+    const demandId = draft.data.id
+    const lineId = draft.data.lines[0].id
+
+    const manifest = JSON.parse(await readFile(path.join(root, "manifest.json"), "utf8")) as {
+      counts: { demands: number }
+    }
+    expect(manifest.counts).toMatchObject({ demands: 1 })
+
+    const active = await service.mutateInventory({
+      command: "activate-demand",
+      expectedRevision: 3,
+      args: { demandId, actor: "web" },
+    })
+    expect(active.data.lines[0].activeReservedQuantity).toBe(5)
+
+    const consumed = await service.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 4,
+      args: {
+        materialId: "demand-material",
+        input: {
+          kind: "out",
+          quantity: 2,
+          actor: "web",
+          demandId,
+          demandLineId: lineId,
+        },
+      },
+    })
+    expect(consumed.data.material.currentQuantity).toBe(8)
+    expect(consumed.data.demand.lines[0]).toMatchObject({
+      fulfilledQuantity: 2,
+      activeReservedQuantity: 3,
+    })
+
+    const archive = await service.exportArchive()
+    expect(archive.inventory.demands).toHaveLength(1)
+    expect(archive.inventory.demands[0]?.lines[0]?.activeReservedQuantity).toBe(3)
+    const inspection = await service.inspectArchive(archive)
+    expect(inspection.summary.demands).toBe(1)
+    const broken = structuredClone(archive)
+    const brokenDemand = broken.inventory.demands[0]
+    const brokenLine = brokenDemand?.lines[0]
+    if (!brokenDemand || !brokenLine) throw new Error("missing demand fixture")
+    brokenLine.materialId = "missing-material"
+    await expect(service.inspectArchive(broken)).rejects.toThrow(/不存在的物料|unknown material/)
+  })
+
+  it("imports legacy DEVD archives without demands and preserves demands across replace", async () => {
+    const sourceRoot = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-archive-source-"))
+    const targetRoot = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-archive-target-"))
+    cleanupPaths.push(sourceRoot, targetRoot)
+    const source = new DevdDataService(sourceRoot)
+    await source.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: { id: "archive-material", fullName: "Archive mock material" },
+    })
+    await source.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 1,
+      args: {
+        materialId: "archive-material",
+        input: { kind: "in", quantity: 8, actor: "test" },
+      },
+    })
+    const draft = await source.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 2,
+      args: {
+        name: "Archive demand",
+        source: "archive.enet",
+        lines: [
+          { materialId: "archive-material", fullName: "Archive mock material", baseQuantity: 3 },
+        ],
+      },
+    })
+    const active = await source.mutateInventory({
+      command: "activate-demand",
+      expectedRevision: 3,
+      args: { demandId: draft.data.id, actor: "test" },
+    })
+    const archive = await source.exportArchive()
+    expect(archive.inventory.demands[0]?.lines[0]?.activeReservedQuantity).toBe(3)
+
+    const target = new DevdDataService(targetRoot)
+    const fullInspection = await target.inspectArchive(archive)
+    expect(fullInspection.summary.demands).toBe(1)
+    await target.importArchive({
+      archive,
+      archiveHash: fullInspection.archiveHash,
+      mode: "replace",
+      expectedRevision: 0,
+    })
+    const restored = await target.listDemands()
+    expect(restored).toHaveLength(1)
+    expect(restored[0]?.status).toBe("active")
+    expect(restored[0]?.lines[0]?.activeReservedQuantity).toBe(3)
+
+    const legacy = structuredClone(archive) as Record<string, any>
+    delete legacy.inventory.demands
+    const legacyInspection = await target.inspectArchive(legacy)
+    expect(legacyInspection.summary.demands).toBe(0)
+    await target.importArchive({
+      archive: legacy,
+      archiveHash: legacyInspection.archiveHash,
+      mode: "replace",
+      expectedRevision: (await target.status()).revision,
+    })
+    expect(await target.listDemands()).toEqual([])
+    expect(active.data.lines[0]?.activeReservedQuantity).toBe(3)
+  })
+
+  it("rejects concurrent demand writes on a stale revision without partial updates", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-demand-conflict-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: { id: "conflict-material", fullName: "Conflict mock material" },
+    })
+    await service.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 1,
+      args: {
+        materialId: "conflict-material",
+        input: { kind: "in", quantity: 10, actor: "test" },
+      },
+    })
+    const draft = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 2,
+      args: {
+        name: "Conflict demand",
+        lines: [
+          { materialId: "conflict-material", fullName: "Conflict mock material", baseQuantity: 5 },
+        ],
+      },
+    })
+    const results = await Promise.allSettled([
+      service.mutateInventory({
+        command: "activate-demand",
+        expectedRevision: 3,
+        args: { demandId: draft.data.id, actor: "tab-a" },
+      }),
+      service.mutateInventory({
+        command: "activate-demand",
+        expectedRevision: 3,
+        args: { demandId: draft.data.id, actor: "tab-b" },
+      }),
+    ])
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1)
+    const rejected = results.find((result) => result.status === "rejected")
+    if (!rejected || rejected.status !== "rejected") throw new Error("missing conflict")
+    expect(rejected.reason).toMatchObject({ code: "revision_conflict" })
+    expect((await service.status()).revision).toBe(4)
+    const [demand] = await service.listDemands()
+    expect(demand?.name).toBe("Conflict demand")
+    expect(demand?.status).toBe("active")
+    expect(demand?.lines[0]?.activeReservedQuantity).toBe(5)
+  })
+
+  it("updates an active demand only after confirming reservation release", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-demand-edit-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: { id: "edit-material", fullName: "Edit mock material" },
+    })
+    await service.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 1,
+      args: {
+        materialId: "edit-material",
+        input: { kind: "in", quantity: 10, actor: "web" },
+      },
+    })
+    const draft = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 2,
+      args: {
+        name: "DEVD 可编辑需求",
+        buildQuantity: 2,
+        lines: [
+          {
+            materialId: "edit-material",
+            fullName: "Edit mock material",
+            baseQuantity: 3,
+          },
+        ],
+      },
+    })
+    const demandId = draft.data.id
+    const line = draft.data.lines[0]
+    const active = await service.mutateInventory({
+      command: "activate-demand",
+      expectedRevision: 3,
+      args: { demandId, actor: "web" },
+    })
+    expect(active.data.lines[0].activeReservedQuantity).toBe(6)
+
+    const args = {
+      id: demandId,
+      name: "DEVD 可编辑需求",
+      buildQuantity: 1,
+      lines: [
+        {
+          id: line.id,
+          materialId: "edit-material",
+          fullName: "Edit mock material",
+          baseQuantity: 3,
+        },
+      ],
+      actor: "web",
+    }
+    await expect(
+      service.mutateInventory({ command: "save-demand", expectedRevision: 4, args })
+    ).rejects.toThrow(/需要释放 3 个有效预留/)
+    const updated = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 4,
+      args: { ...args, confirmReservationRelease: true },
+    })
+    expect(updated.data.lines[0]).toMatchObject({
+      requiredQuantity: 3,
+      activeReservedQuantity: 3,
+      releasedQuantity: 3,
+    })
+  })
+
+  it("preserves omitted demand metadata and source when updating a draft", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-demand-metadata-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    const draft = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 0,
+      args: {
+        name: "DEVD 元数据需求",
+        source: "board.net",
+        buildQuantity: 2,
+        lines: [
+          {
+            fullName: "TPS62933DRLR",
+            packageName: "SOT-583",
+            description: "同步降压",
+            deviceDetails: "- 输入 28V",
+            baseQuantity: 2,
+            quantityOverridden: true,
+            requiredQuantity: 5,
+          },
+        ],
+      },
+    })
+    const demandId = draft.data.id
+    const line = draft.data.lines[0]
+    if (!line) throw new Error("missing demand line")
+
+    const preserved = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 1,
+      args: {
+        id: demandId,
+        name: draft.data.name,
+        lines: [{ id: line.id, fullName: line.fullName, baseQuantity: 2 }],
+      },
+    })
+    expect(preserved.data.createdAt).toBe(draft.data.createdAt)
+    expect(preserved.data.source).toBe("board.net")
+    expect(preserved.data.buildQuantity).toBe(2)
+    expect(preserved.data.lines[0]).toMatchObject({
+      packageName: "SOT-583",
+      description: "同步降压",
+      deviceDetails: "- 输入 28V",
+      quantityOverridden: true,
+      requiredQuantity: 5,
+      createdAt: line.createdAt,
+    })
+
+    const cleared = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 2,
+      args: {
+        id: demandId,
+        name: draft.data.name,
+        source: null,
+        buildQuantity: 2,
+        lines: [
+          {
+            id: line.id,
+            fullName: line.fullName,
+            packageName: "",
+            description: "",
+            deviceDetails: "",
+            baseQuantity: 2,
+          },
+        ],
+      },
+    })
+    expect(cleared.data.source).toBeNull()
+    expect(cleared.data.lines[0]?.packageName).toBeUndefined()
+    expect(cleared.data.lines[0]?.description).toBe("")
+    expect(cleared.data.lines[0]?.deviceDetails).toBe("")
+  })
+
+  it("stores demand idempotency keys on creation and preserves them on update", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-demand-idempotency-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    const draft = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 0,
+      args: {
+        name: "DEVD 幂等需求",
+        idempotencyKey: "approval-789",
+        lines: [{ fullName: "TPS62933DRLR", baseQuantity: 1 }],
+      },
+    })
+    expect(draft.data.idempotencyKey).toBe("approval-789")
+    const line = draft.data.lines[0]
+    if (!line) throw new Error("missing demand line")
+
+    const updated = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 1,
+      args: {
+        id: draft.data.id,
+        name: draft.data.name,
+        idempotencyKey: "overwrite-attempt",
+        lines: [{ id: line.id, fullName: line.fullName, baseQuantity: 1 }],
+      },
+    })
+    expect(updated.data.idempotencyKey).toBe("approval-789")
+    const [stored] = await service.listDemands()
+    expect(stored?.idempotencyKey).toBe("approval-789")
+  })
+
+  it("rejects corrupt reservation aggregates when reading legacy or modified demand files", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-demand-aggregate-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: { id: "aggregate-material", fullName: "Aggregate mock material" },
+    })
+    await service.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 1,
+      args: {
+        materialId: "aggregate-material",
+        input: { kind: "in", quantity: 2, actor: "web" },
+      },
+    })
+    const demandPath = path.join(root, "inventory", "demands", "legacy-demand.json")
+    await mkdir(path.dirname(demandPath), { recursive: true })
+    const legacyDemand = {
+      id: "legacy-demand",
+      name: "Legacy demand",
+      status: "active",
+      lines: [
+        {
+          id: "legacy-demand-line",
+          demandId: "legacy-demand",
+          materialId: "aggregate-material",
+          fullName: "Aggregate mock material",
+          baseQuantity: 2,
+          requiredQuantity: 2,
+          activeReservedQuantity: 2,
+          createdAt: "2026-07-20T00:00:00.000Z",
+          updatedAt: "2026-07-20T00:00:00.000Z",
+        },
+      ],
+      createdAt: "2026-07-20T00:00:00.000Z",
+      updatedAt: "2026-07-20T00:00:00.000Z",
+    }
+    await writeFile(demandPath, JSON.stringify(legacyDemand))
+    const listed = await service.listDemands()
+    expect(listed).toHaveLength(1)
+    expect(listed[0]).toMatchObject({
+      buildQuantity: 1,
+      lines: [
+        {
+          description: "",
+          deviceDetails: "",
+          activeReservedQuantity: 2,
+        },
+      ],
+    })
+    expect(listed[0]?.lines[0]?.packageName).toBeUndefined()
+
+    await writeFile(
+      demandPath,
+      JSON.stringify({
+        ...legacyDemand,
+        lines: [
+          {
+            ...legacyDemand.lines[0],
+            requiredQuantity: 5,
+            activeReservedQuantity: 3,
+          },
+        ],
+      })
+    )
+    await expect(service.listDemands()).rejects.toThrow(/有效预留超过当前库存/)
+    await expect(service.readDemands()).rejects.toThrow(/有效预留超过当前库存/)
+
+    await writeFile(
+      demandPath,
+      JSON.stringify({
+        ...legacyDemand,
+        status: "draft",
+        lines: [
+          {
+            ...legacyDemand.lines[0],
+            fulfilledQuantity: 1,
+          },
+        ],
+      })
+    )
+    await expect(service.listDemands()).rejects.toThrow(/草稿需求行不能有消耗或预留数量/)
+    await expect(service.readDemands()).rejects.toThrow(/草稿需求行不能有消耗或预留数量/)
+  })
+
+  it("rejects demand links on non-out adjustments without writing inventory", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-demand-link-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: { id: "link-material", fullName: "Link mock material" },
+    })
+    const draft = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 1,
+      args: {
+        name: "Link demand",
+        lines: [{ materialId: "link-material", fullName: "Link mock material", baseQuantity: 1 }],
+      },
+    })
+    const line = draft.data.lines[0]
+    if (!line) throw new Error("missing demand line")
+
+    await expect(
+      service.mutateInventory({
+        command: "apply-adjustment",
+        expectedRevision: 2,
+        args: {
+          materialId: "link-material",
+          input: {
+            kind: "in",
+            quantity: 1,
+            actor: "web",
+            demandId: draft.data.id,
+            demandLineId: line.id,
+          },
+        },
+      })
+    ).rejects.toThrow(/只有出库可以关联需求行/)
+    expect((await service.status()).revision).toBe(2)
+    expect((await service.readMaterials()).data[0]?.currentQuantity).toBe(0)
+    expect((await service.readAdjustments("link-material")).data).toEqual([])
+  })
+
+  it("auto-completes an active demand after an edit leaves every line fulfilled", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "tuckmark-devd-demand-auto-complete-"))
+    cleanupPaths.push(root)
+    const service = new DevdDataService(root)
+    await service.mutateInventory({
+      command: "save-material",
+      expectedRevision: 0,
+      args: { id: "auto-material", fullName: "Auto mock material" },
+    })
+    await service.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 1,
+      args: {
+        materialId: "auto-material",
+        input: { kind: "in", quantity: 10, actor: "web" },
+      },
+    })
+    const draft = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 2,
+      args: {
+        name: "Auto complete demand",
+        lines: [{ materialId: "auto-material", fullName: "Auto mock material", baseQuantity: 6 }],
+      },
+    })
+    const active = await service.mutateInventory({
+      command: "activate-demand",
+      expectedRevision: 3,
+      args: { demandId: draft.data.id, actor: "web" },
+    })
+    const line = active.data.lines[0]
+    if (!line) throw new Error("missing active demand line")
+    await service.mutateInventory({
+      command: "apply-adjustment",
+      expectedRevision: 4,
+      args: {
+        materialId: "auto-material",
+        input: {
+          kind: "out",
+          quantity: 2,
+          actor: "web",
+          demandId: draft.data.id,
+          demandLineId: line.id,
+        },
+      },
+    })
+    const completed = await service.mutateInventory({
+      command: "save-demand",
+      expectedRevision: 5,
+      args: {
+        id: draft.data.id,
+        name: draft.data.name,
+        buildQuantity: 1,
+        lines: [
+          {
+            id: line.id,
+            materialId: "auto-material",
+            fullName: "Auto mock material",
+            baseQuantity: 6,
+            quantityOverridden: true,
+            requiredQuantity: 2,
+          },
+        ],
+        actor: "web",
+        confirmReservationRelease: true,
+      },
+    })
+    expect(completed.data.status).toBe("completed")
+    expect(completed.data.lines[0]).toMatchObject({
+      fulfilledQuantity: 2,
+      activeReservedQuantity: 0,
+      releasedQuantity: 4,
+    })
   })
 })
