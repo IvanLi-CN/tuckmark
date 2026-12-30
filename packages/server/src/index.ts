@@ -362,6 +362,20 @@ const DEMAND_MUTATION_COMMANDS = new Set([
   "cancel-demand",
 ])
 
+const SAFE_ADJUSTMENT_ERROR_MESSAGES = new Set([
+  "只有出库可以关联需求行。",
+  "关联出库必须同时指定需求单和需求行。",
+  "关联出库的需求单不存在或未加载。",
+  "只有进行中的需求单可以关联出库。",
+  "需求行绑定的物料与出库物料不一致。",
+  "出库数量不能超过需求行剩余需求。",
+  "已归档物料不能调整库存，请先恢复。",
+])
+
+function isSafeAdjustmentError(error: unknown): boolean {
+  return error instanceof Error && SAFE_ADJUSTMENT_ERROR_MESSAGES.has(error.message)
+}
+
 function sendDataError(
   res: express.Response,
   error: unknown,
@@ -841,9 +855,10 @@ export function createApp(
   })
 
   app.post("/api/data/inventory/:command", async (req, res) => {
+    let command: z.infer<typeof inventoryDataCommandSchema> | null = null
     let redactError = false
     try {
-      const command = inventoryDataCommandSchema.parse(req.params.command)
+      command = inventoryDataCommandSchema.parse(req.params.command)
       redactError = command === "apply-adjustment" || DEMAND_MUTATION_COMMANDS.has(command)
       const payload = dataMutationSchema.parse(req.body)
       res.json(
@@ -854,7 +869,9 @@ export function createApp(
         })
       )
     } catch (error) {
-      sendDataError(res, error, { redactMessage: redactError })
+      const redactMessage =
+        redactError && !(command === "apply-adjustment" && isSafeAdjustmentError(error))
+      sendDataError(res, error, { redactMessage })
     }
   })
 
