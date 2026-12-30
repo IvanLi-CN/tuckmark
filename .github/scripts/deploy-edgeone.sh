@@ -60,6 +60,31 @@ for delay in "${retry_delays[@]:0:required_delays}"; do
   fi
 done
 
+# The CLI's `-t` path performs region detection and prints the preflight
+# context lines that retry classification depends on. Pass the token through a
+# temporary Node preload instead of argv so it never appears in OS process args.
+token_preload_file="${attempt_logs_dir}/edgeone-token-preload.cjs"
+cat > "${token_preload_file}" <<'NODE'
+"use strict"
+
+const entry = process.argv[1]
+if (typeof entry === "string" && /[\\/]edgeone-dist[\\/]cli\.js$/u.test(entry)) {
+  const token = process.env.EDGEONE_API_TOKEN
+  const args = process.argv.slice(2)
+  const hasToken = args.some(
+    (arg) => arg === "-t" || arg === "--token" || arg.startsWith("--token=")
+  )
+  if (typeof token === "string" && token.length > 0 && !hasToken) {
+    process.argv.push("-t", token)
+  }
+}
+NODE
+node_options="${NODE_OPTIONS:-}"
+if [[ -n "${node_options}" ]]; then
+  node_options="${node_options} "
+fi
+node_options="${node_options}--require \"${token_preload_file}\""
+
 run_deploy() {
   local output_file="$1"
   local -a pipeline_status
@@ -68,6 +93,7 @@ run_deploy() {
 
   set +e
   EDGEONE_PAGES_API_TOKEN="${EDGEONE_API_TOKEN}" \
+    NODE_OPTIONS="${node_options}" \
     "${bunx_bin}" "edgeone@${cli_version}" makers deploy \
     "${deploy_directory}" \
     -n "${project_name}" \

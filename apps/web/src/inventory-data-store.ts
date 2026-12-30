@@ -64,6 +64,7 @@ export type InventoryDemandSaveArgs = {
   id?: string
   name: string
   source?: string | null
+  idempotencyKey?: string
   buildQuantity?: number
   lines: Array<{
     id?: string
@@ -378,6 +379,7 @@ function buildInventoryDemandDraft(
     id,
     name: args.name,
     source: args.source === undefined ? (existing?.source ?? null) : args.source,
+    idempotencyKey: existing?.idempotencyKey ?? args.idempotencyKey,
     buildQuantity: args.buildQuantity ?? existing?.buildQuantity ?? 1,
     lines: args.lines.map((line) => ({
       id: line.id ?? createId("inventory-demand-line"),
@@ -662,13 +664,25 @@ function buildInventoryMaterial(
     ...existing,
     id: args.id ?? createId("inventory-material"),
     fullName: args.fullName.trim(),
-    baseName: sanitizeOptionalText(args.baseName),
-    variantName: sanitizeOptionalText(args.variantName),
-    packageName: sanitizeOptionalText(args.packageName),
-    description: args.description?.trim() ?? "",
+    baseName:
+      args.baseName === undefined ? existing?.baseName : sanitizeOptionalText(args.baseName),
+    variantName:
+      args.variantName === undefined
+        ? existing?.variantName
+        : sanitizeOptionalText(args.variantName),
+    packageName:
+      args.packageName === undefined
+        ? existing?.packageName
+        : sanitizeOptionalText(args.packageName),
+    description:
+      args.description === undefined ? (existing?.description ?? "") : args.description.trim(),
     deviceDetails: args.deviceDetails?.trim() ?? existing?.deviceDetails ?? "",
-    matrixCode: sanitizeOptionalText(args.matrixCode),
-    packagingRemark: args.packagingRemark?.trim() ?? "",
+    matrixCode:
+      args.matrixCode === undefined ? existing?.matrixCode : sanitizeOptionalText(args.matrixCode),
+    packagingRemark:
+      args.packagingRemark === undefined
+        ? (existing?.packagingRemark ?? "")
+        : args.packagingRemark.trim(),
     currentQuantity: existing?.currentQuantity ?? 0,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,

@@ -509,6 +509,39 @@ describe("assistant attachments", () => {
     )
   })
 
+  it("reports unprocessed rows against the marker-adjusted spreadsheet cap", async () => {
+    const longText = "x".repeat(199_980)
+    const shortText = "y".repeat(20)
+    const xlsx = zipSync({
+      "[Content_Types].xml": strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>'
+      ),
+      "_rels/.rels": strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'
+      ),
+      "xl/workbook.xml": strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="物料" sheetId="1" r:id="rId1"/></sheets></workbook>'
+      ),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>'
+      ),
+      "xl/sharedStrings.xml": strToU8(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="2"><si><t>${longText}</t></si><si><t>${shortText}</t></si></sst>`
+      ),
+      "xl/worksheets/sheet1.xml": strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c></row></sheetData></worksheet>'
+      ),
+    })
+    const attachment = await readAttachment(
+      new File([xlsx], "marker-cap.xlsx", {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      })
+    )
+    expect(attachment.truncated).toBe(true)
+    expect(attachment.unprocessed).toEqual(["工作表“物料”第 1 行尾部", "工作表“物料”第 2-2 行"])
+    expect(attachment.text?.length).toBeLessThanOrEqual(200_000)
+  })
+
   it("aborts oversized EasyEDA netlists at component, group and character budgets", async () => {
     const manyComponents = Object.fromEntries(
       Array.from({ length: 2001 }, (_, index) => [

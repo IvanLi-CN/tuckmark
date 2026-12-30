@@ -140,4 +140,110 @@ describe("assistant PDF partial coverage", () => {
       vi.useRealTimers()
     }
   })
+
+  it("reports the current page tail when a page exactly fills the character limit", async () => {
+    mocks.getDocumentProxy.mockResolvedValueOnce({ numPages: 3, destroy: mocks.destroy })
+    mocks.extractText.mockImplementation(async (_pdf, options) => {
+      const page = options.pages?.[0] ?? 0
+      return {
+        totalPages: 3,
+        text: page === 1 ? "x".repeat(199_991) : `page ${page}`,
+      }
+    })
+    const attachment = await readAttachment(
+      new File([new Uint8Array([1, 2, 3])], "exact-limit.pdf", { type: "application/pdf" })
+    )
+    expect(attachment.truncated).toBe(true)
+    expect(attachment.unprocessed).toEqual(expect.arrayContaining(["第 1 页尾部", "第 2-3 页"]))
+    expect(attachment.text?.length).toBeLessThanOrEqual(200_000)
+    expect(attachment.text).not.toContain("page 2")
+  })
+
+  it("marks truncated when the character cap cuts a page inside trailing whitespace", async () => {
+    mocks.getDocumentProxy.mockResolvedValueOnce({ numPages: 2, destroy: mocks.destroy })
+    mocks.extractText.mockImplementation(async (_pdf, options) => {
+      const page = options.pages?.[0] ?? 0
+      return {
+        totalPages: 2,
+        text: page === 1 ? "x".repeat(199_900) + " ".repeat(200) + "y".repeat(100) : "page 2",
+      }
+    })
+    const attachment = await readAttachment(
+      new File([new Uint8Array([1, 2, 3])], "whitespace-cut.pdf", { type: "application/pdf" })
+    )
+    expect(attachment.truncated).toBe(true)
+    expect(attachment.unprocessed).toEqual(expect.arrayContaining(["第 1 页尾部", "第 2 页"]))
+    expect(attachment.text?.length).toBeLessThanOrEqual(200_000)
+  })
+
+  it("bounds document loading by the total budget and reports the timeout cleanly", async () => {
+    vi.useFakeTimers()
+    try {
+      const stuck = Promise.withResolvers<{ numPages: number; destroy: typeof mocks.destroy }>()
+      mocks.getDocumentProxy.mockImplementationOnce(() => stuck.promise)
+      const pending = readAttachment(
+        new File([new Uint8Array([1, 2, 3])], "slow-load.pdf", { type: "application/pdf" })
+      )
+      const rejection = expect(pending).rejects.toThrow("PDF 加载超时")
+      for (let index = 0; index < 20; index += 1) await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(45_000)
+      await rejection
+      expect(mocks.extractText).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("bounds document cleanup by the remaining total budget", async () => {
+    vi.useFakeTimers()
+    try {
+      const stuck = Promise.withResolvers<undefined>()
+      const destroy = vi.fn(() => stuck.promise)
+      mocks.getDocumentProxy.mockResolvedValueOnce({ numPages: 1, destroy })
+      mocks.extractText.mockResolvedValueOnce({ totalPages: 1, text: "page 1" })
+      const pending = readAttachment(
+        new File([new Uint8Array([1, 2, 3])], "slow-destroy.pdf", { type: "application/pdf" })
+      )
+      for (let index = 0; index < 20; index += 1) await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(45_000)
+      const attachment = await pending
+      expect(attachment.text).toContain("page 1")
+      expect(attachment.truncated).toBe(false)
+      expect(destroy).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("uses the remaining total budget for pages after loading", async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.getDocumentProxy.mockImplementationOnce(() => {
+        const deferred = Promise.withResolvers<{
+          numPages: number
+          destroy: typeof mocks.destroy
+        }>()
+        setTimeout(() => deferred.resolve({ numPages: 2, destroy: mocks.destroy }), 40_000)
+        return deferred.promise
+      })
+      mocks.extractText.mockImplementation((_pdf, options) => {
+        const page = options.pages?.[0] ?? 0
+        const deferred = Promise.withResolvers<{ totalPages: number; text: string }>()
+        setTimeout(() => deferred.resolve({ totalPages: 2, text: `page ${page}` }), 10_000)
+        return deferred.promise
+      })
+      const pending = readAttachment(
+        new File([new Uint8Array([1, 2, 3])], "slow-load-budget.pdf", { type: "application/pdf" })
+      )
+      const rejection = expect(pending).rejects.toThrow("PDF 第 1 页解析超时")
+      for (let index = 0; index < 20; index += 1) await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(40_000)
+      for (let index = 0; index < 20; index += 1) await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(5_000)
+      await rejection
+      expect(mocks.destroy).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

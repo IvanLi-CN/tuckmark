@@ -1,5 +1,6 @@
 import type {
   BrowserApproval,
+  BrowserApprovalRetryGuard,
   BrowserAssistantStore,
   BrowserAuditEntry,
   BrowserConversation,
@@ -427,14 +428,22 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
 
   async updateApproval(
     id: string,
-    patch: Partial<Pick<BrowserApproval, "status" | "result" | "retried" | "retryingAt">>,
-    expectedStatus?: BrowserApproval["status"]
+    patch: Partial<
+      Pick<BrowserApproval, "status" | "result" | "retried" | "retryingAt" | "retryingBy">
+    >,
+    expectedStatus?: BrowserApproval["status"],
+    guard?: BrowserApprovalRetryGuard
   ): Promise<BrowserApproval | null> {
     const { store, transaction } = await this.store("approvals", "readwrite")
     const existing = (await request(store.get(id))) as BrowserApproval | undefined
     // The read and the write share one transaction, so two pages cannot both
     // see "pending" and both claim the same approval.
-    if (!existing || (expectedStatus !== undefined && existing.status !== expectedStatus)) {
+    if (
+      !existing ||
+      (expectedStatus !== undefined && existing.status !== expectedStatus) ||
+      (guard?.retryingBy !== undefined && (existing.retryingBy ?? null) !== guard.retryingBy) ||
+      (guard?.retryingAt !== undefined && (existing.retryingAt ?? null) !== guard.retryingAt)
+    ) {
       await transactionDone(transaction)
       return null
     }

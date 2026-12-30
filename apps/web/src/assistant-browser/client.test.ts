@@ -552,12 +552,12 @@ describe("browser assistant client", () => {
     })
     const original = store.updateApproval.bind(store)
     let raced = false
-    store.updateApproval = async (id, patch, expectedStatus) => {
+    store.updateApproval = async (id, patch, expectedStatus, guard) => {
       if (!raced && patch.status === "expired") {
         raced = true
         await original(id, { status: "confirmed", result: "raced" }, "pending")
       }
-      return await original(id, patch, expectedStatus)
+      return await original(id, patch, expectedStatus, guard)
     }
 
     const approval = await client.confirmApproval(
@@ -624,12 +624,12 @@ describe("browser assistant client", () => {
     }
     const original = store.updateApproval.bind(store)
     let raced = false
-    store.updateApproval = async (id, patch, expectedStatus) => {
+    store.updateApproval = async (id, patch, expectedStatus, guard) => {
       if (!raced && patch.status === "pending") {
         raced = true
         await original(id, { status: "confirmed", result: "raced" }, "cancelled")
       }
-      return await original(id, patch, expectedStatus)
+      return await original(id, patch, expectedStatus, guard)
     }
 
     await expect(

@@ -329,7 +329,8 @@ function deriveInstanceName(instances: readonly EditableInstance[]): string {
 function validateRows(
   rows: readonly EditableCandidate[],
   partialConfirmed: boolean,
-  partial: boolean
+  partial: boolean,
+  action?: AssistantApprovalAction
 ) {
   const errors: string[] = []
   if (partial && !partialConfirmed) {
@@ -370,6 +371,12 @@ function validateRows(
       } else {
         seenFullNames.set(fullName, row.id)
       }
+    }
+    if (action === "write-materials" && row.match.status === "ambiguous") {
+      const detail = row.match.note?.replace(/。$/u, "") ?? "请修正 fullName 或选择跳过"
+      errors.push(
+        `候选 ${row.id}「${fullName || row.fullName.trim()}」库存匹配存在歧义：${detail}。写入库存物料前必须先消除歧义。`
+      )
     }
     const quantity = Number(row.quantity)
     if (!row.quantity.trim() || !Number.isSafeInteger(quantity) || quantity < 1) {
@@ -434,6 +441,15 @@ function validateRows(
 type StoredNetlistReview = {
   readonly rows: EditableCandidate[]
   readonly partialConfirmed: boolean
+}
+
+function draftFingerprint(value: unknown): string {
+  if (value === undefined || value === null) return "null"
+  try {
+    return typeof value === "string" ? value : JSON.stringify(value)
+  } catch {
+    return `unserializable:${String(value)}`
+  }
 }
 
 function parseStoredReview(
@@ -501,14 +517,18 @@ function parseStoredReview(
             }
           })
         : null
-      const instances = parsedInstances?.every((entry): entry is EditableInstance => entry !== null)
-        ? parsedInstances
-        : createInstances(
-            splitDesignators(candidate.designators),
-            Number(candidate.quantity),
-            candidate.packageName,
-            []
-          )
+      const instances =
+        parsedInstances &&
+        parsedInstances.length > 0 &&
+        parsedInstances.every((entry): entry is EditableInstance => entry !== null)
+          ? parsedInstances
+          : createInstances(
+              splitDesignators(candidate.designators),
+              Number(candidate.quantity),
+              candidate.packageName,
+              []
+            )
+      if (instances.length === 0) return null
       return {
         id: candidate.id,
         originId,
@@ -605,6 +625,23 @@ export function AssistantNetlistApproval({
   const [focusRequest, setFocusRequest] = React.useState<string | null>(null)
   const sectionRef = React.useRef<HTMLElement | null>(null)
   const knownMaterials = React.useMemo(() => netlistBatchMatchMaterials(batch), [batch])
+  const touchedRef = React.useRef(false)
+  const initialDraftFingerprintRef = React.useRef<string | undefined>(undefined)
+  if (initialDraftFingerprintRef.current === undefined) {
+    initialDraftFingerprintRef.current = draftFingerprint(initialDraft)
+  }
+  React.useEffect(() => {
+    const fingerprint = draftFingerprint(initialDraft)
+    if (fingerprint === initialDraftFingerprintRef.current) return
+    initialDraftFingerprintRef.current = fingerprint
+    if (initialDraft === undefined || initialDraft === null) return
+    if (touchedRef.current) return
+    const restored = parseStoredReview(initialDraft, batch)
+    if (!restored) return
+    setRows(restored.rows)
+    setPartialConfirmed(restored.partialConfirmed)
+    setError(null)
+  }, [batch, initialDraft])
   const onDraftChangeRef = React.useRef(onDraftChange)
   onDraftChangeRef.current = onDraftChange
   React.useEffect(() => {
@@ -630,6 +667,7 @@ export function AssistantNetlistApproval({
   )
 
   const update = (id: string, patch: Partial<EditableCandidate>) => {
+    touchedRef.current = true
     setRows((current) =>
       current.map((row) => {
         if (row.id !== id) return row
@@ -666,6 +704,14 @@ export function AssistantNetlistApproval({
             }
           }
         }
+        if (patch.packageName !== undefined && patch.packageName.trim() === "") {
+          next = {
+            ...next,
+            instances: next.instances.map((instance) =>
+              instance.packageName.trim().length > 0 ? { ...instance, packageName: "" } : instance
+            ),
+          }
+        }
         return {
           ...next,
           needsAttention: reconcileConflictAttention(
@@ -681,6 +727,7 @@ export function AssistantNetlistApproval({
   }
 
   const updateInstance = (id: string, index: number, patch: Partial<EditableInstance>) => {
+    touchedRef.current = true
     setRows((current) =>
       current.map((row) => {
         if (row.id !== id) return row
@@ -695,17 +742,21 @@ export function AssistantNetlistApproval({
           quantities.length > 0 &&
           quantities.every((quantity) => Number.isSafeInteger(quantity) && quantity >= 1)
         const nextDerivedName = deriveInstanceName(instances)
-        const nextPackage = commonInstanceField(instances, "packageName")
+        const allPackagesCleared =
+          instances.length > 0 &&
+          instances.every((instance) => instance.packageName.trim().length === 0)
+        const nextPackage = allPackagesCleared ? "" : commonInstanceField(instances, "packageName")
         const fullNameShouldSync =
           !previousFullName ||
           previousFullName === previousDerivedName ||
           namesMatch(previousFullName, previousDerivedName)
         const fullName = fullNameShouldSync ? nextDerivedName : row.fullName
-        const packageName =
-          nextPackage &&
-          (!row.packageName.trim() ||
-            row.packageName.trim() === previousPackage ||
-            namesMatch(row.packageName, previousPackage))
+        const packageName = allPackagesCleared
+          ? ""
+          : nextPackage &&
+              (!row.packageName.trim() ||
+                row.packageName.trim() === previousPackage ||
+                namesMatch(row.packageName, previousPackage))
             ? nextPackage
             : row.packageName
         return {
@@ -819,12 +870,20 @@ export function AssistantNetlistApproval({
         : previousFullName
           ? previous.match
           : row.match
+    touchedRef.current = true
     setRows((current) =>
       current
         .map((entry, entryIndex) =>
           entryIndex === index - 1
             ? {
                 ...entry,
+                ...(useRowIdentity
+                  ? {
+                      originId: row.originId,
+                      baseName: row.baseName,
+                      variantName: row.variantName,
+                    }
+                  : {}),
                 fullName: mergedFullName,
                 packageName: mergedPackage,
                 description: mergeText(previous.description, row.description),
@@ -905,6 +964,7 @@ export function AssistantNetlistApproval({
         needsAttention: reconcileConflictAttention(row.needsAttention, [instance], row.packageName),
       }
     })
+    touchedRef.current = true
     setRows((current) => [...current.slice(0, index), ...parts, ...current.slice(index + 1)])
     const first = parts[0]
     if (first) requestRowFocus(first.id, index)
@@ -913,7 +973,8 @@ export function AssistantNetlistApproval({
 
   const submit = (action: AssistantApprovalAction) => {
     if (disabled) return
-    const errors = validateRows(rows, partialConfirmed, batch.coverage.partial)
+    touchedRef.current = true
+    const errors = validateRows(rows, partialConfirmed, batch.coverage.partial, action)
     if (errors.length > 0) {
       setError(errors[0] ?? "候选校验失败。")
       return
@@ -1332,7 +1393,10 @@ export function AssistantNetlistApproval({
             type="checkbox"
             checked={partialConfirmed}
             disabled={disabled}
-            onChange={(event) => setPartialConfirmed(event.target.checked)}
+            onChange={(event) => {
+              touchedRef.current = true
+              setPartialConfirmed(event.target.checked)
+            }}
           />
           <span>我确认这是部分覆盖结果，仍要应用选中的候选行。</span>
         </label>

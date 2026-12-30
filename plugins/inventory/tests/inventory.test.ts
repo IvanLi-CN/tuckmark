@@ -652,4 +652,57 @@ describe("inventory plugin", () => {
     expect(scaled.buildQuantity).toBe(3)
     expect(scaled.lines[0]?.requiredQuantity).toBe(9)
   })
+
+  it("stores an idempotency key on draft creation and preserves it across updates and activation", () => {
+    const draft = createInventoryDemandDraft({
+      id: "demand-idempotency",
+      name: "幂等需求",
+      idempotencyKey: "  approval-123  ",
+      buildQuantity: 2,
+      lines: [
+        {
+          id: "demand-idempotency-line",
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 3,
+        },
+      ],
+      createdAt: "2026-07-20T06:06:00.000Z",
+    })
+    expect(draft.idempotencyKey).toBe("approval-123")
+
+    const withoutKey = createInventoryDemandDraft({
+      id: "demand-without-idempotency",
+      name: "无幂等需求",
+      idempotencyKey: "   ",
+      lines: [],
+    })
+    expect(withoutKey.idempotencyKey).toBeUndefined()
+
+    const updated = updateInventoryDemand({
+      demand: draft,
+      lines: [
+        {
+          id: "demand-idempotency-line",
+          materialId: material.id,
+          fullName: material.fullName,
+          baseQuantity: 3,
+        },
+      ],
+      materials: [material],
+      demands: [draft],
+      actor: "web",
+      now: "2026-07-20T06:07:00.000Z",
+    })
+    expect(updated.idempotencyKey).toBe("approval-123")
+
+    const active = activateInventoryDemand({
+      demand: updated,
+      materials: [material],
+      demands: [updated],
+      actor: "web",
+      now: "2026-07-20T06:08:00.000Z",
+    })
+    expect(active.idempotencyKey).toBe("approval-123")
+  })
 })

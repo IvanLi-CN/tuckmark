@@ -312,6 +312,9 @@ export default function WorkbenchInventoryDemands({
       return
     }
     const material = materialMap.get(value)
+    if (material?.archivedAt) {
+      return
+    }
     updateDraftLine(index, {
       materialId: value,
       fullName: material?.fullName ?? "",
@@ -888,8 +891,13 @@ export default function WorkbenchInventoryDemands({
                       >
                         <option value={UNRESOLVED_VALUE}>未匹配库存（保留为待处理行）</option>
                         {materials.map((material) => (
-                          <option key={material.id} value={material.id}>
+                          <option
+                            key={material.id}
+                            value={material.id}
+                            disabled={Boolean(material.archivedAt)}
+                          >
                             {materialLabel(material)}
+                            {material.archivedAt ? "（已归档）" : ""}
                           </option>
                         ))}
                       </select>

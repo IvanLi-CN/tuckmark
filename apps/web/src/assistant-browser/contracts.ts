@@ -66,6 +66,12 @@ export type BrowserApprovalStatus =
   | "expired"
   | "retrying"
 
+/** Conditional-write guard for an in-flight retry claim. */
+export type BrowserApprovalRetryGuard = {
+  readonly retryingBy?: string | null
+  readonly retryingAt?: number | null
+}
+
 export type BrowserApproval = {
   readonly id: string
   readonly conversationId: string
@@ -86,6 +92,8 @@ export type BrowserApproval = {
   readonly retried?: boolean
   /** Timestamp of the in-flight retry claim, used to avoid cross-tab duplicate retries. */
   readonly retryingAt?: number | null
+  /** Page that currently owns the in-flight retry claim. */
+  readonly retryingBy?: string | null
   /** Rows of a multi-write; null for single-value writes. */
   readonly batch: AssistantApprovalBatch | null
 }
@@ -164,9 +172,13 @@ export interface BrowserAssistantStore {
   clearReviewDrafts(): Promise<void>
   updateApproval(
     id: string,
-    patch: Partial<Pick<BrowserApproval, "status" | "result" | "retried" | "retryingAt">>,
+    patch: Partial<
+      Pick<BrowserApproval, "status" | "result" | "retried" | "retryingAt" | "retryingBy">
+    >,
     /** Refuses the write unless the stored status still equals this one. */
-    expectedStatus?: BrowserApproval["status"]
+    expectedStatus?: BrowserApproval["status"],
+    /** Refuses the write unless the stored retry claim still matches. */
+    guard?: BrowserApprovalRetryGuard
   ): Promise<BrowserApproval | null>
 
   getUsage(): Promise<BrowserUsage>

@@ -851,6 +851,27 @@ describe("assistant approval card batch triage", () => {
     expect(localStorage.getItem(`tuckmark.assistant.netlist-review.${base.id}`)).toBeNull()
   })
 
+  it("shows a retrying approval as in progress without retry or confirm actions", async () => {
+    const approval: AssistantApproval = { ...netlistApproval(), status: "retrying" }
+    const onRetry = vi.fn()
+    await render(
+      <AssistantApprovalCard
+        approval={approval}
+        onConfirm={vi.fn()}
+        onRetry={onRetry}
+        onCancel={vi.fn()}
+      />
+    )
+    expect(document.body.textContent).toContain("重试中")
+    const buttonLabels = Array.from(document.querySelectorAll("button")).map(
+      (button) => button.textContent ?? ""
+    )
+    expect(buttonLabels.some((label) => label.includes("重新提交"))).toBe(false)
+    expect(buttonLabels.some((label) => label.includes("批准并保存"))).toBe(false)
+    expect(buttonLabels.some((label) => label.includes("取消"))).toBe(false)
+    expect(document.body.textContent).not.toContain("操作失败")
+  })
+
   it("renders malicious netlist candidate content as inert text", async () => {
     const base = netlistApproval()
     if (!base.batch || base.batch.kind !== "netlist-candidates") {

@@ -1,4 +1,8 @@
-import { type InventoryAdjustment, inventoryAdjustmentInputSchema } from "@tuckmark/inventory"
+import {
+  type InventoryAdjustment,
+  type InventoryDemand,
+  inventoryAdjustmentInputSchema,
+} from "@tuckmark/inventory"
 import { jsonSchema, type ToolSet, tool } from "ai"
 
 import { parseUserTemplatePackage } from "../../../../packages/core/src/web.js"
@@ -7,6 +11,7 @@ import {
   applyInventoryMaterialAdjustment,
   type InventoryMaterialSaveArgs,
   listInventoryAdjustments,
+  listInventoryDemands,
   listInventoryMaterials,
   readInventoryDemand,
   readInventoryMaterial,
@@ -18,6 +23,7 @@ import { listUserTemplates, readUserTemplate, saveUserTemplate } from "../user-t
 import {
   INVENTORY_IMPORT_MAX_ITEMS,
   type InventoryImportItem,
+  readInventoryImportBatchId,
   readInventoryImportItems,
   readInventoryImportSource,
   runInventoryImport,
@@ -225,40 +231,40 @@ function readDemandDraftArgs(input: unknown): {
 /**
  * Stable row marker for an import batch.
  *
- * Retrying the same row (same source, material/row identity and quantity)
- * through a fresh approval must skip the already-applied inbound adjustment.
- * The approval id is recorded for audit, but matching ignores it so a fresh
- * approval for the same batch remains idempotent; a new import with a
- * different source, row or quantity has a different marker and still adds stock.
+ * The effective batch id (explicit batchId or approval id) plus the row index
+ * identify one applied inbound adjustment. Retrying the same batch skips rows
+ * that already landed, while a fresh approval with a new batch id adds stock
+ * again; two identical rows in one batch stay distinct through the row index.
  */
-function importRowNoteBase(source: string | null, item: InventoryImportItem): string {
-  const sourceLabel = source?.trim() || "未命名来源"
-  return `批量导入 ${sourceLabel}（${item.fullName} / 数量 ${item.quantity}`
-}
-
 function importRowNote(
   source: string | null,
   item: InventoryImportItem,
-  approvalId: string | undefined,
+  index: number,
+  batchId: string | null,
   materialId?: string
 ): string {
-  const base = importRowNoteBase(source, item)
+  const sourceLabel = source?.trim() || "未命名来源"
   const identity = materialId || item.id
-  const withIdentity = identity ? `${base} / 物料 ${identity}` : base
-  return approvalId ? `${withIdentity} / 审批 ${approvalId}）` : `${withIdentity}）`
+  const segments = [
+    `${item.fullName} / 数量 ${item.quantity ?? "未指定"}`,
+    `行 ${index + 1}`,
+    ...(identity ? [`物料 ${identity}`] : []),
+    ...(batchId ? [`批次 ${batchId}`] : []),
+  ]
+  return `批量导入 ${sourceLabel}（${segments.join(" / ")}）`
 }
 
 function importRowAlreadyApplied(
   source: string | null,
   item: InventoryImportItem,
+  index: number,
+  batchId: string | null,
+  materialId: string,
   adjustments: readonly InventoryAdjustment[]
 ): boolean {
-  const base = importRowNoteBase(source, item)
-  return adjustments.some(
-    (adjustment) =>
-      adjustment.kind === "in" &&
-      (adjustment.note === `${base}）` || adjustment.note.startsWith(`${base} /`))
-  )
+  if (!batchId) return false
+  const marker = importRowNote(source, item, index, batchId, materialId)
+  return adjustments.some((adjustment) => adjustment.kind === "in" && adjustment.note === marker)
 }
 
 function appliedInboundQuantity(
@@ -323,6 +329,25 @@ function toInventorySaveArgs(item: InventoryImportItem): InventoryMaterialSaveAr
   if (item.matrixCode) mutable.matrixCode = item.matrixCode
   if (item.packagingRemark) mutable.packagingRemark = item.packagingRemark
   return args
+}
+
+function demandSummary(demand: InventoryDemand) {
+  return {
+    id: demand.id,
+    name: demand.name,
+    status: demand.status,
+    buildQuantity: demand.buildQuantity,
+    lineCount: demand.lines.length,
+    unresolvedCount: demand.lines.filter((line) => !line.materialId).length,
+  }
+}
+
+async function findDemandByIdempotencyKey(
+  idempotencyKey: string | undefined
+): Promise<InventoryDemand | null> {
+  if (!idempotencyKey) return null
+  const demands = await listInventoryDemands()
+  return demands.find((demand) => demand.idempotencyKey === idempotencyKey) ?? null
 }
 
 export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
@@ -564,11 +589,12 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
 
     inventory_import_materials: tool({
       description:
-        "Create or update several inventory materials in one approved batch. Each item may carry a positive quantity, which is recorded as an inbound stock adjustment after the material is saved; omit it for metadata-only rows. The user reviews every row in the approval card and marks it add, skip, or problem with an optional reason; only add rows are written, and skipped or problem rows come back with the user's reason so the corrected row can be resubmitted. Retrying the same row (same source, material id or row name, and quantity) skips the inbound adjustment already applied by an earlier partial attempt; a new import with a changed source, row or quantity adds stock again. Prefer this over repeated inventory_save_material calls whenever a turn creates or updates more than one material. Requires user approval before execution.",
+        "Create or update several inventory materials in one approved batch. Each item may carry a positive quantity, which is recorded as an inbound stock adjustment after the material is saved; omit it for metadata-only rows. The user reviews every row in the approval card and marks it add, skip, or problem with an optional reason; only add rows are written, and skipped or problem rows come back with the user's reason so the corrected row can be resubmitted. Retrying the same approval skips rows whose inbound adjustment was already applied; when retrying a failed batch under a fresh approval, pass the same batchId shown in the failure message so already-applied rows are skipped. A fresh import with a different batchId or approval adds stock again. Prefer this over repeated inventory_save_material calls whenever a turn creates or updates more than one material. Requires user approval before execution.",
       inputSchema: jsonSchema({
         type: "object",
         properties: {
           source: { type: "string" },
+          batchId: { type: "string", minLength: 1 },
           items: {
             type: "array",
             minItems: 1,
@@ -611,18 +637,56 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         // verdicts are already gone, so retrying needs a fresh approval.
         const source = readInventoryImportSource(input)
         const approvalId = await runtime.getApprovalId?.(options.toolCallId)
+        const batchId = readInventoryImportBatchId(input) ?? approvalId ?? null
+        const existingByName = new Map<
+          string,
+          { id: string; fullName: string; archivedAt?: string | null }
+        >()
+        if (items.some((item) => !item.id)) {
+          const materials = await listInventoryMaterials("", { includeArchived: true })
+          for (const material of materials) {
+            const key = material.fullName.trim()
+            const previous = existingByName.get(key)
+            if (!previous || (previous.archivedAt && !material.archivedAt)) {
+              existingByName.set(key, material)
+            }
+          }
+        }
         const outcome = await runInventoryImport(
           items,
           verdicts,
-          (item) => saveInventoryMaterial(toInventorySaveArgs(item)),
-          async (item, material) => {
+          async (item) => {
+            const saveArgs = toInventorySaveArgs(item)
+            if (!item.id) {
+              const existing = existingByName.get(item.fullName.trim())
+              if (existing) {
+                if (existing.archivedAt) {
+                  throw new Error(
+                    `物料 ${existing.fullName} 已归档，不能导入更新；请先恢复该物料，或改用其他名称。`
+                  )
+                }
+                saveArgs.id = existing.id
+              }
+            }
+            const saved = await saveInventoryMaterial(saveArgs)
+            existingByName.set(saved.fullName.trim(), {
+              id: saved.id,
+              fullName: saved.fullName,
+              archivedAt: null,
+            })
+            return saved
+          },
+          async (item, material, index) => {
             if (item.quantity === null) {
               return material
             }
-            const note = importRowNote(source, item, approvalId, material.id)
+            const note = importRowNote(source, item, index, batchId, material.id)
             const alreadyApplied = importRowAlreadyApplied(
               source,
               item,
+              index,
+              batchId,
+              material.id,
               await listInventoryAdjustments(material.id)
             )
             if (alreadyApplied) {
@@ -638,10 +702,12 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
               },
             })
             return adjusted.material
-          }
+          },
+          { batchId }
         )
         return json({
           source,
+          batchId,
           saved: outcome.saved.map((material) => ({
             id: material.id,
             fullName: material.fullName,
@@ -668,7 +734,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         properties: {
           demandId: { type: "string", minLength: 1 },
           name: { type: "string", minLength: 1 },
-          source: { type: "string" },
+          source: { type: ["string", "null"] },
           buildQuantity: { type: "integer", minimum: 1 },
           lines: {
             type: "array",
@@ -691,8 +757,14 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         required: ["name", "lines"],
         additionalProperties: false,
       }),
-      execute: async (input) => {
+      execute: async (input, options) => {
+        const toolCallId =
+          options && typeof options.toolCallId === "string" ? options.toolCallId : undefined
+        const approvalId = toolCallId ? await runtime.getApprovalId?.(toolCallId) : undefined
+        const idempotencyKey = approvalId?.trim() || undefined
         const args = readDemandDraftArgs(input)
+        let demandId = args.demandId
+        let reused = false
         if (args.demandId) {
           const existing = await readInventoryDemand(args.demandId)
           if (!existing) {
@@ -703,17 +775,32 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
               `需求 ${args.demandId} 当前状态为 ${existing.status}，只有 draft 状态的需求草稿可以在此更新。`
             )
           }
+        } else if (idempotencyKey) {
+          const existing = await findDemandByIdempotencyKey(idempotencyKey)
+          if (existing) {
+            if (existing.status !== "draft") {
+              return json({
+                demand: demandSummary(existing),
+                reused: true,
+                link: `/inventory/demands/${encodeURIComponent(existing.id)}`,
+                surface: runtime.surface,
+              })
+            }
+            demandId = existing.id
+            reused = true
+          }
         }
         const materials = await listInventoryMaterials("", { includeArchived: false })
         const materialByName = new Map(
           materials.map((material) => [material.fullName.trim(), material] as const)
         )
         const demand = await saveInventoryDemandDraft({
-          ...(args.demandId ? { id: args.demandId } : {}),
+          ...(demandId ? { id: demandId } : {}),
+          ...(demandId || !idempotencyKey ? {} : { idempotencyKey }),
           name: args.name,
           ...(args.source === undefined ? {} : { source: args.source }),
           ...(args.buildQuantity === undefined
-            ? args.demandId
+            ? demandId
               ? {}
               : { buildQuantity: 1 }
             : { buildQuantity: args.buildQuantity }),
@@ -730,14 +817,8 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
           }),
         })
         return json({
-          demand: {
-            id: demand.id,
-            name: demand.name,
-            status: demand.status,
-            buildQuantity: demand.buildQuantity,
-            lineCount: demand.lines.length,
-            unresolvedCount: demand.lines.filter((line) => !line.materialId).length,
-          },
+          demand: demandSummary(demand),
+          ...(reused ? { reused: true } : {}),
           link: `/inventory/demands/${encodeURIComponent(demand.id)}`,
           surface: runtime.surface,
         })
@@ -780,38 +861,45 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
         const materials = await listInventoryMaterials("", { includeArchived: true })
         const resolved = resolveNetlistCandidateVerdicts({ toolArgs, verdicts, materials })
         const approvalId = await runtime.getApprovalId?.(options.toolCallId)
+        const idempotencyKey = approvalId?.trim() || undefined
         if (resolved.action === "create-demand") {
-          const activeByName = new Map(
-            materials
-              .filter((material) => !material.archivedAt)
-              .map((material) => [material.fullName.trim(), material] as const)
-          )
-          const demand = await saveInventoryDemandDraft({
-            name: toolArgs.name,
-            source: toolArgs.source,
-            buildQuantity: toolArgs.buildQuantity,
-            lines: resolved.selected.map((row) => {
-              const material = activeByName.get(row.fullName)
-              return {
-                materialId: material?.id ?? null,
-                fullName: material?.fullName ?? row.fullName,
-                packageName: row.packageName || material?.packageName,
-                description: row.description || material?.description,
-                deviceDetails: row.deviceDetails || material?.deviceDetails,
-                baseQuantity: row.quantity,
-              }
-            }),
-          })
+          const existingByIdempotency = await findDemandByIdempotencyKey(idempotencyKey)
+          let demand: InventoryDemand
+          let reused = false
+          if (existingByIdempotency && existingByIdempotency.status !== "draft") {
+            demand = existingByIdempotency
+            reused = true
+          } else {
+            const activeByName = new Map(
+              materials
+                .filter((material) => !material.archivedAt)
+                .map((material) => [material.fullName.trim(), material] as const)
+            )
+            const reusedDraftId = existingByIdempotency?.id
+            reused = Boolean(reusedDraftId)
+            demand = await saveInventoryDemandDraft({
+              ...(reusedDraftId ? { id: reusedDraftId } : {}),
+              ...(reusedDraftId || !idempotencyKey ? {} : { idempotencyKey }),
+              name: toolArgs.name,
+              source: toolArgs.source,
+              buildQuantity: toolArgs.buildQuantity,
+              lines: resolved.selected.map((row) => {
+                const material = activeByName.get(row.fullName)
+                return {
+                  materialId: material?.id ?? null,
+                  fullName: material?.fullName ?? row.fullName,
+                  packageName: row.packageName || material?.packageName,
+                  description: row.description || material?.description,
+                  deviceDetails: row.deviceDetails || material?.deviceDetails,
+                  baseQuantity: row.quantity,
+                }
+              }),
+            })
+          }
           return json({
             action: resolved.action,
-            demand: {
-              id: demand.id,
-              name: demand.name,
-              status: demand.status,
-              buildQuantity: demand.buildQuantity,
-              lineCount: demand.lines.length,
-              unresolvedCount: demand.lines.filter((line) => !line.materialId).length,
-            },
+            demand: demandSummary(demand),
+            ...(reused ? { reused: true } : {}),
             skipped: resolved.skipped,
             problems: resolved.problems,
             link: `/inventory/demands/${encodeURIComponent(demand.id)}`,

@@ -30,7 +30,7 @@ CLI 也支持原始 JSONL 文件，例如单独导出的 `events.jsonl` 或数�
 
 - 不包含 API key、Authorization、Cookie、token、secret 等凭据。
 - 不包含 prompt、模型回复、模板/库存/订单内容、请求/响应正文或请求头。
-- 不包含绝对文件路径（包括 `/Users`、`/home`、`/srv`、`/data`、`/workspace` 等常见根路径）；URL 与路径中的 query、fragment、userinfo 会被去除，长字符串会被截断。
+- 不包含绝对文件路径（包括 `/Users`、`/home`、`/srv`、`/data`、`/workspace` 等常见根路径）或 `file://` 本地文件 URL；URL 与路径中的 query、fragment、userinfo 会被去除，长字符串会被截断。
 - 内容或凭据形态的 `data` 键会被丢弃，即使调用点传入。
 - 服务端 `server.error` / `data-dir.error` 只持久化错误类名、机器可读 code 与固定的通用分类消息，不持久化原始 `error.message`，避免物料名称、矩阵码或归档冲突等业务内容进入日志。
 
@@ -62,7 +62,7 @@ tuckmark diagnostics manifest --file <bundle.zip> [--json]
 
 ### `summary`
 
-打印 manifest/environment 摘要、level/scope 计数、首末事件时间、跳过行数与分组问题。`error` 与 `warn` 分组分别按 `code`、`scope` 聚合（组内保留 `level` 字段），包含每组数量、首次/末次时间与最新脱敏消息；两类分组各自仅显示前 20 组（按数量降序、最近时间降序）并分别报告被省略的组数。`--json` 输出与文本同源的结构化数据；`manifest` 与 `environment` 在 JSON 输出前会递归脱敏（凭据、URL query/fragment/userinfo、绝对路径，以及被拒绝的内容/凭据键会被丢弃）。
+打印 manifest/environment 摘要、level/scope 计数、首末事件时间、跳过行数与分组问题。`error` 与 `warn` 分组分别按 `code`、`scope` 聚合（组内保留 `level` 字段），包含每组数量、首次/末次时间与最新脱敏消息；两类分组各自仅显示前 20 组（按数量降序、最近时间降序）并分别报告被省略的组数。`--json` 输出与文本同源的结构化数据；`manifest` 与 `environment` 在 JSON 输出前会递归脱敏（凭据、URL query/fragment/userinfo、绝对路径、`file://` 本地文件 URL，以及被拒绝的内容/凭据键会被丢弃）。
 
 文本输出示例：
 

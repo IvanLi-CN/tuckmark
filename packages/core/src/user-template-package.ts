@@ -9,6 +9,8 @@ import {
 import {
   type DirectCanvasDefinition,
   directCanvasSchema,
+  MAX_CANVAS_AREA,
+  MAX_CANVAS_DIMENSION,
   renderOptionsSchema,
   type TemplateElement,
   templateElementSchema,
@@ -16,8 +18,8 @@ import {
 } from "./types.js"
 
 /** Upper bounds for a candidate template canvas; keeps previews and saves bounded. */
-export const MAX_USER_TEMPLATE_CANVAS_DIMENSION = 4096
-export const MAX_USER_TEMPLATE_CANVAS_AREA = 16_000_000
+export const MAX_USER_TEMPLATE_CANVAS_DIMENSION = MAX_CANVAS_DIMENSION
+export const MAX_USER_TEMPLATE_CANVAS_AREA = MAX_CANVAS_AREA
 
 export const userTemplatePackageFieldSchema = z.object({
   key: z
@@ -41,11 +43,11 @@ export const userTemplatePackageSchema = z
     description: z.string().default(""),
     canvas: z
       .object({
-        width: z.number().int().positive().max(MAX_USER_TEMPLATE_CANVAS_DIMENSION),
-        height: z.number().int().positive().max(MAX_USER_TEMPLATE_CANVAS_DIMENSION),
+        width: z.number().int().positive().max(MAX_CANVAS_DIMENSION),
+        height: z.number().int().positive().max(MAX_CANVAS_DIMENSION),
       })
-      .refine((canvas) => canvas.width * canvas.height <= MAX_USER_TEMPLATE_CANVAS_AREA, {
-        message: `Canvas area must not exceed ${MAX_USER_TEMPLATE_CANVAS_AREA} square units.`,
+      .refine((canvas) => canvas.width * canvas.height <= MAX_CANVAS_AREA, {
+        message: `Canvas area must not exceed ${MAX_CANVAS_AREA} square units.`,
       }),
     fields: z.array(userTemplatePackageFieldSchema).default([]),
     elements: z.array(templateElementSchema).min(1),

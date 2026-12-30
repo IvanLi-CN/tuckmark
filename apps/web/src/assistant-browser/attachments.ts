@@ -7,6 +7,7 @@
  */
 
 import { Inflate } from "fflate"
+import type { PDFDocumentProxy } from "unpdf/pdfjs"
 import { NETLIST_MAX_COMPONENTS, NETLIST_MAX_INSTANCES } from "../../../../packages/core/src/web.js"
 import { randomId } from "./ids.js"
 
@@ -187,17 +188,22 @@ function resolveMediaType(name: string, mediaType: string, kind: AssistantAttach
   return extension === "json" || extension === "jsonl" ? "application/json" : "text/plain"
 }
 
-function capText(text: string, limit: number): { text: string; truncated: boolean } {
-  if (text.length <= limit) return { text, truncated: false }
+function capText(
+  text: string,
+  limit: number
+): { text: string; truncated: boolean; keptChars: number } {
+  if (text.length <= limit) return { text, truncated: false, keptChars: text.length }
   const marker = `\n…（内容过长，已截断；原文 ${text.length} 字符）`
   // Reserve the marker inside the limit so composed attachment text never
   // exceeds the per-message budget the caller checked.
   if (marker.length >= limit) {
-    return { text: text.slice(0, limit), truncated: true }
+    return { text: text.slice(0, limit), truncated: true, keptChars: limit }
   }
+  const keptChars = limit - marker.length
   return {
-    text: `${text.slice(0, limit - marker.length)}${marker}`,
+    text: `${text.slice(0, keptChars)}${marker}`,
     truncated: true,
+    keptChars,
   }
 }
 
@@ -767,11 +773,8 @@ async function readSpreadsheet(file: File, limit: number) {
   }
   const lines: string[] = []
   let bodyChars = 0
-  let exhaustedAt: {
-    sheetIndex: number
-    rowIndex: number
-    rowIncluded: boolean
-  } | null = null
+  let exhaustedAt: { sheetIndex: number; rowIndex: number } | null = null
+  const rowSpans: { sheetIndex: number; rowIndex: number; start: number; end: number }[] = []
   const pushLine = (line: string) => {
     bodyChars += line.length + (lines.length > 0 ? 1 : 0)
     lines.push(line)
@@ -788,8 +791,9 @@ async function readSpreadsheet(file: File, limit: number) {
       if (rendered.trim().length === 0) continue
       const rowStart = bodyChars + (lines.length > 0 ? 1 : 0)
       pushLine(rendered)
+      rowSpans.push({ sheetIndex, rowIndex, start: rowStart, end: bodyChars })
       if (bodyChars > limit) {
-        exhaustedAt = { sheetIndex, rowIndex, rowIncluded: rowStart < limit }
+        exhaustedAt = { sheetIndex, rowIndex }
         stopped = true
         break
       }
@@ -797,26 +801,45 @@ async function readSpreadsheet(file: File, limit: number) {
     if (stopped) break
     pushLine("")
   }
-  const capped = capText(lines.join("\n").trimEnd(), limit)
+  const full = lines.join("\n").trimEnd()
+  const { keptChars, ...capped } = capText(full, limit)
   const unprocessed: string[] = []
-  if (exhaustedAt) {
-    const stoppedSheet = sheets[exhaustedAt.sheetIndex]
-    if (stoppedSheet) {
-      const sheetName = stoppedSheet.sheet
-      const rowNumber = exhaustedAt.rowIndex + 1
-      if (exhaustedAt.rowIncluded) {
-        unprocessed.push(`工作表“${sheetName}”第 ${rowNumber} 行尾部`)
-        const remainingStart = rowNumber + 1
-        if (remainingStart <= stoppedSheet.data.length) {
-          unprocessed.push(
-            `工作表“${sheetName}”第 ${remainingStart}-${stoppedSheet.data.length} 行`
-          )
-        }
-      } else if (rowNumber <= stoppedSheet.data.length) {
-        unprocessed.push(`工作表“${sheetName}”第 ${rowNumber}-${stoppedSheet.data.length} 行`)
+  // The truncation marker is reserved inside the limit, so rows are retained
+  // only up to the prefix capText kept rather than the raw `limit`.
+  let stopSheetIndex: number | null = null
+  let partialRowNumber: number | null = null
+  let firstUnprocessedRow: number | null = null
+  if (capped.truncated) {
+    const span = rowSpans.find((entry) => entry.end > keptChars)
+    if (span) {
+      stopSheetIndex = span.sheetIndex
+      if (span.start < keptChars) {
+        partialRowNumber = span.rowIndex + 1
+        firstUnprocessedRow = partialRowNumber + 1
+      } else {
+        firstUnprocessedRow = span.rowIndex + 1
       }
     }
-    for (let sheetIndex = exhaustedAt.sheetIndex + 1; sheetIndex < sheets.length; sheetIndex += 1) {
+  } else if (exhaustedAt) {
+    // Trimming trailing whitespace kept the whole crossing row; later rows are
+    // still unprocessed because reading stopped there.
+    stopSheetIndex = exhaustedAt.sheetIndex
+    firstUnprocessedRow = exhaustedAt.rowIndex + 2
+  }
+  if (stopSheetIndex !== null) {
+    const stoppedSheet = sheets[stopSheetIndex]
+    if (stoppedSheet) {
+      const sheetName = stoppedSheet.sheet
+      if (partialRowNumber !== null) {
+        unprocessed.push(`工作表“${sheetName}”第 ${partialRowNumber} 行尾部`)
+      }
+      if (firstUnprocessedRow !== null && firstUnprocessedRow <= stoppedSheet.data.length) {
+        unprocessed.push(
+          `工作表“${sheetName}”第 ${firstUnprocessedRow}-${stoppedSheet.data.length} 行`
+        )
+      }
+    }
+    for (let sheetIndex = stopSheetIndex + 1; sheetIndex < sheets.length; sheetIndex += 1) {
       const sheet = sheets[sheetIndex]
       if (!sheet) continue
       const rowCount = sheet.data.length
@@ -837,24 +860,79 @@ class PdfPageTimeoutError extends Error {
   }
 }
 
-async function releasePdf(pdf: object): Promise<void> {
-  if ("destroy" in pdf && typeof pdf.destroy === "function") {
-    try {
-      await pdf.destroy()
-    } catch {
-      // Releasing the document is best-effort cleanup.
-    }
+class PdfTimeoutError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "PdfTimeoutError"
+  }
+}
+
+async function raceWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  onTimeout: () => Error
+): Promise<T> {
+  const guarded = promise.then(
+    (value) => ({ ok: true as const, value }),
+    (error: unknown) => ({ ok: false as const, error })
+  )
+  if (timeoutMs <= 0) throw onTimeout()
+  const timeout = Promise.withResolvers<{ ok: "timeout" }>()
+  const timer = setTimeout(() => timeout.resolve({ ok: "timeout" }), timeoutMs)
+  try {
+    const outcome = await Promise.race([guarded, timeout.promise])
+    if (outcome.ok === "timeout") throw onTimeout()
+    if (!outcome.ok) throw outcome.error
+    return outcome.value
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function releasePdf(pdf: object, timeoutMs: number): Promise<void> {
+  if (!("destroy" in pdf) || typeof pdf.destroy !== "function") return
+  let destroying: Promise<unknown>
+  try {
+    destroying = Promise.resolve(pdf.destroy()).catch(() => undefined)
+  } catch {
+    return
+  }
+  if (timeoutMs <= 0) return
+  try {
+    await raceWithTimeout(destroying, timeoutMs, () => new PdfTimeoutError("PDF release timed out"))
+  } catch {
+    // Releasing the document is best-effort cleanup; a stuck destroy must not
+    // extend the total read budget.
   }
 }
 
 async function readPdf(file: File, limit: number) {
+  const deadline = Date.now() + PDF_TOTAL_TIMEOUT_MS
   const { extractText, getDocumentProxy } = await import("unpdf")
   const bytes = new Uint8Array(await file.arrayBuffer())
-  const pdf = await getDocumentProxy(bytes).catch((error: unknown) => {
+  let pdf: PDFDocumentProxy
+  let loading: Promise<PDFDocumentProxy> | undefined
+  try {
+    loading = getDocumentProxy(bytes)
+    pdf = await raceWithTimeout(
+      loading,
+      deadline - Date.now(),
+      () => new PdfTimeoutError("PDF loading timed out")
+    )
+  } catch (error) {
+    if (error instanceof PdfTimeoutError) {
+      if (loading) {
+        void loading.then(
+          (latePdf) => releasePdf(latePdf, 0),
+          () => undefined
+        )
+      }
+      throw new AssistantAttachmentError("PDF 加载超时（超过总时间上限）；请拆分或另存后再试。")
+    }
     throw new AssistantAttachmentError(
       `无法解析 PDF：${error instanceof Error ? error.message : "文件已损坏"}`
     )
-  })
+  }
   const totalPages = pdf.numPages
   const chunks: string[] = []
   let extracted = 0
@@ -866,32 +944,21 @@ async function readPdf(file: File, limit: number) {
   let failedPage: number | null = null
   let failedPageMessage: string | null = null
   const maxParsedPage = Math.min(totalPages, PDF_MAX_PAGES)
-  const deadline = Date.now() + PDF_TOTAL_TIMEOUT_MS
   // `limit` is the total extracted-character budget for the whole document.
   // unpdf/pdf.js has no AbortSignal for extractText: a timed-out page promise
   // may keep running until the finally block destroys the document, but we
   // stop awaiting it and never start another page after a timeout/failure.
-  const extractPage = async (page: number, timeoutMs: number): Promise<string> => {
-    const extraction = Promise.resolve(
-      extractText(pdf, {
-        pages: [page],
-        mergePages: true,
-      })
-    ).then(
-      (result) => ({ ok: true as const, text: result.text }),
-      (error: unknown) => ({ ok: false as const, error })
+  const extractPage = (page: number, timeoutMs: number): Promise<string> =>
+    raceWithTimeout(
+      Promise.resolve(
+        extractText(pdf, {
+          pages: [page],
+          mergePages: true,
+        })
+      ).then((result) => result.text),
+      timeoutMs,
+      () => new PdfPageTimeoutError()
     )
-    const timeout = Promise.withResolvers<{ ok: "timeout" }>()
-    const timer = setTimeout(() => timeout.resolve({ ok: "timeout" }), timeoutMs)
-    try {
-      const outcome = await Promise.race([extraction, timeout.promise])
-      if (outcome.ok === "timeout") throw new PdfPageTimeoutError()
-      if (!outcome.ok) throw outcome.error
-      return outcome.text
-    } finally {
-      clearTimeout(timer)
-    }
-  }
   try {
     // One page per call: a generated PDF can carry a very compressible text
     // stream, and inflating every selected page at once would materialize the
@@ -942,7 +1009,10 @@ async function readPdf(file: File, limit: number) {
       extracted += block.length + separator
       lastPage = page
       if (extracted >= limit) {
+        // The header is prepended below and does not fit in the remaining
+        // budget, so the final cap cuts this page's tail.
         stoppedByLimit = true
+        partialPage = true
         break
       }
     }
@@ -953,7 +1023,7 @@ async function readPdf(file: File, limit: number) {
   } finally {
     // unpdf types the proxy without pdfjs' destroy; releasing the worker
     // document is still required after a bounded read.
-    await releasePdf(pdf)
+    await releasePdf(pdf, deadline - Date.now())
   }
   const body = chunks.join("\n").trim()
   if (body.length === 0) {
@@ -1038,12 +1108,15 @@ async function readPdf(file: File, limit: number) {
     capped = capText(`${header}\n${body}`, limit)
   }
   return {
-    ...capped,
+    text: capped.text,
     truncated:
       capped.truncated ||
+      stoppedByLimit ||
+      partialPage ||
       totalPages > PDF_MAX_PAGES ||
       timedOutPage !== null ||
-      failedPage !== null,
+      failedPage !== null ||
+      unprocessed.length > 0,
     unprocessed,
   }
 }

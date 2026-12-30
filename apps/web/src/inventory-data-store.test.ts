@@ -145,6 +145,54 @@ describe("inventory-data-store", () => {
     expect(edited.deviceDetails).toBe(created.deviceDetails)
   })
 
+  it("preserves omitted material metadata on update and clears it with explicit empty strings", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    const created = await saveInventoryMaterial({
+      fullName: "METADATA-PART",
+      baseName: "METADATA",
+      variantName: "PART",
+      packageName: "SOT-583",
+      description: "初始说明",
+      deviceDetails: "- 输入 28V",
+      matrixCode: "META-001",
+      packagingRemark: "编带",
+      labelBindings: [],
+    })
+
+    const preserved = await saveInventoryMaterial({
+      id: created.id,
+      fullName: created.fullName,
+    })
+    expect(preserved).toMatchObject({
+      baseName: "METADATA",
+      variantName: "PART",
+      packageName: "SOT-583",
+      description: "初始说明",
+      deviceDetails: "- 输入 28V",
+      matrixCode: "META-001",
+      packagingRemark: "编带",
+    })
+
+    const cleared = await saveInventoryMaterial({
+      id: created.id,
+      fullName: created.fullName,
+      baseName: "",
+      variantName: "",
+      packageName: "",
+      description: "",
+      deviceDetails: "",
+      matrixCode: "",
+      packagingRemark: "",
+    })
+    expect(cleared.baseName).toBeUndefined()
+    expect(cleared.variantName).toBeUndefined()
+    expect(cleared.packageName).toBeUndefined()
+    expect(cleared.description).toBe("")
+    expect(cleared.deviceDetails).toBe("")
+    expect(cleared.matrixCode).toBeUndefined()
+    expect(cleared.packagingRemark).toBe("")
+  })
+
   it("propagates directory read failures instead of treating them as an empty inventory", async () => {
     const handle = {
       queryPermission: vi.fn().mockResolvedValue("granted"),
@@ -442,11 +490,11 @@ describe("inventory-data-store", () => {
     const preserved = await saveInventoryDemandDraft({
       id: draft.id,
       name: draft.name,
-      buildQuantity: 2,
       lines: [{ id: line.id, fullName: line.fullName, baseQuantity: 2 }],
     })
     expect(preserved.createdAt).toBe(draft.createdAt)
     expect(preserved.source).toBe("board.net")
+    expect(preserved.buildQuantity).toBe(2)
     expect(preserved.lines[0]).toMatchObject({
       packageName: "SOT-583",
       description: "同步降压",
@@ -478,6 +526,28 @@ describe("inventory-data-store", () => {
     expect(cleared.lines[0]?.deviceDetails).toBe("")
   })
 
+  it("stores demand idempotency keys on creation and preserves them on update", async () => {
+    dataDirectoryServiceMocks.loadConfiguredDataDirectoryHandle.mockResolvedValue(null)
+    const draft = await saveInventoryDemandDraft({
+      name: "幂等需求",
+      idempotencyKey: "  approval-456  ",
+      lines: [{ fullName: "TPS62933DRLR", baseQuantity: 1 }],
+    })
+    expect(draft.idempotencyKey).toBe("approval-456")
+    expect((await readInventoryDemand(draft.id))?.idempotencyKey).toBe("approval-456")
+    const line = draft.lines[0]
+    if (!line) throw new Error("missing demand line")
+
+    const updated = await saveInventoryDemandDraft({
+      id: draft.id,
+      name: draft.name,
+      idempotencyKey: "overwrite-attempt",
+      lines: [{ id: line.id, fullName: line.fullName, baseQuantity: 1 }],
+    })
+    expect(updated.idempotencyKey).toBe("approval-456")
+    expect((await listInventoryDemands())[0]?.idempotencyKey).toBe("approval-456")
+  })
+
   it("preserves demand metadata and source when updating a data-directory draft", async () => {
     const handle = {
       queryPermission: vi.fn().mockResolvedValue("granted"),
@@ -498,6 +568,7 @@ describe("inventory-data-store", () => {
       id: "inventory-demand-directory",
       name: "目录需求",
       source: "directory.net",
+      idempotencyKey: "directory-key",
       buildQuantity: 2,
       status: "draft" as const,
       lines: [
@@ -548,6 +619,7 @@ describe("inventory-data-store", () => {
     const preserved = await saveInventoryDemandDraft({
       id: demand.id,
       name: demand.name,
+      idempotencyKey: "overwrite-attempt",
       buildQuantity: demand.buildQuantity,
       lines: [
         {
@@ -560,6 +632,7 @@ describe("inventory-data-store", () => {
     })
     expect(preserved.createdAt).toBe(demand.createdAt)
     expect(preserved.source).toBe("directory.net")
+    expect(preserved.idempotencyKey).toBe("directory-key")
     expect(preserved.lines[0]).toMatchObject({
       packageName: "SOT-583",
       description: "目录说明",
@@ -574,6 +647,7 @@ describe("inventory-data-store", () => {
     expect(firstWrite).toBeDefined()
     expect(JSON.parse(String(firstWrite?.[2]))).toMatchObject({
       source: "directory.net",
+      idempotencyKey: "directory-key",
       createdAt: demand.createdAt,
       lines: [
         {
@@ -607,6 +681,20 @@ describe("inventory-data-store", () => {
     expect(cleared.lines[0]?.packageName).toBeUndefined()
     expect(cleared.lines[0]?.description).toBe("")
     expect(cleared.lines[0]?.deviceDetails).toBe("")
+
+    const created = await saveInventoryDemandDraft({
+      name: "新目录需求",
+      idempotencyKey: "new-directory-key",
+      lines: [{ fullName: "DIRECTORY-PART", baseQuantity: 1 }],
+    })
+    expect(created.idempotencyKey).toBe("new-directory-key")
+    const createdWrite = dataDirectoryServiceMocks.writeTextFileToDirectoryHandle.mock.calls.find(
+      ([, filePath]) => filePath === `inventory/demands/${created.id}.json`
+    )
+    expect(createdWrite).toBeDefined()
+    expect(JSON.parse(String(createdWrite?.[2]))).toMatchObject({
+      idempotencyKey: "new-directory-key",
+    })
   })
 
   it("auto-completes an active demand after an edit leaves every line fulfilled", async () => {

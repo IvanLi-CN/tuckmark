@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ApiClient } from "../api-client.js"
 import { diagnostics } from "../logging/index.js"
 import { BrowserAssistantClient, inputDigest } from "./client.js"
+import type { BrowserApproval } from "./contracts.js"
 import { createBrowserAssistantStore } from "./store.js"
 
 const inventoryMocks = vi.hoisted(() => ({
@@ -103,6 +104,52 @@ function packageValue() {
     warnings: [],
   }
 }
+
+function failedNetlistApproval(id: string, conversationId: string): BrowserApproval {
+  return {
+    id,
+    conversationId,
+    toolCallId: `call-${id}`,
+    toolName: "inventory_netlist_candidates",
+    inputDigest: `sha256:${id}`,
+    title: "网表候选审核",
+    summary: "控制板 · 1 个候选",
+    surface: "browser-static",
+    target: "浏览器本地",
+    status: "failed",
+    createdAt: 1,
+    expiresAt: Date.now() + 7_200_000,
+    result: "Data revision changed",
+    input: { name: "控制板", package: packageValue() },
+    batch: {
+      kind: "netlist-candidates",
+      source: "board.enet",
+      name: "控制板",
+      buildQuantity: 1,
+      coverage: {
+        format: "enet",
+        formatConfidence: 1,
+        instanceCount: 1,
+        componentCount: 1,
+        declaredCount: 1,
+        partial: false,
+        unprocessed: [],
+      },
+      warnings: [],
+      items: [],
+    },
+  }
+}
+
+const RETRY_VERDICTS = [
+  {
+    itemId: "c1",
+    rowId: "c1",
+    decision: "add" as const,
+    reason: null,
+    action: "create-demand" as const,
+  },
+]
 
 describe("browser assistant netlist retry", () => {
   let client: BrowserAssistantClient | null = null
@@ -415,12 +462,12 @@ describe("browser assistant netlist retry", () => {
     })
     const original = store.updateApproval.bind(store)
     let raced = false
-    store.updateApproval = async (id, patch, expectedStatus) => {
+    store.updateApproval = async (id, patch, expectedStatus, guard) => {
       if (!raced && patch.status === "expired") {
         raced = true
         await original(id, { status: "confirmed", result: "raced" }, "failed")
       }
-      return await original(id, patch, expectedStatus)
+      return await original(id, patch, expectedStatus, guard)
     }
     client = new BrowserAssistantClient({
       store,
@@ -584,8 +631,8 @@ describe("browser assistant netlist retry", () => {
     inventoryMocks.listInventoryMaterials.mockReturnValueOnce(gate.promise).mockResolvedValue([])
     const claimed = Promise.withResolvers<void>()
     const originalUpdate = store.updateApproval.bind(store)
-    store.updateApproval = async (id, patch, expectedStatus) => {
-      const next = await originalUpdate(id, patch, expectedStatus)
+    store.updateApproval = async (id, patch, expectedStatus, guard) => {
+      const next = await originalUpdate(id, patch, expectedStatus, guard)
       if (patch.status === "retrying") claimed.resolve()
       return next
     }
@@ -656,16 +703,33 @@ describe("browser assistant netlist retry", () => {
       },
     })
     try {
+      const claimedRow = await store.getApproval("approval-claim")
       const recentSnapshot = await reloaded.getSnapshot(conversationId)
       const recent = recentSnapshot.approvals.find((entry) => entry.id === "approval-claim")
-      expect(recent?.result).toMatchObject({
-        status: "error",
-        message: "该审批正在重试中，请稍候。",
+      expect(recent?.status).toBe("retrying")
+      expect(recent?.result).toBeUndefined()
+      expect(await store.getApproval("approval-claim")).toMatchObject({
+        status: "retrying",
+        retryingBy: claimedRow?.retryingBy,
+        retryingAt: claimedRow?.retryingAt,
       })
-      expect(await store.getApproval("approval-claim")).toMatchObject({ status: "retrying" })
-      const stale = await store.updateApproval(
+      expect(claimedRow?.retryingBy).toEqual(expect.any(String))
+      // Two minutes is still inside the five-minute lease: a long retry is live.
+      const withinLease = await store.updateApproval(
         "approval-claim",
         { retryingAt: Date.now() - 120_000 },
+        "retrying"
+      )
+      expect(withinLease?.status).toBe("retrying")
+      const liveSnapshot = await reloaded.getSnapshot(conversationId)
+      const live = liveSnapshot.approvals.find((entry) => entry.id === "approval-claim")
+      expect(live?.status).toBe("retrying")
+      expect(live?.result).toBeUndefined()
+      expect(await store.getApproval("approval-claim")).toMatchObject({ status: "retrying" })
+
+      const stale = await store.updateApproval(
+        "approval-claim",
+        { retryingAt: Date.now() - 6 * 60_000 },
         "retrying"
       )
       expect(stale?.status).toBe("retrying")
@@ -674,11 +738,283 @@ describe("browser assistant netlist retry", () => {
       expect(approval?.status).toBe("failed")
       expect(approval?.result).toMatchObject({ status: "error" })
       expect(approval?.result?.status).not.toBe("ok")
-      expect(await store.getApproval("approval-claim")).toMatchObject({ status: "failed" })
+      expect(await store.getApproval("approval-claim")).toMatchObject({
+        status: "failed",
+        retryingBy: null,
+        retryingAt: null,
+      })
     } finally {
       reloaded.close()
       gate.reject(new Error("interrupted"))
       await retry
+    }
+  })
+
+  it("heartbeats a retry lease while a long retry runs", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] })
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-retry-heartbeat-${crypto.randomUUID()}`,
+    })
+    const conversationId = "conversation-retry-heartbeat"
+    const gate = Promise.withResolvers<never>()
+    let retry: Promise<unknown> | null = null
+    try {
+      await store.createConversation({
+        id: conversationId,
+        context: { route: "/inventory", templateId: null, includeDraft: false },
+      })
+      await store.saveApproval(failedNetlistApproval("approval-heartbeat", conversationId))
+      inventoryMocks.listInventoryMaterials.mockReturnValueOnce(gate.promise).mockResolvedValue([])
+      inventoryMocks.listInventoryDemands.mockResolvedValue([])
+      const claimed = Promise.withResolvers<void>()
+      const originalUpdate = store.updateApproval.bind(store)
+      store.updateApproval = async (id, patch, expectedStatus, guard) => {
+        const next = await originalUpdate(id, patch, expectedStatus, guard)
+        if (patch.status === "retrying" && patch.retryingBy === "page-heartbeat") {
+          claimed.resolve()
+        }
+        return next
+      }
+      client = new BrowserAssistantClient({
+        store,
+        surface: "browser-static",
+        pageId: "page-heartbeat",
+        toolRuntime: {
+          surface: "browser-static",
+          apiClient,
+          previewCandidate: async () => {
+            throw new Error("not used")
+          },
+          printArtifact: async () => {
+            throw new Error("not used")
+          },
+          getRuntimeStatus: async () => ({}),
+        },
+      })
+      retry = client
+        .retryApproval(conversationId, "approval-heartbeat", RETRY_VERDICTS)
+        .catch((error: unknown) => error)
+      await claimed.promise
+      const first = await store.getApproval("approval-heartbeat")
+      expect(first).toMatchObject({ status: "retrying", retryingBy: "page-heartbeat" })
+      const firstAt = first?.retryingAt ?? 0
+      expect(firstAt).toBeGreaterThan(0)
+
+      await vi.advanceTimersByTimeAsync(30_000)
+      const second = await store.getApproval("approval-heartbeat")
+      expect(second?.retryingAt ?? 0).toBeGreaterThan(firstAt)
+      await vi.advanceTimersByTimeAsync(30_000)
+      const third = await store.getApproval("approval-heartbeat")
+      expect(third?.retryingAt ?? 0).toBeGreaterThan(second?.retryingAt ?? 0)
+      expect(third?.retryingBy).toBe("page-heartbeat")
+
+      gate.reject(new Error("interrupted"))
+      expect(await retry).toMatchObject({ code: "tool-error" })
+      expect(await store.getApproval("approval-heartbeat")).toMatchObject({
+        status: "failed",
+        retryingBy: null,
+        retryingAt: null,
+      })
+      // The interval must stop once the retry settles.
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(await store.getApproval("approval-heartbeat")).toMatchObject({
+        status: "failed",
+        retryingAt: null,
+      })
+    } finally {
+      gate.reject(new Error("interrupted"))
+      await Promise.allSettled([retry])
+      vi.useRealTimers()
+    }
+  })
+
+  it("keeps review drafts while retrying and restores them after stale recovery", async () => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-retry-draft-${crypto.randomUUID()}`,
+    })
+    const conversationId = "conversation-retry-draft"
+    await store.createConversation({
+      id: conversationId,
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    await store.saveApproval(failedNetlistApproval("approval-draft-retry", conversationId))
+    const draft = {
+      rows: [{ id: "c1", fullName: "EDITED/0402", quantity: "2" }],
+      partialConfirmed: true,
+    }
+    const gate = Promise.withResolvers<never>()
+    inventoryMocks.listInventoryMaterials.mockReturnValueOnce(gate.promise).mockResolvedValue([])
+    const claimed = Promise.withResolvers<void>()
+    const originalUpdate = store.updateApproval.bind(store)
+    store.updateApproval = async (id, patch, expectedStatus, guard) => {
+      const next = await originalUpdate(id, patch, expectedStatus, guard)
+      if (patch.status === "retrying" && patch.retryingBy === "page-draft") claimed.resolve()
+      return next
+    }
+    client = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      pageId: "page-draft",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    const retry = client
+      .retryApproval(conversationId, "approval-draft-retry", RETRY_VERDICTS)
+      .catch((error: unknown) => error)
+    await claimed.promise
+    // Edits typed while the retry is in flight must not be dropped.
+    await client.saveReviewDraft(conversationId, "approval-draft-retry", draft)
+    expect(await store.getReviewDraft("approval-draft-retry")).toEqual(draft)
+    const liveSnapshot = await client.getSnapshot(conversationId)
+    const live = liveSnapshot.approvals.find((entry) => entry.id === "approval-draft-retry")
+    expect(live?.status).toBe("retrying")
+    expect(live?.reviewDraft).toEqual(draft)
+
+    // Once the lease goes stale the card mounts as failed with the draft intact.
+    await store.updateApproval(
+      "approval-draft-retry",
+      { retryingAt: Date.now() - 6 * 60_000 },
+      "retrying",
+      { retryingBy: "page-draft" }
+    )
+    const reloaded = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      pageId: "page-reloaded",
+      toolRuntime: {
+        surface: "browser-static",
+        apiClient,
+        previewCandidate: async () => {
+          throw new Error("not used")
+        },
+        printArtifact: async () => {
+          throw new Error("not used")
+        },
+        getRuntimeStatus: async () => ({}),
+      },
+    })
+    try {
+      const snapshot = await reloaded.getSnapshot(conversationId)
+      const recovered = snapshot.approvals.find((entry) => entry.id === "approval-draft-retry")
+      expect(recovered?.status).toBe("failed")
+      expect(recovered?.reviewDraft).toEqual(draft)
+    } finally {
+      reloaded.close()
+      gate.reject(new Error("interrupted"))
+      await retry
+    }
+  })
+
+  it("does not let a stale retry overwrite a newer tab's claim", async () => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-retry-tabs-${crypto.randomUUID()}`,
+    })
+    const conversationId = "conversation-retry-tabs"
+    await store.createConversation({
+      id: conversationId,
+      context: { route: "/inventory", templateId: null, includeDraft: false },
+    })
+    await store.saveApproval(failedNetlistApproval("approval-tabs", conversationId))
+    const gateA = Promise.withResolvers<unknown[]>()
+    const gateB = Promise.withResolvers<unknown[]>()
+    inventoryMocks.listInventoryMaterials
+      .mockReturnValueOnce(gateA.promise)
+      .mockReturnValueOnce(gateB.promise)
+      .mockResolvedValue([])
+    inventoryMocks.listInventoryDemands.mockResolvedValue([])
+    inventoryMocks.saveInventoryDemandDraft.mockResolvedValue({
+      id: "demand-tab",
+      name: "控制板",
+      status: "draft",
+      buildQuantity: 1,
+      lines: [],
+    })
+    const claimA = Promise.withResolvers<void>()
+    const claimB = Promise.withResolvers<void>()
+    const originalUpdate = store.updateApproval.bind(store)
+    store.updateApproval = async (id, patch, expectedStatus, guard) => {
+      const next = await originalUpdate(id, patch, expectedStatus, guard)
+      if (patch.status === "retrying" && patch.retryingBy === "page-a") claimA.resolve()
+      if (patch.status === "retrying" && patch.retryingBy === "page-b") claimB.resolve()
+      return next
+    }
+    const toolRuntime = {
+      surface: "browser-static" as const,
+      apiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => {
+        throw new Error("not used")
+      },
+      getRuntimeStatus: async () => ({}),
+    }
+    const tabA = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      pageId: "page-a",
+      toolRuntime,
+    })
+    const tabB = new BrowserAssistantClient({
+      store,
+      surface: "browser-static",
+      pageId: "page-b",
+      toolRuntime,
+    })
+    let retryA: Promise<unknown> | null = null
+    let retryB: Promise<unknown> | null = null
+    try {
+      retryA = tabA
+        .retryApproval(conversationId, "approval-tabs", RETRY_VERDICTS)
+        .catch((error: unknown) => error)
+      await claimA.promise
+      // The first tab stops heartbeating; the second tab may recover the lease.
+      await store.updateApproval(
+        "approval-tabs",
+        { retryingAt: Date.now() - 6 * 60_000 },
+        "retrying",
+        { retryingBy: "page-a" }
+      )
+      retryB = tabB
+        .retryApproval(conversationId, "approval-tabs", RETRY_VERDICTS)
+        .catch((error: unknown) => error)
+      await claimB.promise
+      expect(await store.getApproval("approval-tabs")).toMatchObject({
+        status: "retrying",
+        retryingBy: "page-b",
+      })
+
+      // The old tab's write finishes after the newer claim exists: its success
+      // must not overwrite the new owner's row.
+      gateA.resolve([])
+      expect(await retryA).toMatchObject({ status: "retrying" })
+      expect(await store.getApproval("approval-tabs")).toMatchObject({
+        status: "retrying",
+        retryingBy: "page-b",
+      })
+
+      gateB.resolve([])
+      expect(await retryB).toMatchObject({ status: "confirmed" })
+      expect(await store.getApproval("approval-tabs")).toMatchObject({
+        status: "confirmed",
+        retryingBy: null,
+        retryingAt: null,
+      })
+    } finally {
+      gateA.resolve([])
+      gateB.resolve([])
+      await Promise.allSettled([retryA, retryB])
+      tabA.close()
+      tabB.close()
     }
   })
 })

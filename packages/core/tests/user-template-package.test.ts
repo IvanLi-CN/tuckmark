@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-
+import { directCanvasSchema, MAX_CANVAS_AREA, MAX_CANVAS_DIMENSION } from "../src/types.js"
 import {
   compileUserTemplatePackageToCanvas,
   parseUserTemplatePackage,
@@ -520,5 +520,49 @@ describe("UserTemplatePackage", () => {
         ],
       })
     ).toThrow(/requires default datamatrix content/)
+  })
+})
+
+describe("DirectCanvasDefinition", () => {
+  it("accepts canvases at the maximum dimension and area bounds", () => {
+    expect(
+      directCanvasSchema.parse({
+        width: MAX_CANVAS_DIMENSION,
+        height: 96,
+        elements: [],
+      })
+    ).toMatchObject({ width: MAX_CANVAS_DIMENSION, height: 96 })
+    expect(
+      directCanvasSchema.parse({
+        width: 4000,
+        height: 4000,
+        elements: [],
+      })
+    ).toMatchObject({ width: 4000, height: 4000 })
+  })
+
+  it("rejects canvases beyond the maximum dimension or area", () => {
+    expect(() =>
+      directCanvasSchema.parse({
+        width: MAX_CANVAS_DIMENSION + 1,
+        height: 96,
+        elements: [],
+      })
+    ).toThrow(/4096|too big|maximum/iu)
+    expect(() =>
+      directCanvasSchema.parse({
+        width: 96,
+        height: MAX_CANVAS_DIMENSION + 1,
+        elements: [],
+      })
+    ).toThrow(/4096|too big|maximum/iu)
+    expect(() =>
+      directCanvasSchema.parse({
+        width: 4000,
+        height: 4001,
+        elements: [],
+      })
+    ).toThrow(/Canvas area must not exceed/u)
+    expect(MAX_CANVAS_AREA).toBe(16_000_000)
   })
 })

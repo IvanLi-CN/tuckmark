@@ -302,12 +302,19 @@ export const templateSchema = z
     recommendedUse: templateRecommendedUseSchema.optional(),
 })
     .strict();
-export const directCanvasSchema = z.object({
+/** Upper bounds for a canvas; keeps previews and saves bounded. */
+export const MAX_CANVAS_DIMENSION = 4096;
+export const MAX_CANVAS_AREA = 16_000_000;
+export const directCanvasSchema = z
+    .object({
     id: z.string().default("canvas"),
     name: z.string().default("Canvas"),
-    width: z.number().positive(),
-    height: z.number().positive(),
+    width: z.number().positive().max(MAX_CANVAS_DIMENSION),
+    height: z.number().positive().max(MAX_CANVAS_DIMENSION),
     elements: z.array(templateElementSchema),
+})
+    .refine((canvas) => canvas.width * canvas.height <= MAX_CANVAS_AREA, {
+    message: `Canvas area must not exceed ${MAX_CANVAS_AREA} square units.`,
 });
 export const previewSourceSchema = z.enum(["template", "canvas", "batch_row", "safe_text"]);
 export const safeTextLabelSchema = z.object({

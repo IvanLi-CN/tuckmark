@@ -22,15 +22,15 @@
   - `REQ-NETLIST-009`：部分覆盖。模型输出经 schema 校验后进入审核；审批/审计输入摘要改为不可逆指纹，审计摘要只保留工具标题，不写入网表内容或候选名称；候选保存在助手会话/审批存储范围；恶意 HTML/脚本/iframe 渲染为惰性文本且不加载远程资源；诊断 bundle 与审计 sentinel 测试已覆盖。
   - `REQ-NETLIST-010`：部分覆盖。格式不支持、空候选、缺失字段、provider 拒绝图片、审批取消/过期等路径有可读错误；历史候选随审批记录保留。固定演示场景 `netlist-review` 已提供待确认候选审批；真实 provider 错误矩阵仍未跑。
   - `REQ-NETLIST-011`：部分覆盖。候选工具限制 2,000 实例/1,000 候选并返回 `netlist-limit` 错误；文本限额在附件读取与面板汇总阶段按类型执行（网表单文件 200,000/合计 400,000，普通文本合计 120,000）并归类为 `netlist-limit`；候选列表分页（1,000 候选仅渲染 20 行）；模型步/工具调用/token/5 分钟超限返回 `budget-exceeded`；2,000 实例 / 1,000 候选最大包校验已覆盖；PDF 单页 15 秒、整文档 45 秒超时并等待 worker 销毁缓解，但 pdf.js 仍会在返回前物化单页文本流；真实浏览器性能基准仍未覆盖。
-  - `REQ-NETLIST-012`：部分覆盖。候选审核卡提供“生成需求草稿”与“写入库存物料”两个独立动作，单次审批只执行所选动作；生成草稿按精确 `fullName` 绑定 existing、其余保留 unresolved，默认 `buildQuantity=1`、`baseQuantity=候选数量`；助手 `inventory_create_demand_draft` 支持 `demandId` 更新 draft；网表审核始终新建需求草稿，不按名称/来源覆盖既有草稿；不激活、不预留、不自动创建物料。
+  - `REQ-NETLIST-012`：部分覆盖。候选审核卡提供“生成需求草稿”与“写入库存物料”两个独立动作，单次审批只执行所选动作；生成草稿按精确 `fullName` 绑定 existing、其余保留 unresolved，默认 `buildQuantity=1`、`baseQuantity=候选数量`；助手 `inventory_create_demand_draft` 支持 `demandId` 更新 draft；网表审核每次审批新建需求草稿，重试时按审批 idempotencyKey 复用同一草稿，不按名称/来源覆盖既有草稿；不激活、不预留、不自动创建物料。
 - Verification commands:
   - `bun run --filter @tuckmark/core typecheck && bun run --filter @tuckmark/core test -- src/netlist-candidates.test.ts` → 10 tests passed
-  - `bun run --filter @tuckmark/core test` → 161 tests passed, 1 skipped
+  - `bun run --filter @tuckmark/core test` → 165 tests passed, 1 skipped
   - `bun run --filter @tuckmark/web typecheck` → passed
-  - `bunx vitest run src/assistant-browser/attachments.test.ts src/assistant-browser/attachments-pdf.test.ts src/assistant-browser/netlist-approval.test.ts src/assistant-netlist-approval.test.tsx src/components/ui/combobox.test.tsx` → 61 tests passed
-  - `bunx vitest run src/assistant-approval-card.test.tsx src/assistant-panel.test.tsx` → 46 tests passed
+  - `bunx vitest run src/assistant-browser/attachments.test.ts src/assistant-browser/attachments-pdf.test.ts src/assistant-browser/netlist-approval.test.ts src/assistant-netlist-approval.test.tsx src/components/ui/combobox.test.tsx` → 76 tests passed
+  - `bunx vitest run src/assistant-approval-card.test.tsx src/assistant-panel.test.tsx` → 47 tests passed
   - `bun run --filter @tuckmark/web test -- src/assistant-browser/attachments.test.ts src/assistant-browser/tools.test.ts src/assistant-browser/netlist-approval.test.ts src/assistant-approval-card.test.tsx` → 通过
-  - `bun run --filter @tuckmark/web test` → 697 tests passed
+  - `bun run --filter @tuckmark/web test` → 728 tests passed
   - `bun run --filter @tuckmark/web build:storybook` → 构建成功（含 Netlist candidate review 故事）
 - Rollout facts:
   - 附件白名单包含 `.net`、`.enet`、`.cir`、`.sp`、`.spice`、`.xml`、`.json`、`.txt`、`.csv`、`.tsv`、`.xlsx`、`.xlsm`、`.pdf`、`.png`、`.jpg`、`.jpeg`、`.webp`、`.gif`；`.enet` 解析 EasyEDA `components[].props`，按值/封装/精度/耐压/功率/温漂/介质等参数归一化合并，名称使用斜杠分隔关键参数。

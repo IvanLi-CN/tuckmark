@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import {
   adjustInventoryMaterialInDirectory,
   archiveInventoryMaterialInDirectory,
+  saveInventoryMaterialToDirectory,
 } from "./shared-data-directory.js"
 
 const tempDirs: string[] = []
@@ -126,5 +127,58 @@ describe("shared-data-directory inventory demands", () => {
     await expect(archiveInventoryMaterialInDirectory(dataDir, materialId)).rejects.toThrow(
       /物料仍被草稿或进行中的需求单引用/
     )
+  })
+
+  it("preserves omitted material metadata on directory update and clears it with empty strings", async () => {
+    const dataDir = await createDataDir()
+    const created = await saveInventoryMaterialToDirectory({
+      dataDir,
+      material: {
+        fullName: "Directory metadata material",
+        baseName: "Directory",
+        variantName: "Metadata",
+        packageName: "SOT-583",
+        description: "Directory description",
+        deviceDetails: "- Directory detail",
+        matrixCode: "DIR-META-001",
+        packagingRemark: "reel",
+      },
+    })
+
+    const preserved = await saveInventoryMaterialToDirectory({
+      dataDir,
+      material: { id: created.id, fullName: created.fullName },
+    })
+    expect(preserved).toMatchObject({
+      baseName: "Directory",
+      variantName: "Metadata",
+      packageName: "SOT-583",
+      description: "Directory description",
+      deviceDetails: "- Directory detail",
+      matrixCode: "DIR-META-001",
+      packagingRemark: "reel",
+    })
+
+    const cleared = await saveInventoryMaterialToDirectory({
+      dataDir,
+      material: {
+        id: created.id,
+        fullName: created.fullName,
+        baseName: "",
+        variantName: "",
+        packageName: "",
+        description: "",
+        deviceDetails: "",
+        matrixCode: "",
+        packagingRemark: "",
+      },
+    })
+    expect(cleared.baseName).toBeUndefined()
+    expect(cleared.variantName).toBeUndefined()
+    expect(cleared.packageName).toBeUndefined()
+    expect(cleared.description).toBe("")
+    expect(cleared.deviceDetails).toBe("")
+    expect(cleared.matrixCode).toBeUndefined()
+    expect(cleared.packagingRemark).toBe("")
   })
 })

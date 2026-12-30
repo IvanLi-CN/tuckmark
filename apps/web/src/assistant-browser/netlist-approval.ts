@@ -126,6 +126,20 @@ export function matchNetlistCandidate(
       note: `库存中有 ${exact.length} 个同名物料。`,
     }
   }
+  const archivedExact = materials.filter(
+    (material) => material.archivedAt && material.fullName.trim() === name
+  )
+  if (archivedExact.length > 0) {
+    return {
+      status: "ambiguous",
+      materialId: null,
+      currentQuantity: null,
+      packageName: null,
+      note: `库存中存在已归档同名物料：${archivedExact
+        .map((material) => material.fullName.trim())
+        .join("、")}。请先恢复该物料，或改用其他名称。`,
+    }
+  }
   const lower = name.toLowerCase()
   const similar = active.filter((material) => material.fullName.trim().toLowerCase() === lower)
   if (similar.length > 0) {
@@ -181,6 +195,16 @@ function normalizeSpecText(value: string): string {
 
 /** Known inventory materials derivable from the batch's read-only matches. */
 export function netlistBatchMatchMaterials(batch: AssistantNetlistBatch): NetlistMatchMaterial[] {
+  if (Array.isArray(batch.materials)) {
+    return batch.materials.map((material) => ({
+      id: material.id,
+      fullName: material.fullName,
+      baseName: material.baseName ?? null,
+      packageName: material.packageName ?? null,
+      currentQuantity: material.currentQuantity,
+      archivedAt: material.archivedAt ?? null,
+    }))
+  }
   const byId = new Map<string, NetlistMatchMaterial>()
   for (const item of batch.items) {
     if (item.match.status !== "existing" || !item.match.materialId) continue
@@ -222,6 +246,14 @@ export function buildNetlistApprovalBatch(
     buildQuantity: args.buildQuantity,
     coverage: args.package.coverage,
     warnings: args.package.warnings,
+    materials: materials.map((material) => ({
+      id: material.id,
+      fullName: material.fullName,
+      baseName: material.baseName ?? null,
+      packageName: material.packageName ?? null,
+      currentQuantity: material.currentQuantity,
+      archivedAt: material.archivedAt ?? null,
+    })),
     items: selectableNetlistComponents(args.package).map(
       (candidate): AssistantNetlistCandidate => ({
         id: candidate.id,
@@ -521,6 +553,13 @@ export function resolveNetlistCandidateVerdicts(args: {
         if (explicitBaseName === null) baseName = derived?.baseName ?? ""
         if (explicitVariantName === null) variantName = derived?.variantName ?? ""
       }
+      const match = matchNetlistCandidate({ fullName, packageName }, args.materials)
+      if (action === "write-materials" && match.status === "ambiguous") {
+        const detail = match.note?.replace(/。$/u, "") ?? "请修正 fullName 或选择跳过"
+        throw new Error(
+          `候选 ${rowId}「${fullName}」库存匹配存在歧义：${detail}。写入库存物料前必须先消除歧义。`
+        )
+      }
       selected.push({
         id: rowId,
         fullName,
@@ -532,13 +571,7 @@ export function resolveNetlistCandidateVerdicts(args: {
         quantity,
         designators,
         inboundQuantity,
-        match: matchNetlistCandidate(
-          {
-            fullName,
-            packageName,
-          },
-          args.materials
-        ),
+        match,
       })
     }
   }

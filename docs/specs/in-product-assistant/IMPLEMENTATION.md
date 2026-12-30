@@ -40,7 +40,7 @@
 | `REQ-ASSISTANT-003` 会话、流式与恢复 | 部分 | `Chat` + AI SDK 流式、IndexedDB 消息、停止、预算；刷新与多标签 E2E 已过，job 按 tab/page 作用域标记 interrupted。 |
 | `REQ-ASSISTANT-004` 上下文与隐私 | 部分 | 沿用现有 context chip 与本地批量解析；浏览器 client 未新增完整草稿外发。 |
 | `REQ-ASSISTANT-005` 模板候选与确定性校验 | 部分 | `templates_preview`/`templates_save` 走 parse + preview + runtime store；浏览器 E2E 已确认审批卡在确认前显示 preview、保存后出现在 `/templates`；候选画布单边 ≤4096 且面积 ≤16,000,000，颜色 allowlist 与 SVG 属性转义有单测；未跑真实模型生成候选。 |
-| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` + `sendAutomaticallyWhen`；审批绑定会话、工具、输入摘要、目标存储与预览 artifact（无预览时显式回退），摘要披露模板/需求更新目标；`APPROVAL_TTL_MS` 为 2 小时且过期请求被拒（`client.stream.test.ts` 的“refuses an approval whose window closed”）；store 的 compare-and-set 让重复确认只生效一次，过期与失败回滚不覆盖并发确认，过期 review draft 会被清理（`client.test.ts`/`client-retry.test.ts`）；确认与拒绝都会创建并结算 resumed job；审批持久化在 IndexedDB，刷新后仍可见但只有显式确认才会发送响应，不自动执行。浏览器 E2E 已覆盖模板保存、库存保存与打印审批门禁；`inventory_import_materials` 的逐项裁决、未标行按 add 写入、拒绝外来裁决集合与失败重试幂等有单测；需求草稿更新保留省略字段并拒绝 active/terminal；`inventory_netlist_candidates` 入库重试按差额补齐；`print_execute` 成功委派有单测；真实… |
+| `REQ-ASSISTANT-006` 审批与写入边界 | 部分 | AI SDK `toolApproval` + `sendAutomaticallyWhen`；审批绑定会话、工具、输入摘要、目标存储与预览 artifact（无预览时显式回退），摘要披露模板/需求更新目标；`APPROVAL_TTL_MS` 为 2 小时且过期请求被拒（`client.stream.test.ts` 的“refuses an approval whose window closed”）；store 的 compare-and-set 让重复确认只生效一次，过期与失败回滚不覆盖并发确认，过期 review draft 会被清理（`client.test.ts`/`client-retry.test.ts`）；手动重试带 owner + 30 秒心跳租约（5 分钟陈旧阈值），进行中显示“重试中”且不可重复认领；确认与拒绝都会创建并结算 resumed job；审批持久化在 IndexedDB，刷新后仍可见但只有显式确认才会发送响应，不自动执行。浏览器 E2E 已覆盖模板保存、库存保存与打印审批门禁；`inventory_import_materials` 的逐项裁决、未标行按 add 写入、拒绝外来裁决集合与失败重试幂等有单测；需求草稿更新保留省略字段并拒绝 active/terminal；`inventory_netlist_candidates` 入库重试按差额补齐；`print_execute` 成功委派有单测；真实… |
 | `REQ-ASSISTANT-007` 批量数据 | 通过（沿用） | 现有 `assistant-batch.test.ts` 与面板测试通过；解析仍在浏览器本地。 |
 | `REQ-ASSISTANT-008` 诊断与引用 | 部分 | 只读工具结果携带 `id`/`artifactId`/`link` 等字段并由消息投影原样保留；`templates_list` 读工具 E2E 已过并渲染引用文本；`printers_probe` 的 10 秒最小间隔已实现（`PROBE_INTERVAL_MS`，超频返回可读错误），但该限频没有单测；真实模型引用措辞未跑。 |
 | `REQ-ASSISTANT-009` 工具、注入与浏览器安全 | 部分 | 无 shell/文件/归档工具；key 只在 IndexedDB；未做 CSP/静态包扫描与恶意工具输出 E2E。 |
@@ -55,7 +55,7 @@ Commands run in this worktree:
 
 ```sh
 cd apps/web && bunx vitest run
-# 74 files, 697 tests passed
+# 74 files, 728 tests passed
 
 cd apps/web && bunx vitest run src/assistant-browser/store.test.ts
 # 6 tests passed
@@ -76,7 +76,7 @@ cd apps/web && bunx tsc --noEmit -p tsconfig.json
 # passed (with generated detonger-wasm status stub in this worktree)
 
 bun run --filter @tuckmark/server test
-# 9 files, 96 tests passed
+# 9 files, 98 tests passed
 
 bun run --filter @tuckmark/server typecheck
 # passed

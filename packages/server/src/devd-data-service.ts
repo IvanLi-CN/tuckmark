@@ -572,6 +572,7 @@ const inventoryMutationArgsSchemas = {
     id: dataIdentifierSchema.optional(),
     name: dataIdentifierSchema,
     source: z.string().nullable().optional(),
+    idempotencyKey: dataIdentifierSchema.optional(),
     buildQuantity: z.number().int().positive().optional(),
     lines: z.array(
       z.object({
@@ -640,6 +641,11 @@ function createSourceKey(source: Record<string, any>): string {
 function safeSegment(value: string): string {
   if (!/^[a-zA-Z0-9_-]+$/.test(value)) throw new Error("Invalid data identifier.")
   return value
+}
+
+function sanitizeOptionalText(value: string): string | undefined {
+  const trimmed = value.trim()
+  return trimmed ? trimmed : undefined
 }
 
 function isMissing(error: unknown): boolean {
@@ -1666,13 +1672,27 @@ export class DevdDataService {
         ...existing,
         id: args.id ?? `inventory-material-${randomUUID()}`,
         fullName: String(args.fullName).trim(),
-        baseName: args.baseName?.trim() || undefined,
-        variantName: args.variantName?.trim() || undefined,
-        packageName: args.packageName?.trim() || undefined,
-        description: args.description?.trim() ?? "",
+        baseName:
+          args.baseName === undefined ? existing?.baseName : sanitizeOptionalText(args.baseName),
+        variantName:
+          args.variantName === undefined
+            ? existing?.variantName
+            : sanitizeOptionalText(args.variantName),
+        packageName:
+          args.packageName === undefined
+            ? existing?.packageName
+            : sanitizeOptionalText(args.packageName),
+        description:
+          args.description === undefined ? (existing?.description ?? "") : args.description.trim(),
         deviceDetails: args.deviceDetails?.trim() ?? existing?.deviceDetails ?? "",
-        matrixCode: args.matrixCode?.trim() || undefined,
-        packagingRemark: args.packagingRemark?.trim() ?? "",
+        matrixCode:
+          args.matrixCode === undefined
+            ? existing?.matrixCode
+            : sanitizeOptionalText(args.matrixCode),
+        packagingRemark:
+          args.packagingRemark === undefined
+            ? (existing?.packagingRemark ?? "")
+            : args.packagingRemark.trim(),
         currentQuantity: existing?.currentQuantity ?? 0,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
@@ -1777,6 +1797,7 @@ export class DevdDataService {
             id,
             name: args.name,
             source: args.source ?? null,
+            ...(args.idempotencyKey ? { idempotencyKey: args.idempotencyKey } : {}),
             buildQuantity: args.buildQuantity ?? 1,
             lines,
             createdAt: now,

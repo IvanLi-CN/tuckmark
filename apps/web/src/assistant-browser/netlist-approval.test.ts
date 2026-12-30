@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   buildNetlistApprovalBatch,
   matchNetlistCandidate,
+  netlistBatchMatchMaterials,
   readNetlistCandidateToolArgs,
   resolveNetlistCandidateVerdicts,
 } from "./netlist-approval.js"
@@ -786,5 +787,86 @@ describe("netlist approval helpers", () => {
     expect(matchNetlistCandidate({ ...component, fullName: "电阻" }, [resistorWord]).status).toBe(
       "existing"
     )
+  })
+
+  it("carries the full inventory snapshot so edited names match non-original materials", () => {
+    const args = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue(),
+    })
+    const other = {
+      ...material,
+      id: "material-2",
+      fullName: "20kΩ/0402",
+      currentQuantity: 12,
+    }
+    const archived = {
+      ...material,
+      id: "material-archived",
+      fullName: "10kΩ/0603",
+      packageName: "0603",
+      currentQuantity: 3,
+      archivedAt: "2026-01-01T00:00:00.000Z",
+    }
+    const batch = buildNetlistApprovalBatch(args, [material, other, archived])
+    expect(batch.materials).toHaveLength(3)
+    expect(batch.materials).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "material-2", currentQuantity: 12 }),
+        expect.objectContaining({
+          id: "material-archived",
+          archivedAt: "2026-01-01T00:00:00.000Z",
+        }),
+      ])
+    )
+    const known = netlistBatchMatchMaterials(batch)
+    expect(known).toHaveLength(3)
+    expect(
+      matchNetlistCandidate({ fullName: "20kΩ/0402", packageName: "0402" }, known)
+    ).toMatchObject({
+      status: "existing",
+      materialId: "material-2",
+      currentQuantity: 12,
+    })
+  })
+
+  it("reports archived same-name materials as ambiguous and blocks write-materials", () => {
+    const component = packageValue().components[0]
+    if (!component) throw new Error("missing component")
+    const archived = {
+      ...material,
+      id: "material-archived",
+      archivedAt: "2026-01-01T00:00:00.000Z",
+    }
+    const archivedMatch = matchNetlistCandidate(component, [archived])
+    expect(archivedMatch).toMatchObject({ status: "ambiguous", materialId: null })
+    expect(archivedMatch.note).toContain("库存中存在已归档同名物料")
+
+    const toolArgs = readNetlistCandidateToolArgs({
+      name: "控制板",
+      package: packageValue(),
+    })
+    expect(() =>
+      resolveNetlistCandidateVerdicts({
+        toolArgs,
+        materials: [archived],
+        verdicts: [{ itemId: "c1", decision: "add", reason: null, action: "write-materials" }],
+      })
+    ).toThrow(/已归档同名物料/u)
+    const demand = resolveNetlistCandidateVerdicts({
+      toolArgs,
+      materials: [archived],
+      verdicts: [{ itemId: "c1", decision: "add", reason: null, action: "create-demand" }],
+    })
+    expect(demand.selected[0]?.match).toMatchObject({ status: "ambiguous", materialId: null })
+
+    const duplicate = [material, { ...material, id: "material-2" }]
+    expect(() =>
+      resolveNetlistCandidateVerdicts({
+        toolArgs,
+        materials: duplicate,
+        verdicts: [{ itemId: "c1", decision: "add", reason: null, action: "write-materials" }],
+      })
+    ).toThrow(/库存匹配存在歧义/u)
   })
 })

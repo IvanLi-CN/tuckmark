@@ -110,6 +110,7 @@ export const inventoryDemandSchema = z
     id: z.string().min(1),
     name: z.string().min(1),
     source: z.string().nullable().optional(),
+    idempotencyKey: z.string().min(1).optional(),
     buildQuantity: z.number().int().positive().default(1),
     status: inventoryDemandStatusSchema,
     lines: z.array(inventoryDemandLineSchema),
@@ -437,6 +438,7 @@ export type InventoryDemandDraftInput = {
   id: string
   name: string
   source?: string | null
+  idempotencyKey?: string
   buildQuantity?: number
   lines: InventoryDemandDraftLineInput[]
   createdAt?: string
@@ -630,6 +632,7 @@ export function createInventoryDemandDraft(args: InventoryDemandDraftInput): Inv
     throw new Error("需求单名称不能为空。")
   }
   const source = args.source?.trim() || null
+  const idempotencyKey = args.idempotencyKey?.trim() || undefined
   const lines = args.lines.map((line, index) => {
     const id = line.id.trim()
     if (!id) {
@@ -673,6 +676,7 @@ export function createInventoryDemandDraft(args: InventoryDemandDraftInput): Inv
     source,
     buildQuantity,
     status: "draft",
+    ...(idempotencyKey ? { idempotencyKey } : {}),
     lines,
     createdAt,
     updatedAt,

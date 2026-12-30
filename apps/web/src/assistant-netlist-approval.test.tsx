@@ -28,6 +28,14 @@ async function render(node: React.ReactNode): Promise<void> {
   })
 }
 
+async function rerender(node: React.ReactNode): Promise<void> {
+  if (!root) throw new Error("missing root")
+  await act(async () => {
+    root?.render(node)
+    await flush()
+  })
+}
+
 async function click(element: Element): Promise<void> {
   await act(async () => {
     ;(element as HTMLElement).click()
@@ -109,12 +117,21 @@ function batch(overrides: Partial<AssistantNetlistBatch> = {}): AssistantNetlist
 }
 
 type DraftRow = {
+  readonly id: string
+  readonly originId: string
+  readonly baseName: string
+  readonly variantName: string
   readonly fullName: string
   readonly packageName: string
   readonly description: string
   readonly deviceDetails: string
   readonly evidence: readonly string[]
   readonly needsAttention: readonly string[]
+  readonly instances: readonly {
+    readonly designator: string
+    readonly packageName: string
+    readonly quantity: string
+  }[]
   readonly match: AssistantNetlistCandidate["match"]
 }
 
@@ -596,5 +613,335 @@ describe("AssistantNetlistApproval", () => {
     expect(shortcuts).toContain("Meta+Enter")
     expect(shortcuts).toContain("Shift+Control+Enter")
     expect(shortcuts).toContain("Shift+Meta+Enter")
+  })
+
+  it("matches edited names against the full batch material snapshot", async () => {
+    const drafts: { rows: readonly DraftRow[] }[] = []
+    await render(
+      <AssistantNetlistApproval
+        batch={batch({
+          materials: [
+            {
+              id: "material-1",
+              fullName: "10kΩ/0402",
+              baseName: null,
+              packageName: "0402",
+              currentQuantity: 5,
+              archivedAt: null,
+            },
+            {
+              id: "material-2",
+              fullName: "20kΩ/0402",
+              baseName: null,
+              packageName: "0402",
+              currentQuantity: 12,
+              archivedAt: null,
+            },
+          ],
+        })}
+        onConfirm={vi.fn()}
+        onDraftChange={(draft) => {
+          drafts.push(draft)
+        }}
+      />
+    )
+    expect(document.body.textContent).toContain("在库 5")
+    const nameInput = document.querySelector('input[aria-label="候选 c1 fullName"]')
+    if (!(nameInput instanceof HTMLInputElement)) throw new Error("missing name input")
+    await typeInto(nameInput, "20kΩ/0402")
+    expect(document.body.textContent).toContain("库存已有")
+    expect(document.body.textContent).toContain("在库 12")
+    expect(document.body.textContent).not.toContain("在库 5")
+    expect(drafts[drafts.length - 1]?.rows[0]?.match).toMatchObject({
+      status: "existing",
+      materialId: "material-2",
+      currentQuantity: 12,
+    })
+  })
+
+  it("blocks write-materials for ambiguous rows but allows create-demand", async () => {
+    const onConfirm = vi.fn()
+    await render(
+      <AssistantNetlistApproval
+        batch={batch({
+          items: [
+            candidate({
+              match: {
+                status: "ambiguous",
+                materialId: null,
+                currentQuantity: null,
+                packageName: null,
+                note: "库存中存在已归档同名物料：10kΩ/0402。请先恢复该物料，或改用其他名称。",
+              },
+            }),
+          ],
+          materials: [
+            {
+              id: "material-archived",
+              fullName: "10kΩ/0402",
+              baseName: null,
+              packageName: "0402",
+              currentQuantity: 5,
+              archivedAt: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        })}
+        onConfirm={onConfirm}
+      />
+    )
+    await click(buttonWithText("写入库存物料"))
+    expect(document.body.textContent).toContain("库存匹配存在歧义")
+    expect(onConfirm).not.toHaveBeenCalled()
+    await click(buttonWithText("生成需求草稿"))
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    const verdicts = onConfirm.mock.calls[0]?.[0] as readonly { action?: string }[] | undefined
+    expect(verdicts?.[0]?.action).toBe("create-demand")
+  })
+
+  it("adopts a restored initial draft without clobbering active typing", async () => {
+    const restoredDraft = {
+      rows: [
+        {
+          id: "c1",
+          originId: "c1",
+          baseName: "",
+          variantName: "",
+          match: {
+            status: "existing",
+            materialId: "material-1",
+            currentQuantity: 5,
+            packageName: "0402",
+            note: null,
+          },
+          needsAttention: [],
+          evidence: [],
+          fullName: "RESTORED/0402",
+          packageName: "0402",
+          description: "描述A",
+          deviceDetails: "细节A",
+          quantity: "1",
+          designators: "R1",
+          instances: [
+            {
+              id: "instance-1",
+              designator: "R1",
+              partName: "",
+              value: "10k",
+              packageName: "0402",
+              quantity: "1",
+              evidence: [],
+            },
+          ],
+          inboundQuantity: "",
+          decision: "add",
+          reason: "",
+        },
+      ],
+      partialConfirmed: true,
+    }
+    await render(
+      <AssistantNetlistApproval batch={batch()} initialDraft={null} onConfirm={vi.fn()} />
+    )
+    let nameInput = document.querySelector('input[aria-label="候选 c1 fullName"]')
+    if (!(nameInput instanceof HTMLInputElement)) throw new Error("missing name input")
+    expect(nameInput.value).toBe("10kΩ/0402")
+    await rerender(
+      <AssistantNetlistApproval batch={batch()} initialDraft={restoredDraft} onConfirm={vi.fn()} />
+    )
+    nameInput = document.querySelector('input[aria-label="候选 c1 fullName"]')
+    if (!(nameInput instanceof HTMLInputElement)) throw new Error("missing name input")
+    expect(nameInput.value).toBe("RESTORED/0402")
+
+    await render(
+      <AssistantNetlistApproval batch={batch()} initialDraft={null} onConfirm={vi.fn()} />
+    )
+    const typedInput = document.querySelector('input[aria-label="候选 c1 fullName"]')
+    if (!(typedInput instanceof HTMLInputElement)) throw new Error("missing name input")
+    await typeInto(typedInput, "TYPED/0402")
+    await rerender(
+      <AssistantNetlistApproval batch={batch()} initialDraft={restoredDraft} onConfirm={vi.fn()} />
+    )
+    expect(typedInput.value).toBe("TYPED/0402")
+  })
+
+  it("reconstructs instances from designators when a stored draft has none", async () => {
+    const row = candidate({ quantity: 2, designators: ["R1", "R2"] })
+    await render(
+      <AssistantNetlistApproval
+        batch={batch({ items: [row] })}
+        initialDraft={{
+          rows: [
+            {
+              id: "c1",
+              originId: "c1",
+              baseName: "",
+              variantName: "",
+              match: {
+                status: "existing",
+                materialId: "material-1",
+                currentQuantity: 5,
+                packageName: "0402",
+                note: null,
+              },
+              needsAttention: [],
+              evidence: [],
+              fullName: "10kΩ/0402",
+              packageName: "0402",
+              description: "描述A",
+              deviceDetails: "细节A",
+              quantity: "2",
+              designators: "R1, R2",
+              instances: [],
+              inboundQuantity: "",
+              decision: "add",
+              reason: "",
+            },
+          ],
+          partialConfirmed: true,
+        }}
+        onConfirm={vi.fn()}
+      />
+    )
+    const summary = Array.from(document.querySelectorAll("summary")).find((entry) =>
+      entry.textContent?.includes("说明与证据")
+    )
+    if (!summary) throw new Error("missing details summary")
+    await click(summary)
+    const designators = Array.from(
+      document.querySelectorAll('input[aria-label*="实例"][aria-label$="位号"]')
+    ) as HTMLInputElement[]
+    expect(designators.map((input) => input.value)).toEqual(["R1", "R2"])
+    const quantities = Array.from(
+      document.querySelectorAll('input[aria-label*="实例"][aria-label$="数量"]')
+    ) as HTMLInputElement[]
+    expect(quantities.map((input) => input.value)).toEqual(["1", "1"])
+  })
+
+  it("clears the row package when all instance packages are cleared", async () => {
+    const drafts: { rows: readonly DraftRow[] }[] = []
+    await render(
+      <AssistantNetlistApproval
+        batch={batch()}
+        onConfirm={vi.fn()}
+        onDraftChange={(draft) => {
+          drafts.push(draft)
+        }}
+      />
+    )
+    const summary = Array.from(document.querySelectorAll("summary")).find((entry) =>
+      entry.textContent?.includes("说明与证据")
+    )
+    if (!summary) throw new Error("missing details summary")
+    await click(summary)
+    const instancePackage = document.querySelector('input[aria-label="候选 c1 实例 1 封装"]')
+    if (!(instancePackage instanceof HTMLInputElement)) throw new Error("missing package input")
+    await typeInto(instancePackage, "")
+    const rowPackage = document.querySelector('input[aria-label="候选 c1 封装"]')
+    if (!(rowPackage instanceof HTMLInputElement)) throw new Error("missing row package input")
+    expect(rowPackage.value).toBe("")
+    expect(drafts[drafts.length - 1]?.rows[0]?.packageName).toBe("")
+  })
+
+  it("clears instance packages when the top-level package is cleared", async () => {
+    const drafts: { rows: readonly DraftRow[] }[] = []
+    await render(
+      <AssistantNetlistApproval
+        batch={batch()}
+        onConfirm={vi.fn()}
+        onDraftChange={(draft) => {
+          drafts.push(draft)
+        }}
+      />
+    )
+    const summary = Array.from(document.querySelectorAll("summary")).find((entry) =>
+      entry.textContent?.includes("说明与证据")
+    )
+    if (!summary) throw new Error("missing details summary")
+    await click(summary)
+    const rowPackage = document.querySelector('input[aria-label="候选 c1 封装"]')
+    if (!(rowPackage instanceof HTMLInputElement)) throw new Error("missing row package input")
+    await typeInto(rowPackage, "")
+    const instancePackage = document.querySelector('input[aria-label="候选 c1 实例 1 封装"]')
+    if (!(instancePackage instanceof HTMLInputElement)) throw new Error("missing package input")
+    expect(instancePackage.value).toBe("")
+    expect(drafts[drafts.length - 1]?.rows[0]?.instances[0]?.packageName).toBe("")
+  })
+
+  it("carries the merged row origin and base/variant metadata when identity switches", async () => {
+    const left = candidate({
+      id: "c1",
+      fullName: "10k/0402",
+      baseName: "OLD-BASE",
+      variantName: "OLD-VAR",
+      match: {
+        status: "new",
+        materialId: null,
+        currentQuantity: null,
+        packageName: null,
+        note: null,
+      },
+    })
+    const right = candidate({
+      id: "c2",
+      fullName: "10kΩ/0402",
+      baseName: "ROW-BASE",
+      variantName: "ROW-VAR",
+      designators: ["R2"],
+      instances: [
+        {
+          designator: "R2",
+          partName: "",
+          value: "10k",
+          packageName: "0402",
+          quantity: 1,
+          evidence: ["board.enet · line 2"],
+        },
+      ],
+      match: {
+        status: "existing",
+        materialId: "material-2",
+        currentQuantity: 12,
+        packageName: "0402",
+        note: null,
+      },
+    })
+    const drafts: { rows: readonly DraftRow[] }[] = []
+    const onConfirm = vi.fn()
+    await render(
+      <AssistantNetlistApproval
+        batch={batch({
+          items: [left, right],
+          coverage: {
+            format: "enet",
+            formatConfidence: 1,
+            instanceCount: 2,
+            componentCount: 2,
+            declaredCount: 2,
+            partial: false,
+            unprocessed: [],
+          },
+        })}
+        onConfirm={onConfirm}
+        onDraftChange={(draft) => {
+          drafts.push(draft)
+        }}
+      />
+    )
+    await click(buttonWithText("合并到上一行", true))
+    const merged = drafts[drafts.length - 1]?.rows[0]
+    expect(merged).toMatchObject({
+      fullName: "10kΩ/0402",
+      originId: "c2",
+      baseName: "ROW-BASE",
+      variantName: "ROW-VAR",
+    })
+    await click(buttonWithText("生成需求草稿"))
+    const verdicts = onConfirm.mock.calls[0]?.[0] as
+      | readonly { itemId: string; rowId?: string; edits?: { fullName?: string } }[]
+      | undefined
+    expect(verdicts?.find((verdict) => verdict.itemId === "c2")).toMatchObject({
+      rowId: "c1",
+      edits: { fullName: "10kΩ/0402" },
+    })
   })
 })

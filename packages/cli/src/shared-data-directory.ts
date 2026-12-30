@@ -1529,13 +1529,31 @@ export async function saveInventoryMaterialToDirectory(args: {
     ...existing,
     id: args.material.id ?? createId("inventory-material"),
     fullName: args.material.fullName.trim(),
-    baseName: sanitizeOptionalText(args.material.baseName),
-    variantName: sanitizeOptionalText(args.material.variantName),
-    packageName: sanitizeOptionalText(args.material.packageName),
-    description: args.material.description?.trim() ?? "",
+    baseName:
+      args.material.baseName === undefined
+        ? existing?.baseName
+        : sanitizeOptionalText(args.material.baseName),
+    variantName:
+      args.material.variantName === undefined
+        ? existing?.variantName
+        : sanitizeOptionalText(args.material.variantName),
+    packageName:
+      args.material.packageName === undefined
+        ? existing?.packageName
+        : sanitizeOptionalText(args.material.packageName),
+    description:
+      args.material.description === undefined
+        ? (existing?.description ?? "")
+        : args.material.description.trim(),
     deviceDetails: args.material.deviceDetails?.trim() ?? existing?.deviceDetails ?? "",
-    matrixCode: sanitizeOptionalText(args.material.matrixCode),
-    packagingRemark: args.material.packagingRemark?.trim() ?? "",
+    matrixCode:
+      args.material.matrixCode === undefined
+        ? existing?.matrixCode
+        : sanitizeOptionalText(args.material.matrixCode),
+    packagingRemark:
+      args.material.packagingRemark === undefined
+        ? (existing?.packagingRemark ?? "")
+        : args.material.packagingRemark.trim(),
     currentQuantity: existing?.currentQuantity ?? 0,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,

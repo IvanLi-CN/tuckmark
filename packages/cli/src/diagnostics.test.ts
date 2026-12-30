@@ -969,7 +969,12 @@ describe("diagnostics manifest", () => {
     ]
     const manifest = makeManifest(events, {
       route: "https://user:pass@example.test/system?token=SENTINEL-MANIFEST-QUERY#SENTINEL-HASH",
-      files: [{ path: "/workspace/SENTINEL-MANIFEST-PATH/events.jsonl", bytes: 10 }],
+      files: [
+        {
+          path: "file:///Users/SENTINEL-MANIFEST-PATH/events.jsonl?token=SENTINEL-FILE-QUERY",
+          bytes: 10,
+        },
+      ],
       apiKey: "SENTINEL-MANIFEST-KEY",
     })
     const environment = makeEnvironment({
@@ -977,6 +982,7 @@ describe("diagnostics manifest", () => {
       userAgent: "Bearer SENTINEL-ENV-UA",
       platform: "sk-SENTINEL-ENV-PLATFORM",
       nested: { token: "SENTINEL-ENV-NESTED" },
+      fileUrl: "file:///Users/SENTINEL-ENV-FILE/secret.json?token=SENTINEL-FILE-QUERY",
     })
     const zipPath = await writeZip(dir, "dirty-metadata.zip", {
       manifest,
@@ -999,10 +1005,13 @@ describe("diagnostics manifest", () => {
     expect(output.environment.route).toBe("[path]")
     expect(output.environment.userAgent).toBe("credential [redacted]")
     expect(output.environment.nested).toEqual({})
+    expect(output.environment.fileUrl).toBe("[path]")
     for (const stdout of [summaryJson.stdout, manifestJson.stdout]) {
       expect(stdout).not.toContain("SENTINEL")
       expect(stdout).not.toContain("/workspace")
       expect(stdout).not.toContain("/data")
+      expect(stdout).not.toContain("/Users")
+      expect(stdout).not.toContain("file://")
       expect(stdout).not.toContain("user:pass")
     }
   })
@@ -1231,7 +1240,8 @@ describe("diagnostics input validation", () => {
           requestBody: "SENTINEL-BODY",
           content: "SENTINEL-CONTENT",
           nested: { value: "SENTINEL-NESTED" },
-          errorMessage: "failed to read /Users/owner/SENTINEL-PATH/label.json",
+          errorMessage:
+            "failed to read file:///Users/owner/SENTINEL-PATH/label.json?token=SENTINEL-QUERY",
         },
       },
       {
@@ -1264,6 +1274,9 @@ describe("diagnostics input validation", () => {
       "SENTINEL-CONTENT",
       "SENTINEL-NESTED",
       "SENTINEL-PATH",
+      "SENTINEL-FILE-QUERY",
+      "/Users",
+      "file://",
     ]
     const dirtyJsonl = `${dirtyEvents.map((event) => JSON.stringify(event)).join("\n")}\n`
     const rawPath = path.join(dir, "events.jsonl")

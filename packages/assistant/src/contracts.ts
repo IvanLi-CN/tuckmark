@@ -234,7 +234,13 @@ export type AssistantTurn = {
 // Approvals
 // ---------------------------------------------------------------------------
 
-export type AssistantApprovalStatus = "pending" | "confirmed" | "failed" | "expired" | "cancelled"
+export type AssistantApprovalStatus =
+  | "pending"
+  | "confirmed"
+  | "failed"
+  | "expired"
+  | "cancelled"
+  | "retrying"
 
 export type AssistantApprovalResult =
   | { readonly status: "ok"; readonly data: AssistantJson }
@@ -296,6 +302,16 @@ export type AssistantNetlistInstanceEdit = {
   readonly quantity?: number
 }
 
+/** Material snapshot carried with a netlist batch so the review can match locally. */
+export type AssistantNetlistMaterial = {
+  readonly id: string
+  readonly fullName: string
+  readonly baseName?: string | null
+  readonly packageName?: string | null
+  readonly currentQuantity: number
+  readonly archivedAt?: string | null
+}
+
 export type AssistantNetlistBatch = {
   readonly kind: "netlist-candidates"
   readonly source: string | null
@@ -312,6 +328,8 @@ export type AssistantNetlistBatch = {
   }
   readonly warnings: readonly string[]
   readonly items: readonly AssistantNetlistCandidate[]
+  /** Optional inventory snapshot captured when the batch was built. */
+  readonly materials?: readonly AssistantNetlistMaterial[]
 }
 
 /** Batch payload of an approval: what the write would create, item by item. */

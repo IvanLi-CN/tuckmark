@@ -81,7 +81,11 @@ function createFixtures(): {
   return { material, line, demand }
 }
 
-async function renderDemand(demand: InventoryDemand, material: InventoryMaterial) {
+async function renderDemand(
+  demand: InventoryDemand,
+  material: InventoryMaterial,
+  additionalMaterials: InventoryMaterial[] = []
+) {
   document.body.innerHTML = '<div id="root"></div>'
   const rootElement = document.getElementById("root")
   if (!rootElement) {
@@ -94,7 +98,7 @@ async function renderDemand(demand: InventoryDemand, material: InventoryMaterial
         controller={
           {
             inventoryStoryState: {
-              materials: [material],
+              materials: [material, ...additionalMaterials],
               adjustments: [],
               demands: [demand],
             },
@@ -301,5 +305,58 @@ describe("WorkbenchInventoryDemands", () => {
       lines: Array<Record<string, unknown>>
     }
     expect(saved.lines[0]).not.toHaveProperty("packageName")
+  })
+
+  it("disables archived materials in the draft line selector while keeping a selected archived material visible", async () => {
+    const { demand, material, line } = createFixtures()
+    const archivedMaterial: InventoryMaterial = {
+      ...material,
+      id: "inventory-material-archived",
+      fullName: "ARCHIVED-PART",
+      archivedAt: "2026-07-21T00:00:00.000Z",
+    }
+    const draftDemand: InventoryDemand = {
+      ...demand,
+      status: "draft",
+      lines: [
+        { ...line, activeReservedQuantity: 0 },
+        {
+          ...line,
+          id: "demand-line-2",
+          materialId: archivedMaterial.id,
+          fullName: archivedMaterial.fullName,
+          packageName: archivedMaterial.packageName,
+          activeReservedQuantity: 0,
+        },
+      ],
+    }
+
+    await renderDemand(draftDemand, material, [archivedMaterial])
+
+    const activeSelect = document.querySelector<HTMLSelectElement>("#demand-line-material-0")
+    const archivedSelect = document.querySelector<HTMLSelectElement>("#demand-line-material-1")
+    if (!activeSelect || !archivedSelect) {
+      throw new Error("Missing demand line material selectors")
+    }
+    const activeOption = activeSelect.querySelector<HTMLOptionElement>(
+      `option[value="${material.id}"]`
+    )
+    const archivedOption = activeSelect.querySelector<HTMLOptionElement>(
+      `option[value="${archivedMaterial.id}"]`
+    )
+    if (!activeOption || !archivedOption) {
+      throw new Error("Missing demand line material options")
+    }
+    expect(activeOption.disabled).toBe(false)
+    expect(archivedOption.disabled).toBe(true)
+    expect(archivedOption.textContent).toContain("（已归档）")
+
+    expect(archivedSelect.value).toBe(archivedMaterial.id)
+    const selectedArchivedOption = archivedSelect.querySelector<HTMLOptionElement>(
+      `option[value="${archivedMaterial.id}"]`
+    )
+    expect(selectedArchivedOption).not.toBeNull()
+    expect(selectedArchivedOption?.disabled).toBe(true)
+    expect(selectedArchivedOption?.textContent).toContain("（已归档）")
   })
 })

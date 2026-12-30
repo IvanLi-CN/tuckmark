@@ -108,6 +108,12 @@ export function readInventoryImportSource(input: unknown): string | null {
   return (args && readText(args.source)) || null
 }
 
+/** Caller-chosen batch id so retries across fresh approvals stay idempotent. */
+export function readInventoryImportBatchId(input: unknown): string | null {
+  const args = asRecord(input)
+  return (args && readText(args.batchId)) || null
+}
+
 /** Turn the parsed items into the rows the approval card renders. */
 export function buildInventoryImportBatch(
   items: readonly InventoryImportItem[],
@@ -248,8 +254,10 @@ export async function runInventoryImport(
   save: (item: InventoryImportItem) => Promise<{ readonly id: string; readonly fullName: string }>,
   restock?: (
     item: InventoryImportItem,
-    material: { readonly id: string; readonly fullName: string }
-  ) => Promise<{ readonly id: string; readonly fullName: string }>
+    material: { readonly id: string; readonly fullName: string },
+    index: number
+  ) => Promise<{ readonly id: string; readonly fullName: string }>,
+  options?: { readonly batchId?: string | null }
 ): Promise<InventoryImportOutcome> {
   const batch = buildInventoryImportBatch(items, null)
   const byItem = verdictsByRow(batch.items, verdicts)
@@ -272,7 +280,9 @@ export async function runInventoryImport(
         }
         material = await save(item)
         const stored =
-          item.quantity === null || restock === undefined ? material : await restock(item, material)
+          item.quantity === null || restock === undefined
+            ? material
+            : await restock(item, material, index)
         saved.push({ id: stored.id, fullName: stored.fullName, quantity: item.quantity })
       } catch (error) {
         // A batch is not one transaction: the rows before this one are already
@@ -283,9 +293,12 @@ export async function runInventoryImport(
           material === undefined
             ? "本行未写入。"
             : `本行物料 ${material.id} 已保存，库存调整可能未生效；请先核对物料当前库存，重试该行时带上该物料 id。`
+        const batchHint = options?.batchId
+          ? `重试时请在同一批次标识 batchId=${options.batchId} 下提交，已生效的行会自动跳过。`
+          : ""
         throw new Error(
           `第 ${index + 1} 行「${row.label}」写入失败：${detail}。` +
-            `此前已写入 ${saved.length} 项，本批其余行未写入。${current}请核对物料列表后再决定是否重试。`
+            `此前已写入 ${saved.length} 项，本批其余行未写入。${current}请核对物料列表后再决定是否重试。${batchHint}`
         )
       }
     }

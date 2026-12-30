@@ -36,6 +36,7 @@ const STATUS_LABELS: Record<AssistantApproval["status"], string> = {
   failed: "执行失败",
   expired: "已过期",
   cancelled: "已取消",
+  retrying: "重试中",
 }
 
 const STATUS_VARIANTS: Record<
@@ -47,6 +48,7 @@ const STATUS_VARIANTS: Record<
   failed: "destructive",
   expired: "outline",
   cancelled: "outline",
+  retrying: "default",
 }
 
 function formatExpiry(value: number): string {

@@ -348,13 +348,21 @@ export const templateSchema = z
   .strict()
 export type TemplateDefinition = z.infer<typeof templateSchema>
 
-export const directCanvasSchema = z.object({
-  id: z.string().default("canvas"),
-  name: z.string().default("Canvas"),
-  width: z.number().positive(),
-  height: z.number().positive(),
-  elements: z.array(templateElementSchema),
-})
+/** Upper bounds for a canvas; keeps previews and saves bounded. */
+export const MAX_CANVAS_DIMENSION = 4096
+export const MAX_CANVAS_AREA = 16_000_000
+
+export const directCanvasSchema = z
+  .object({
+    id: z.string().default("canvas"),
+    name: z.string().default("Canvas"),
+    width: z.number().positive().max(MAX_CANVAS_DIMENSION),
+    height: z.number().positive().max(MAX_CANVAS_DIMENSION),
+    elements: z.array(templateElementSchema),
+  })
+  .refine((canvas) => canvas.width * canvas.height <= MAX_CANVAS_AREA, {
+    message: `Canvas area must not exceed ${MAX_CANVAS_AREA} square units.`,
+  })
 export type DirectCanvasDefinition = z.infer<typeof directCanvasSchema>
 
 export const previewSourceSchema = z.enum(["template", "canvas", "batch_row", "safe_text"])

@@ -82,6 +82,44 @@ describe("diagnostic sanitization", () => {
     expect(sanitizeDiagnosticText("/api/data/status")).toBe("/api/data/status")
   })
 
+  it("redacts file URLs in values, text, events and error descriptors", () => {
+    expect(sanitizeDiagnosticUrl("file:///Users/owner/secret/label.json?token=leak#frag")).toBe(
+      "[path]"
+    )
+    expect(sanitizeDiagnosticUrl("FILE:///home/owner/secret.txt")).toBe("[path]")
+    expect(sanitizeDiagnosticUrl("redirect file:///Users/owner/secret?token=leak")).toBe(
+      "redirect [path]"
+    )
+    const text = sanitizeDiagnosticText(
+      "read file:///Users/owner/secret/label.json, FILE:///home/owner/secret.txt and file:///C:/Users/owner/secret.csv"
+    )
+    expect(text).not.toContain("/Users")
+    expect(text).not.toContain("/home")
+    expect(text).not.toContain("file://")
+    expect(text).toContain("[path]")
+    expect(
+      sanitizeDiagnosticData({ path: "file:///Users/owner/secret.json", status: 200 })
+    ).toEqual({ path: "[path]", status: 200 })
+    expect(
+      describeDiagnosticError(new Error("failed to open file:///Users/owner/secret/label.json"))
+        .errorMessage
+    ).toBe("failed to open [path]")
+    const event = sanitizeDiagnosticEvent({
+      id: "file-url-event",
+      timestamp: "2026-12-17T00:00:00.000Z",
+      level: "warn",
+      scope: "api",
+      code: "api.request",
+      message: "failed file:///Users/owner/secret/label.json",
+      traceId: "file:///home/owner/secret/trace",
+      data: { path: "file:///srv/private/secret.json" },
+    })
+    expect(JSON.stringify(event)).not.toContain("file://")
+    expect(JSON.stringify(event)).not.toContain("/Users")
+    expect(JSON.stringify(event)).not.toContain("/home")
+    expect(JSON.stringify(event)).not.toContain("/srv")
+  })
+
   it("re-applies filters to persisted events before export", () => {
     const event: DiagnosticEvent = {
       id: "event-1",
