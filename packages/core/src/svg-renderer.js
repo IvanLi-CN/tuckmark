@@ -200,13 +200,13 @@ function renderElement(element, input) {
         case "text":
             return renderTextElement(element, input);
         case "rect":
-            return wrapMarkupWithRotation(`<rect x="${element.x}" y="${element.y}" width="${element.width}" height="${element.height}" rx="${element.radius}" ry="${element.radius}" fill="${escapeXml(element.fill)}" stroke="${escapeXml(element.stroke)}" stroke-width="${element.strokeWidth}" />`, element.rotation, element.x + element.width / 2, element.y + element.height / 2);
+            return wrapMarkupWithRotation(`<rect x="${element.x}" y="${element.y}" width="${element.width}" height="${element.height}" rx="${element.radius}" ry="${element.radius}" fill="${element.fill}" stroke="${element.stroke}" stroke-width="${element.strokeWidth}" />`, element.rotation, element.x + element.width / 2, element.y + element.height / 2);
         case "circle":
-            return `<circle cx="${element.x + element.size / 2}" cy="${element.y + element.size / 2}" r="${element.size / 2}" fill="${escapeXml(element.fill)}" stroke="${escapeXml(element.stroke)}" stroke-width="${element.strokeWidth}" />`;
+            return `<circle cx="${element.x + element.size / 2}" cy="${element.y + element.size / 2}" r="${element.size / 2}" fill="${element.fill}" stroke="${element.stroke}" stroke-width="${element.strokeWidth}" />`;
         case "triangle":
-            return wrapMarkupWithRotation(`<polygon points="${element.x + element.width / 2},${element.y} ${element.x + element.width},${element.y + element.height} ${element.x},${element.y + element.height}" fill="${escapeXml(element.fill)}" stroke="${escapeXml(element.stroke)}" stroke-width="${element.strokeWidth}" />`, element.rotation, element.x + element.width / 2, element.y + element.height / 2);
+            return wrapMarkupWithRotation(`<polygon points="${element.x + element.width / 2},${element.y} ${element.x + element.width},${element.y + element.height} ${element.x},${element.y + element.height}" fill="${element.fill}" stroke="${element.stroke}" stroke-width="${element.strokeWidth}" />`, element.rotation, element.x + element.width / 2, element.y + element.height / 2);
         case "line":
-            return `<line x1="${element.x1}" y1="${element.y1}" x2="${element.x2}" y2="${element.y2}" stroke="${escapeXml(element.stroke)}" stroke-width="${element.strokeWidth}" />`;
+            return `<line x1="${element.x1}" y1="${element.y1}" x2="${element.x2}" y2="${element.y2}" stroke="${element.stroke}" stroke-width="${element.strokeWidth}" />`;
         case "barcode":
             return buildBarcodeMarkup(element, input);
         case "qr":

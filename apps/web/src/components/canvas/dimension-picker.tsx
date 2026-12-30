@@ -13,7 +13,6 @@ type DimensionPickerProps = {
   value: CanvasDimension
   variant?: "panel" | "inline"
   warning?: string | null
-  validate?: (dimension: CanvasDimension) => string | null
   onCommit: (dimension: CanvasDimension) => void
 }
 
@@ -42,7 +41,6 @@ function DimensionPicker({
   value,
   variant = "panel",
   warning,
-  validate,
 }: DimensionPickerProps) {
   const [widthText, setWidthText] = React.useState(String(value.width))
   const [heightText, setHeightText] = React.useState(String(value.height))
@@ -103,11 +101,6 @@ function DimensionPicker({
         setError("宽高必须是正整数毫米。")
         return false
       }
-      const validationError = validate?.({ width, height }) ?? null
-      if (validationError) {
-        setError(validationError)
-        return false
-      }
 
       setError(null)
       if (width !== value.width || height !== value.height) {
@@ -115,16 +108,11 @@ function DimensionPicker({
       }
       return true
     },
-    [heightText, onCommit, validate, value.height, value.width, widthText]
+    [heightText, onCommit, value.height, value.width, widthText]
   )
 
   const selectOption = React.useCallback(
     (option: CanvasDimension) => {
-      const validationError = validate?.(option) ?? null
-      if (validationError) {
-        setError(validationError)
-        return
-      }
       const nextWidthText = String(option.width)
       const nextHeightText = String(option.height)
       setWidthText(nextWidthText)
@@ -133,7 +121,7 @@ function DimensionPicker({
       onCommit(option)
       setOpen(false)
     },
-    [onCommit, validate]
+    [onCommit]
   )
 
   React.useEffect(() => {

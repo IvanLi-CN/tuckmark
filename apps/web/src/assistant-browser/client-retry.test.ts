@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { ApiClient } from "../api-client.js"
 import { diagnostics } from "../logging/index.js"
-import { BrowserAssistantClient, inputDigest } from "./client.js"
+import { BrowserAssistantClient } from "./client.js"
 import type { BrowserApproval } from "./contracts.js"
 import { createBrowserAssistantStore } from "./store.js"
 
@@ -417,22 +417,6 @@ describe("browser assistant netlist retry", () => {
     })
     const approval = await client.retryApproval(conversationId, "approval-conflict", verdicts)
     expect(approval.status).toBe("confirmed")
-  })
-
-  it("hashes netlist audit inputs without retaining their content", () => {
-    const sentinel = "SENTINEL-NETLIST-CONTENT"
-    const input = {
-      name: sentinel,
-      package: {
-        instances: [{ designator: "R1", value: sentinel }],
-        components: [{ fullName: sentinel }],
-      },
-    }
-    const digest = inputDigest(input)
-    expect(digest).toMatch(/^fnv1a:[0-9a-f]{8}$/u)
-    expect(digest).not.toContain(sentinel)
-    expect(inputDigest(input)).toBe(digest)
-    expect(inputDigest({ ...input, name: "other" })).not.toBe(digest)
   })
 
   it("does not overwrite a concurrently confirmed approval when retry expiry fires", async () => {

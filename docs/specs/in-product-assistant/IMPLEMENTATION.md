@@ -55,7 +55,7 @@ Commands run in this worktree:
 
 ```sh
 cd apps/web && bunx vitest run
-# 74 files, 749 tests passed
+# 73 files, 738 tests passed
 
 cd apps/web && bunx vitest run src/assistant-browser/store.test.ts
 # 6 tests passed
@@ -76,7 +76,7 @@ cd apps/web && bunx tsc --noEmit -p tsconfig.json
 # passed (with generated detonger-wasm status stub in this worktree)
 
 bun run --filter @tuckmark/server test
-# 9 files, 98 tests passed
+# 9 files, 94 tests passed
 
 bun run --filter @tuckmark/server typecheck
 # passed

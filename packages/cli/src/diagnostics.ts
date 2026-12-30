@@ -16,11 +16,9 @@ import {
   isDiagnosticLevel,
   parseDiagnosticEvent,
   sanitizeDiagnosticEvent,
-  sanitizeDiagnosticKey,
   sanitizeDiagnosticText,
-  sanitizeDiagnosticUrl,
 } from "@tuckmark/core"
-import { Unzip, UnzipInflate, UnzipPassThrough, unzipSync } from "fflate"
+import { unzipSync } from "fflate"
 
 export const DIAGNOSTICS_CLI_MAX_INPUT_BYTES = 50 * 1024 * 1024
 export const DIAGNOSTICS_CLI_MAX_MEMBER_BYTES = 20 * 1024 * 1024
@@ -201,41 +199,6 @@ function isPlainObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-/** Recursively redact credentials, paths and denied keys in untrusted JSON metadata. */
-function sanitizeDiagnosticsJson(value: unknown): unknown {
-  if (typeof value === "string") {
-    return /^(?:[a-z][a-z0-9+.-]*:\/\/|\/)/iu.test(value)
-      ? sanitizeDiagnosticText(sanitizeDiagnosticUrl(value))
-      : sanitizeDiagnosticText(value)
-  }
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : undefined
-  }
-  if (typeof value === "boolean" || value === null) {
-    return value
-  }
-  if (Array.isArray(value)) {
-    return value
-      .map((entry) => sanitizeDiagnosticsJson(entry))
-      .filter((entry) => entry !== undefined)
-  }
-  if (isPlainObject(value)) {
-    const result: JsonObject = {}
-    for (const [rawKey, rawValue] of Object.entries(value)) {
-      const key = sanitizeDiagnosticKey(rawKey)
-      if (key === null) {
-        continue
-      }
-      const sanitized = sanitizeDiagnosticsJson(rawValue)
-      if (sanitized !== undefined) {
-        result[key] = sanitized
-      }
-    }
-    return result
-  }
-  return undefined
-}
-
 function errorDetail(error: unknown): string {
   if (error instanceof Error && error.message.trim().length > 0) {
     return error.message.trim()
@@ -369,122 +332,6 @@ function compareDiagnosticEvents(left: DiagnosticEvent, right: DiagnosticEvent):
   return compareStrings(left.timestamp, right.timestamp) || compareStrings(left.id, right.id)
 }
 
-function zipSizeLimitError(): DiagnosticsCliError {
-  return new DiagnosticsCliError(
-    `Diagnostics bundle is too large: selected members exceed the ${DIAGNOSTICS_CLI_MAX_MEMBER_BYTES / (1024 * 1024)} MB limit.`
-  )
-}
-
-/**
- * Validate the central directory and collect declared selected-member sizes
- * without extracting anything. Extraction uses streaming output limits instead
- * of trusting these sizes.
- */
-function readSelectedZipDeclaredSizes(bytes: Uint8Array): Map<string, number> {
-  const declaredSizes = new Map<string, number>()
-  let selectedBytes = 0
-  try {
-    unzipSync(bytes, {
-      filter: (file) => {
-        if (!DIAGNOSTICS_SELECTED_ZIP_MEMBERS.has(file.name)) {
-          return false
-        }
-        if (!Number.isFinite(file.originalSize) || file.originalSize < 0) {
-          throw new DiagnosticsCliError(
-            `Invalid diagnostics bundle ZIP: member ${file.name} has an invalid size.`
-          )
-        }
-        selectedBytes += file.originalSize
-        if (selectedBytes > DIAGNOSTICS_CLI_MAX_MEMBER_BYTES) {
-          throw zipSizeLimitError()
-        }
-        declaredSizes.set(file.name, file.originalSize)
-        return false
-      },
-    })
-  } catch (error) {
-    if (error instanceof DiagnosticsCliError) {
-      throw error
-    }
-    throw new DiagnosticsCliError(`Invalid diagnostics bundle ZIP: ${errorDetail(error)}`)
-  }
-  return declaredSizes
-}
-
-function extractSelectedZipMembers(
-  bytes: Uint8Array,
-  declaredSizes: ReadonlyMap<string, number>
-): Record<string, Uint8Array> {
-  const files: Record<string, Uint8Array> = {}
-  let actualBytes = 0
-  let failure: DiagnosticsCliError | null = null
-  const unzip = new Unzip()
-  unzip.register(UnzipPassThrough)
-  unzip.register(UnzipInflate)
-  unzip.onfile = (file) => {
-    if (failure !== null || !DIAGNOSTICS_SELECTED_ZIP_MEMBERS.has(file.name)) {
-      return
-    }
-    const declaredSize = declaredSizes.get(file.name)
-    if (declaredSize === undefined) {
-      failure = new DiagnosticsCliError(
-        `Invalid diagnostics bundle ZIP: member ${file.name} is missing from the central directory.`
-      )
-      return
-    }
-    const chunks: Uint8Array[] = []
-    let fileBytes = 0
-    file.ondata = (error, chunk, final) => {
-      if (failure !== null) {
-        return
-      }
-      if (error) {
-        failure = new DiagnosticsCliError(`Invalid diagnostics bundle ZIP: ${errorDetail(error)}`)
-        return
-      }
-      fileBytes += chunk.length
-      actualBytes += chunk.length
-      if (actualBytes > DIAGNOSTICS_CLI_MAX_MEMBER_BYTES) {
-        failure = zipSizeLimitError()
-        file.terminate()
-        return
-      }
-      if (chunk.length > 0) {
-        chunks.push(chunk)
-      }
-      if (!final) {
-        return
-      }
-      if (fileBytes !== declaredSize) {
-        failure = new DiagnosticsCliError(
-          `Invalid diagnostics bundle ZIP: member ${file.name} size does not match its central directory entry.`
-        )
-        return
-      }
-      const merged = new Uint8Array(fileBytes)
-      let offset = 0
-      for (const part of chunks) {
-        merged.set(part, offset)
-        offset += part.length
-      }
-      files[file.name] = merged
-    }
-    file.start()
-  }
-  try {
-    unzip.push(bytes, true)
-  } catch (error) {
-    if (error instanceof DiagnosticsCliError) {
-      throw error
-    }
-    throw new DiagnosticsCliError(`Invalid diagnostics bundle ZIP: ${errorDetail(error)}`)
-  }
-  if (failure !== null) {
-    throw failure
-  }
-  return files
-}
-
 function finalizeLoaded(input: {
   kind: DiagnosticsInputKind
   filePath: string
@@ -521,8 +368,34 @@ function finalizeLoaded(input: {
 }
 
 function loadZipBundle(bytes: Uint8Array, filePath: string): LoadedDiagnostics {
-  const declaredSizes = readSelectedZipDeclaredSizes(bytes)
-  const files = extractSelectedZipMembers(bytes, declaredSizes)
+  let selectedBytes = 0
+  let files: Record<string, Uint8Array>
+  try {
+    files = unzipSync(bytes, {
+      filter: (file) => {
+        if (!DIAGNOSTICS_SELECTED_ZIP_MEMBERS.has(file.name)) {
+          return false
+        }
+        if (!Number.isFinite(file.originalSize) || file.originalSize < 0) {
+          throw new DiagnosticsCliError(
+            `Invalid diagnostics bundle ZIP: member ${file.name} has an invalid size.`
+          )
+        }
+        selectedBytes += file.originalSize
+        if (selectedBytes > DIAGNOSTICS_CLI_MAX_MEMBER_BYTES) {
+          throw new DiagnosticsCliError(
+            `Diagnostics bundle is too large: selected members exceed the ${DIAGNOSTICS_CLI_MAX_MEMBER_BYTES / (1024 * 1024)} MB limit.`
+          )
+        }
+        return true
+      },
+    })
+  } catch (error) {
+    if (error instanceof DiagnosticsCliError) {
+      throw error
+    }
+    throw new DiagnosticsCliError(`Invalid diagnostics bundle ZIP: ${errorDetail(error)}`)
+  }
 
   const manifestBytes = files[DIAGNOSTICS_MANIFEST_FILE]
   if (!manifestBytes) {
@@ -537,7 +410,7 @@ function loadZipBundle(bytes: Uint8Array, filePath: string): LoadedDiagnostics {
       `Invalid ${DIAGNOSTICS_MANIFEST_FILE}: schema must be "${DIAGNOSTICS_BUNDLE_SCHEMA}".`
     )
   }
-  const manifest = sanitizeDiagnosticsJson(manifestRecord) as DiagnosticsManifest
+  const manifest = manifestRecord as DiagnosticsManifest
 
   const environmentBytes = files[DIAGNOSTICS_ENVIRONMENT_FILE]
   if (!environmentBytes) {
@@ -552,7 +425,7 @@ function loadZipBundle(bytes: Uint8Array, filePath: string): LoadedDiagnostics {
       `Invalid ${DIAGNOSTICS_ENVIRONMENT_FILE}: schema must be "${DIAGNOSTICS_ENVIRONMENT_SCHEMA}".`
     )
   }
-  const environment = sanitizeDiagnosticsJson(environmentRecord) as DiagnosticsEnvironment
+  const environment = environmentRecord as DiagnosticsEnvironment
 
   const eventBytes = files[DIAGNOSTICS_EVENTS_FILE]
   if (!eventBytes) {
@@ -679,7 +552,7 @@ function projectManifest(manifest: DiagnosticsManifest | null): DiagnosticsSumma
         maxBytes: readNumber(retentionRecord, "maxBytes"),
       }
     : null
-  return sanitizeDiagnosticsJson({
+  return {
     schema: manifest.schema,
     createdAt: readString(manifest, "createdAt"),
     appVersion: readString(manifest, "appVersion"),
@@ -694,7 +567,7 @@ function projectManifest(manifest: DiagnosticsManifest | null): DiagnosticsSumma
     newestEventAt: readString(manifest, "newestEventAt"),
     persistence,
     retention,
-  }) as DiagnosticsSummaryManifest
+  }
 }
 
 function projectEnvironment(
@@ -703,7 +576,7 @@ function projectEnvironment(
   if (!environment) {
     return null
   }
-  return sanitizeDiagnosticsJson({
+  return {
     schema: environment.schema,
     capturedAt: readString(environment, "capturedAt"),
     appVersion: readString(environment, "appVersion"),
@@ -716,7 +589,7 @@ function projectEnvironment(
     platform: readString(environment, "platform"),
     online: readBoolean(environment, "online"),
     displayMode: readString(environment, "displayMode"),
-  }) as DiagnosticsSummaryEnvironment
+  }
 }
 
 function countByLevel(events: readonly DiagnosticEvent[]): Record<DiagnosticLevel, number> {
@@ -1088,8 +961,8 @@ export function buildDiagnosticsManifestOutput(
   return {
     schema: MANIFEST_SCHEMA,
     source: { kind: loaded.kind },
-    manifest: sanitizeDiagnosticsJson(loaded.manifest) as DiagnosticsManifest,
-    environment: sanitizeDiagnosticsJson(loaded.environment) as DiagnosticsEnvironment,
+    manifest: loaded.manifest,
+    environment: loaded.environment,
   }
 }
 

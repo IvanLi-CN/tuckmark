@@ -25,12 +25,12 @@
   - `REQ-NETLIST-012`：部分覆盖。候选审核卡提供“生成需求草稿”与“写入库存物料”两个独立动作，单次审批只执行所选动作；生成草稿按精确 `fullName` 绑定 existing、其余保留 unresolved，默认 `buildQuantity=1`、`baseQuantity=候选数量`；助手 `inventory_create_demand_draft` 支持 `demandId` 更新 draft；网表审核每次审批新建需求草稿，重试时按审批 idempotencyKey 复用同一草稿，不按名称/来源覆盖既有草稿；不激活、不预留、不自动创建物料。
 - Verification commands:
   - `bun run --filter @tuckmark/core typecheck && bun run --filter @tuckmark/core test -- src/netlist-candidates.test.ts` → 10 tests passed
-  - `bun run --filter @tuckmark/core test` → 165 tests passed, 1 skipped
+  - `bun run --filter @tuckmark/core test` → 158 tests passed, 1 skipped
   - `bun run --filter @tuckmark/web typecheck` → passed
-  - `bunx vitest run src/assistant-browser/attachments.test.ts src/assistant-browser/attachments-pdf.test.ts src/assistant-browser/netlist-approval.test.ts src/assistant-netlist-approval.test.tsx src/components/ui/combobox.test.tsx` → 85 tests passed
+  - `bunx vitest run src/assistant-browser/attachments.test.ts src/assistant-browser/attachments-pdf.test.ts src/assistant-browser/netlist-approval.test.ts src/assistant-netlist-approval.test.tsx src/components/ui/combobox.test.tsx` → 84 tests passed
   - `bunx vitest run src/assistant-approval-card.test.tsx src/assistant-panel.test.tsx` → 47 tests passed
   - `bun run --filter @tuckmark/web test -- src/assistant-browser/attachments.test.ts src/assistant-browser/tools.test.ts src/assistant-browser/netlist-approval.test.ts src/assistant-approval-card.test.tsx` → 通过
-  - `bun run --filter @tuckmark/web test` → 749 tests passed
+  - `bun run --filter @tuckmark/web test` → 738 tests passed
   - `bun run --filter @tuckmark/web build:storybook` → 构建成功（含 Netlist candidate review 故事）
 - Rollout facts:
   - 附件白名单包含 `.net`、`.enet`、`.cir`、`.sp`、`.spice`、`.xml`、`.json`、`.txt`、`.csv`、`.tsv`、`.xlsx`、`.xlsm`、`.pdf`、`.png`、`.jpg`、`.jpeg`、`.webp`、`.gif`；`.enet` 解析 EasyEDA `components[].props`，按值/封装/精度/耐压/功率/温漂/介质等参数归一化合并，名称使用斜杠分隔关键参数。

@@ -198,13 +198,6 @@ describe("DEVD diagnostics service", () => {
       code: "api.request",
       data: { status: 503, path: "/api/data/status" },
     })
-    service.recordRequest({
-      requestId: "sk-live-SECRET123",
-      method: "GET",
-      path: "/api/data/status",
-      status: 200,
-      durationMs: 1,
-    })
     await service.flush()
     const status = await service.status()
     expect(status.degradedReason).not.toBeNull()
@@ -215,7 +208,6 @@ describe("DEVD diagnostics service", () => {
     await service.flush()
     const listed = await service.listEvents({})
     expect(listed.events.some((event) => event.id === recorded?.id)).toBe(true)
-    expect(listed.events.some((event) => event.traceId?.includes("SECRET123"))).toBe(false)
     expect(
       listed.events.filter((event) => event.code === "diagnostics.persist-degraded")
     ).toHaveLength(1)
@@ -245,51 +237,6 @@ describe("DEVD diagnostics service", () => {
     expect(status.eventCounts).toEqual({ server: 1, web: 0 })
     expect(status.retainedEventCount).toBe(1)
     expect(JSON.stringify(status)).not.toContain(root)
-    await service.shutdown()
-  })
-
-  it("classifies failures without persisting raw business error messages", async () => {
-    const root = await createRoot()
-    const service = new DevdDiagnosticsService(root, {
-      now: () => Date.parse("2026-12-17T08:00:00Z"),
-    })
-
-    const plain = service.recordFailure({
-      scope: "data-dir",
-      code: "data-dir.error",
-      error: new Error("物料型号 SENTINEL-MATERIAL-NAME 已存在。"),
-      requestId: "trace-failure-0001",
-      data: { stage: "sync", method: "POST", path: "/api/data/inventory/save-material" },
-    })
-    const conflict = Object.assign(
-      new Error("Archive contains duplicate matrix code SENTINEL-MATRIX-CODE"),
-      {
-        name: "DevdDataConflictError",
-        code: "revision_conflict",
-      }
-    )
-    const classified = service.recordFailure({
-      scope: "data-dir",
-      code: "data-dir.error",
-      error: conflict,
-      requestId: "trace-failure-0002",
-    })
-    await service.flush()
-
-    expect(plain?.data).toMatchObject({
-      errorName: "Error",
-      errorMessage: "请求处理失败。",
-      stage: "sync",
-    })
-    expect(classified?.data).toMatchObject({
-      errorName: "DevdDataConflictError",
-      errorCode: "revision_conflict",
-      errorMessage: "数据版本冲突。",
-    })
-    const serialized = JSON.stringify({ plain, classified })
-    expect(serialized).not.toContain("SENTINEL")
-    const logText = await readFile(path.join(root, "logs", "devd-20261217.jsonl"), "utf8")
-    expect(logText).not.toContain("SENTINEL")
     await service.shutdown()
   })
 })

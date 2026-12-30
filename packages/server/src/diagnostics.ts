@@ -28,8 +28,6 @@ import {
 
 const MEMORY_CAPACITY = 2_000
 const SEEN_WEB_EVENT_CAPACITY = 20_000
-const MAX_SEGMENTS_PER_DAY = 20
-const MAX_EVENT_SCAN_BYTES = 32 * 1024 * 1024
 
 export type DevdDiagnosticsServiceOptions = {
   now?: () => number
@@ -184,7 +182,7 @@ export class DevdDiagnosticsService {
 
   /** Classified failure with a sanitized name, code and message only. */
   recordFailure(input: DevdDiagnosticsFailureInput): DiagnosticEvent | null {
-    const descriptor = describeServerFailure(input.error)
+    const descriptor = describeDiagnosticError(input.error)
     const event = this.record({
       level: input.level ?? "warn",
       scope: input.scope,
@@ -192,10 +190,10 @@ export class DevdDiagnosticsService {
       message: input.message ?? "请求处理失败。",
       traceId: input.requestId ?? null,
       data: {
-        ...sanitizeDiagnosticData(input.data),
         errorName: descriptor.errorName,
         ...(descriptor.errorCode === null ? {} : { errorCode: descriptor.errorCode }),
         errorMessage: descriptor.errorMessage,
+        ...sanitizeDiagnosticData(input.data),
       },
     })
     if (event?.level === "error") {
@@ -248,48 +246,14 @@ export class DevdDiagnosticsService {
       if (sourceFilter !== "all" && source !== sourceFilter) {
         continue
       }
-      // Memory rows bypass the disk writer's sanitization, so re-sanitize
-      // before returning them through the API.
-      merged.set(event.id, sanitizeDiagnosticEvent(event))
+      merged.set(event.id, event)
     }
-    const files = (
-      await Promise.all(
-        (
-          await this.listLogFiles()
-        ).map(async ({ name }) => {
-          const info = await stat(path.join(this.logsDirectory, name)).catch(() => null)
-          if (!info) return null
-          return { name, size: info.size, mtimeMs: info.mtimeMs }
-        })
-      )
-    )
-      .filter((file): file is { name: string; size: number; mtimeMs: number } => file !== null)
-      .sort((left, right) => {
-        const byMtime = right.mtimeMs - left.mtimeMs
-        if (byMtime !== 0) return byMtime
-        const leftDescriptor = parseDiagnosticLogFileName(left.name)
-        const rightDescriptor = parseDiagnosticLogFileName(right.name)
-        if (!leftDescriptor || !rightDescriptor) return 0
-        return (
-          rightDescriptor.dateStamp.localeCompare(leftDescriptor.dateStamp) ||
-          rightDescriptor.segment - leftDescriptor.segment ||
-          rightDescriptor.source.localeCompare(leftDescriptor.source)
-        )
-      })
-    let scannedBytes = 0
-    let scanTruncated = false
-    for (const { name, size } of files) {
+    for (const { name } of await this.listLogFiles()) {
       const descriptor = parseDiagnosticLogFileName(name)
       if (sourceFilter !== "all" && descriptor?.source !== sourceFilter) {
         continue
       }
-      const filePath = path.join(this.logsDirectory, name)
-      if (scannedBytes + size > MAX_EVENT_SCAN_BYTES) {
-        scanTruncated = true
-        break
-      }
-      scannedBytes += size
-      const content = await readFile(filePath, "utf8").catch(() => "")
+      const content = await readFile(path.join(this.logsDirectory, name), "utf8").catch(() => "")
       for (const line of content.split("\n")) {
         const trimmed = line.trim()
         if (trimmed.length === 0) {
@@ -313,7 +277,7 @@ export class DevdDiagnosticsService {
         (left, right) =>
           left.timestamp.localeCompare(right.timestamp) || left.id.localeCompare(right.id)
       )
-    const truncated = filtered.length > limit || scanTruncated
+    const truncated = filtered.length > limit
     return {
       events: truncated ? filtered.slice(filtered.length - limit) : filtered,
       total: filtered.length,
@@ -460,7 +424,7 @@ export class DevdDiagnosticsService {
     date: Date,
     incomingBytes: number
   ): Promise<string> {
-    for (let segment = 0; segment < MAX_SEGMENTS_PER_DAY; segment += 1) {
+    for (let segment = 0; segment < 1_000; segment += 1) {
       const filePath = path.join(this.logsDirectory, diagnosticLogFileName(source, date, segment))
       const info = await stat(filePath).catch((error: unknown) => {
         if (isMissingFile(error)) {
@@ -559,113 +523,4 @@ function isMissingFile(error: unknown): boolean {
     "code" in error &&
     (error as NodeJS.ErrnoException).code === "ENOENT"
   )
-}
-
-const SAFE_ERROR_NAMES: Readonly<Record<string, true>> = {
-  Error: true,
-  TypeError: true,
-  RangeError: true,
-  SyntaxError: true,
-  ReferenceError: true,
-  EvalError: true,
-  URIError: true,
-  AbortError: true,
-  TimeoutError: true,
-  PayloadTooLargeError: true,
-  ZodError: true,
-  DevdDataConflictError: true,
-  DevdDataNotFoundError: true,
-  DevdDataUnavailableError: true,
-}
-
-const SAFE_ERROR_CODES: Readonly<Record<string, true>> = {
-  revision_conflict: true,
-  not_found: true,
-  data_directory_unavailable: true,
-  ENOENT: true,
-  EACCES: true,
-  EPERM: true,
-  ENOSPC: true,
-  EROFS: true,
-  EEXIST: true,
-  ENOTDIR: true,
-  EISDIR: true,
-  EMFILE: true,
-  ENFILE: true,
-  EIO: true,
-  EINVAL: true,
-  ETIMEDOUT: true,
-  ECONNREFUSED: true,
-  ECONNRESET: true,
-  ENOTFOUND: true,
-}
-
-function safeErrorToken(value: unknown, allowed: Readonly<Record<string, true>>): string | null {
-  return typeof value === "string" && Object.hasOwn(allowed, value) ? value : null
-}
-
-function safeFailureMessage(errorName: string, errorCode: string | null): string {
-  switch (errorCode) {
-    case "revision_conflict":
-      return "数据版本冲突。"
-    case "not_found":
-      return "请求的资源不存在。"
-    case "data_directory_unavailable":
-      return "数据目录不可用。"
-    case "ENOENT":
-      return "文件不存在。"
-    case "EACCES":
-    case "EPERM":
-      return "文件访问被拒绝。"
-    case "ENOSPC":
-      return "磁盘空间不足。"
-    case "EROFS":
-      return "文件系统只读。"
-  }
-  switch (errorName) {
-    case "DevdDataConflictError":
-      return "数据版本冲突。"
-    case "DevdDataNotFoundError":
-      return "请求的资源不存在。"
-    case "DevdDataUnavailableError":
-      return "数据目录不可用。"
-    case "SyntaxError":
-      return "请求格式无效。"
-    case "ZodError":
-      return "请求校验失败。"
-    default:
-      return "请求处理失败。"
-  }
-}
-
-/**
- * Server handler failures can carry business names, matrix codes or archive
- * content in their messages. Persist only a bounded class name, machine code
- * and a fixed generic classification message; never the raw message.
- */
-function describeServerFailure(error: unknown): {
-  errorName: string
-  errorCode: string | null
-  errorMessage: string
-} {
-  if (error instanceof Error) {
-    const constructorName = safeErrorToken(error.constructor?.name, SAFE_ERROR_NAMES)
-    const declaredName = safeErrorToken(error.name, SAFE_ERROR_NAMES)
-    const errorName =
-      declaredName !== null && (declaredName !== "Error" || constructorName === null)
-        ? declaredName
-        : (constructorName ?? declaredName ?? "Error")
-    const rawCode = "code" in error ? error.code : null
-    const errorCode = safeErrorToken(rawCode, SAFE_ERROR_CODES)
-    return {
-      errorName,
-      errorCode,
-      errorMessage: safeFailureMessage(errorName, errorCode),
-    }
-  }
-  return {
-    errorName: "UnknownError",
-    errorCode: null,
-    errorMessage: "请求处理失败。",
-  }
 }

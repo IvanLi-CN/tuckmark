@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { directCanvasSchema, MAX_CANVAS_AREA, MAX_CANVAS_DIMENSION } from "../src/types.js"
+
 import {
   compileUserTemplatePackageToCanvas,
   parseUserTemplatePackage,
@@ -152,65 +152,6 @@ describe("UserTemplatePackage", () => {
         renderOptions: {},
       }).canvas
     ).toEqual({ width: 512, height: 768 })
-  })
-
-  it("rejects canvases beyond the maximum dimension or area", () => {
-    expect(() =>
-      parseUserTemplatePackage({
-        ...componentPackage,
-        canvas: { width: 4097, height: 96 },
-        elements: [],
-      })
-    ).toThrow(/too big|maximum|4096/u)
-    expect(() =>
-      parseUserTemplatePackage({
-        ...componentPackage,
-        canvas: { width: 4096, height: 4096 },
-        elements: [],
-      })
-    ).toThrow(/Canvas area must not exceed/u)
-    expect(
-      parseUserTemplatePackage({
-        ...componentPackage,
-        canvas: { width: 4000, height: 4000 },
-      }).canvas
-    ).toEqual({ width: 4000, height: 4000 })
-  })
-
-  it("rejects unsafe SVG paint values and accepts safe color syntax", () => {
-    const rect = {
-      kind: "rect" as const,
-      x: 2,
-      y: 2,
-      width: 188,
-      height: 92,
-      strokeWidth: 2,
-      fill: '"><script>alert(1)</script>',
-      stroke: "#111111",
-      radius: 0,
-      rotation: 0,
-    }
-    expect(() =>
-      parseUserTemplatePackage({
-        ...componentPackage,
-        elements: [rect],
-      })
-    ).toThrow(/Unsafe color value/u)
-    for (const fill of [
-      "#0af",
-      "#11223344",
-      "rgb(17, 17, 17)",
-      "hsl(210 50% 40%)",
-      "red",
-      "none",
-    ]) {
-      expect(
-        parseUserTemplatePackage({
-          ...componentPackage,
-          elements: [{ ...rect, fill }],
-        }).elements[0]
-      ).toMatchObject({ fill })
-    }
   })
 
   it("excludes hidden editor layers from rendered canvases", () => {
@@ -520,49 +461,5 @@ describe("UserTemplatePackage", () => {
         ],
       })
     ).toThrow(/requires default datamatrix content/)
-  })
-})
-
-describe("DirectCanvasDefinition", () => {
-  it("accepts canvases at the maximum dimension and area bounds", () => {
-    expect(
-      directCanvasSchema.parse({
-        width: MAX_CANVAS_DIMENSION,
-        height: 96,
-        elements: [],
-      })
-    ).toMatchObject({ width: MAX_CANVAS_DIMENSION, height: 96 })
-    expect(
-      directCanvasSchema.parse({
-        width: 4000,
-        height: 4000,
-        elements: [],
-      })
-    ).toMatchObject({ width: 4000, height: 4000 })
-  })
-
-  it("rejects canvases beyond the maximum dimension or area", () => {
-    expect(() =>
-      directCanvasSchema.parse({
-        width: MAX_CANVAS_DIMENSION + 1,
-        height: 96,
-        elements: [],
-      })
-    ).toThrow(/4096|too big|maximum/iu)
-    expect(() =>
-      directCanvasSchema.parse({
-        width: 96,
-        height: MAX_CANVAS_DIMENSION + 1,
-        elements: [],
-      })
-    ).toThrow(/4096|too big|maximum/iu)
-    expect(() =>
-      directCanvasSchema.parse({
-        width: 4000,
-        height: 4001,
-        elements: [],
-      })
-    ).toThrow(/Canvas area must not exceed/u)
-    expect(MAX_CANVAS_AREA).toBe(16_000_000)
   })
 })

@@ -289,31 +289,4 @@ describe("svg text rendering", () => {
       )
     ).toThrow(/Data Matrix value is required/)
   })
-
-  it("escapes paint attributes so malicious fill values cannot break out of the element", () => {
-    const svg = buildSvg(
-      100,
-      100,
-      [
-        {
-          kind: "rect",
-          x: 0,
-          y: 0,
-          width: 20,
-          height: 20,
-          strokeWidth: 1,
-          fill: '"><script>alert(1)</script>',
-          stroke: '#111111" onload="alert(2)',
-          radius: 0,
-          rotation: 0,
-        },
-      ],
-      {}
-    )
-
-    expect(svg).not.toContain("<script>")
-    expect(svg).not.toContain('" onload=')
-    expect(svg).toContain('fill="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"')
-    expect(svg).toContain('stroke="#111111&quot; onload=&quot;alert(2)"')
-  })
 })

@@ -47,8 +47,6 @@ import {
   DEFAULT_TEXT_VERTICAL_ALIGN,
   encodeDataMatrix,
   getTextFontFamilyStack,
-  MAX_CANVAS_AREA,
-  MAX_CANVAS_DIMENSION,
   normalizeTextLineHeight,
   resolveTextAxisFit,
   resolveTextLayout,
@@ -2101,23 +2099,6 @@ function getPrintTargetWidth(controller: WorkbenchController): number {
 function getCanvasCapabilityWarning(draft: CanvasDraftDocument, controller: WorkbenchController) {
   const targetWidth = getPrintTargetWidth(controller)
   return getCanvasDimensionCapabilityMessage(draft, targetWidth)
-}
-
-function getCanvasLimitValidationError(
-  dimension: CanvasDimension,
-  printerDpi: number
-): string | null {
-  const dotsPerMillimeter = printerDpi / 25.4
-  const widthDots = Math.round(dimension.width * dotsPerMillimeter)
-  const heightDots = Math.round(dimension.height * dotsPerMillimeter)
-  if (
-    widthDots > MAX_CANVAS_DIMENSION ||
-    heightDots > MAX_CANVAS_DIMENSION ||
-    widthDots * heightDots > MAX_CANVAS_AREA
-  ) {
-    return `标签尺寸过大：在 ${printerDpi} DPI 下为 ${widthDots} × ${heightDots} dots，超过画布上限（单边 ${MAX_CANVAS_DIMENSION}、面积 ${MAX_CANVAS_AREA}）。`
-  }
-  return null
 }
 
 function getVisibleGridBounds(
@@ -7494,13 +7475,6 @@ export function CanvasWorkspace({
                 disabled={interactionLocked}
                 options={dimensionOptions}
                 value={{ width: state.draft.width, height: state.draft.height }}
-                warning={getCanvasLimitValidationError(
-                  { width: state.draft.width, height: state.draft.height },
-                  controller.renderOptions.printerDpi
-                )}
-                validate={(dimension) =>
-                  getCanvasLimitValidationError(dimension, controller.renderOptions.printerDpi)
-                }
                 onCommit={(dimension) =>
                   setState((current) =>
                     resizeCanvasDraft(

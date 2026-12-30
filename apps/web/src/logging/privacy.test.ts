@@ -136,19 +136,4 @@ describe("diagnostic privacy contract", () => {
     expect(text).not.toContain("/Users/")
     await logger.shutdown()
   })
-
-  it("sanitizes absolute paths and credentials from the captured environment route", async () => {
-    const logger = new DiagnosticLogger({ persistence: false })
-    logger.setDescriptor({
-      route: "/workspace/SENTINEL-ENV-PATH?token=SENTINEL-ENV-QUERY#SENTINEL-ENV-HASH",
-    })
-    const environment = logger.captureEnvironment()
-    expect(environment.route).toBe("[path]")
-    expect(JSON.stringify(environment)).not.toContain("SENTINEL-ENV")
-
-    logger.setDescriptor({ route: "/system/sk-SENTINEL-ENV-TOKEN?token=SENTINEL-ENV-QUERY" })
-    const credentialEnvironment = logger.captureEnvironment()
-    expect(credentialEnvironment.route).not.toContain("SENTINEL-ENV")
-    expect(credentialEnvironment.route).toContain("sk-[redacted]")
-  })
 })

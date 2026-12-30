@@ -169,6 +169,8 @@ export class DiagnosticLogger {
   private readonly listeners = new Set<() => void>()
   private readonly sessionId: string
   private descriptor: DiagnosticRuntimeDescriptor = DEFAULT_DESCRIPTOR
+  private persistedLastError: DiagnosticEvent | null = null
+  private persistedCount = 0
   private started: Promise<void> | null = null
   private degradedNoticeEmitted = false
   private traceCounter = 0
@@ -215,8 +217,7 @@ export class DiagnosticLogger {
     }
     const events = this.ring.list()
     const lastMemoryError = [...events].reverse().find((event) => event.level === "error") ?? null
-    const sinkStats = this.sink?.stats ?? null
-    const degradedReason = sinkStats?.degradedReason ?? null
+    const degradedReason = this.sink?.stats.degradedReason ?? null
     const persistence: DiagnosticsPersistenceState = !this.sink
       ? "disabled"
       : degradedReason === "unavailable"
@@ -230,10 +231,10 @@ export class DiagnosticLogger {
       persistenceReason: degradedReason,
       dataDirectory: this.secondarySink?.status() ?? OFF_DATA_DIRECTORY_STATUS,
       memoryEventCount: this.ring.size,
-      persistedEventCount: sinkStats ? sinkStats.persistedCount : null,
-      pendingEventCount: sinkStats?.pendingCount ?? 0,
+      persistedEventCount: this.sink ? this.persistedCount : null,
+      pendingEventCount: this.sink?.stats.pendingCount ?? 0,
       retention: this.retention,
-      lastError: lastMemoryError ?? sinkStats?.persistedLastError ?? null,
+      lastError: lastMemoryError ?? this.persistedLastError,
       updatedAt: this.now(),
     }
     return this.statusSnapshot
@@ -339,7 +340,10 @@ export class DiagnosticLogger {
         if (!this.sink) {
           return
         }
-        await this.sink.load()
+        const events = await this.sink.load()
+        this.persistedCount = events.length
+        this.persistedLastError =
+          [...events].reverse().find((event) => event.level === "error") ?? null
         if (this.sink.stats.degradedReason === "unavailable") {
           this.emitDegradedNotice("unavailable")
         }
@@ -352,6 +356,7 @@ export class DiagnosticLogger {
   }
 
   private handleDegraded(reason: DiagnosticsDegradedReason): void {
+    this.persistedCount = 0
     this.invalidateStatus()
     this.emitDegradedNotice(reason)
   }
@@ -447,6 +452,8 @@ export class DiagnosticLogger {
   /** Clear diagnostic events only. Business data is never touched. */
   async clear(): Promise<void> {
     this.ring.clear()
+    this.persistedLastError = null
+    this.persistedCount = 0
     await this.sink?.clear()
     this.invalidateStatus()
     this.info("app", DIAGNOSTIC_CODES.diagnosticsClear, {

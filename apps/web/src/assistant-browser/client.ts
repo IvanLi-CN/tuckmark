@@ -183,7 +183,7 @@ function digest(value: unknown): string {
 }
 
 /** Stable, non-reversible fingerprint for approval and audit metadata. */
-export function inputDigest(value: unknown): string {
+function inputDigest(value: unknown): string {
   let text: string
   try {
     text = JSON.stringify(value) ?? "null"

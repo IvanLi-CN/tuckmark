@@ -193,15 +193,10 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/(\/\/)[^/@\s]+@/g, "$1[redacted]@"],
 ]
 
-const ABSOLUTE_PATH_ROOTS =
-  "Users|home|root|private|tmp|var|etc|opt|usr|mnt|Volumes|srv|data|workspace|workspaces|app|run|proc|sys|dev|bin|sbin|lib|lib64|boot|media|snap|Library|Applications|System|code|repo|repos|project|projects|build|github|runner|nix"
-const ABSOLUTE_PATH_PATTERN = new RegExp(
-  `(^|[\\s"'(=:,;\\[])(?:\\/(?:${ABSOLUTE_PATH_ROOTS})\\/[^\\s"'()\\[\\]:,;]+)`,
-  "gu"
-)
+const ABSOLUTE_PATH_PATTERN =
+  /(^|[\s"'(=:,;[])(?:\/(?:Users|home|root|private|tmp|var|etc|opt|usr|mnt|Volumes)\/[^\s"'()[\]:,;]+)/gu
 const WINDOWS_PATH_PATTERN = /(^|[\s"'(=:,;[])[A-Za-z]:\\[^\s"'()[\]:,;]+/gu
 const URL_IN_TEXT_PATTERN = /\bhttps?:\/\/[^\s"'<>]+/gi
-const FILE_URL_IN_TEXT_PATTERN = /\bfile:[^\r\n"'<>]*/gi
 
 export function truncateDiagnosticText(value: string, maxLength = MAX_STRING_LENGTH): string {
   const collapsed = value.replace(/\s+/gu, " ").trim()
@@ -213,14 +208,10 @@ export function truncateDiagnosticText(value: string, maxLength = MAX_STRING_LEN
  * path stays useful; the secret-carrying parts do not.
  */
 export function sanitizeDiagnosticUrl(value: string): string {
-  if (/^\s*file:/iu.test(value)) {
-    return "[path]"
-  }
   const withoutFragment = value.split("#")[0] ?? value
   const withoutQuery = withoutFragment.split("?")[0] ?? withoutFragment
   const withoutUserInfo = withoutQuery.replace(/\/\/[^/@\s]*@/u, "//")
-  const withoutFileUrls = withoutUserInfo.replace(FILE_URL_IN_TEXT_PATTERN, "[path]")
-  return truncateDiagnosticText(withoutFileUrls, MAX_URL_LENGTH)
+  return truncateDiagnosticText(withoutUserInfo, MAX_URL_LENGTH)
 }
 
 function redactSecretValues(value: string): string {
@@ -229,7 +220,6 @@ function redactSecretValues(value: string): string {
     next = next.replace(pattern, replacement)
   }
   return next
-    .replace(FILE_URL_IN_TEXT_PATTERN, "[path]")
     .replace(URL_IN_TEXT_PATTERN, (match) => sanitizeDiagnosticUrl(match))
     .replace(ABSOLUTE_PATH_PATTERN, "$1[path]")
     .replace(WINDOWS_PATH_PATTERN, "$1[path]")

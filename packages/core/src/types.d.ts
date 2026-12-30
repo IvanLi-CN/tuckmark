@@ -172,8 +172,6 @@ export declare const textElementSchema: z.ZodObject<{
     maxLines: z.ZodOptional<z.ZodNumber>;
     rotation: z.ZodDefault<z.ZodNumber>;
 }, z.core.$strip>;
-export declare function isSafeColor(value: string): boolean;
-export declare const colorSchema: z.ZodEffects<z.ZodString, string, string>;
 export declare const rectElementSchema: z.ZodObject<{
     kind: z.ZodLiteral<"rect">;
     x: z.ZodNumber;
@@ -571,10 +569,6 @@ export declare const templateSchema: z.ZodObject<{
     tags: z.ZodDefault<z.ZodArray<z.ZodString>>;
 }, z.core.$strip>;
 export type TemplateDefinition = z.infer<typeof templateSchema>;
-/** Upper bounds for a canvas; keeps previews and saves bounded. */
-export declare const MAX_CANVAS_DIMENSION = 4096;
-export declare const MAX_CANVAS_AREA = 16000000;
-export declare const MAX_PRINT_WIDTH_DOTS = 4096;
 export declare const directCanvasSchema: z.ZodObject<{
     id: z.ZodDefault<z.ZodString>;
     name: z.ZodDefault<z.ZodString>;

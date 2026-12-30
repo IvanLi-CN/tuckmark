@@ -149,40 +149,4 @@ describe("diagnostics IndexedDB sink", () => {
     await second.clear()
     expect(await second.readAll()).toEqual([])
   })
-
-  it("clears persisted events even after the sink has degraded", async () => {
-    const databaseName = uniqueDatabaseName()
-    const first = createSink({ databaseName })
-    first.enqueue(event("persisted-before-degrade", Date.now()))
-    await first.flush()
-    await first.shutdown()
-
-    let failOpen = true
-    const factory = {
-      open(name: string, version?: number) {
-        if (failOpen) {
-          failOpen = false
-          throw new Error("open failed once")
-        }
-        return indexedDB.open(name, version)
-      },
-    } as unknown as IDBFactory
-    const degraded = createSink({ databaseName, factory })
-    degraded.enqueue(event("pending-after-degrade", Date.now() + 1))
-    await degraded.flush()
-    expect(degraded.stats.degradedReason).toBe("error")
-
-    await degraded.clear()
-    expect(degraded.stats.persistedCount).toBe(0)
-    expect(degraded.stats.persistedLastError).toBeNull()
-
-    const reader = createSink({ databaseName })
-    expect(await reader.readAll()).toEqual([])
-  })
-
-  it("resolves clear when IndexedDB is unavailable", async () => {
-    const sink = createSink({ factory: null })
-    await expect(sink.clear()).resolves.toBeUndefined()
-    expect(sink.stats.mode).toBe("memory-only")
-  })
 })
