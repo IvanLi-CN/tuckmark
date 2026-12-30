@@ -723,10 +723,21 @@ describe("browser assistant streaming", () => {
     )
     await client.confirmApproval(conversation.id, approvalId ?? "", "cancel")
     await resumed.promise
-    const jobs = await store.listJobs(conversation.id)
+    // The resumed stream can emit its idle snapshot just before its job row
+    // settles; wait for both rows instead of sampling a transient running state.
+    const deadline = Date.now() + 2000
+    let jobs: Awaited<ReturnType<typeof store.listJobs>> | null = null
+    while (Date.now() < deadline) {
+      const current = await store.listJobs(conversation.id)
+      if (current.length === 2 && current.every((job) => job.status !== "running")) {
+        jobs = current
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
     // Denial resumes the model loop too, so it needs its own job row that is
     // settled when that stream ends instead of leaking a running task.
-    expect(jobs.map((job) => job.status)).toEqual(["completed", "completed"])
+    expect(jobs?.map((job) => job.status)).toEqual(["completed", "completed"])
     expect((await store.getApproval(approvalId ?? ""))?.status).toBe("cancelled")
   })
 
