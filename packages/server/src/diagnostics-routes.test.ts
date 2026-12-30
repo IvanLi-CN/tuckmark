@@ -316,6 +316,18 @@ describe("DEVD diagnostics HTTP contract", () => {
     expect(duplicateMaterial.status).toBe(400)
     expect(await duplicateMaterial.text()).toContain("SENTINEL-MATERIAL")
 
+    const duplicateDemand = await command("save-demand", await dataService.currentRevision(), {
+      name: "SENTINEL-DUPLICATE-DEMAND",
+      source: "SENTINEL-DUPLICATE-SOURCE",
+      lines: [
+        { materialId: "sentinel-material", fullName: "SENTINEL-MATERIAL", baseQuantity: 1 },
+        { materialId: "sentinel-material", fullName: "SENTINEL-MATERIAL", baseQuantity: 1 },
+      ],
+    })
+    expect(duplicateDemand.status).toBe(400)
+    const duplicateDemandText = await duplicateDemand.text()
+    expect(duplicateDemandText).not.toContain("SENTINEL")
+
     const conflict = await command("save-demand", 0, {
       name: "SENTINEL-CONFLICT-NAME",
       source: "SENTINEL-CONFLICT-SOURCE",

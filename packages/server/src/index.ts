@@ -353,7 +353,20 @@ function requireDevdDataService(service: DevdDataService | null): DevdDataServic
   return service
 }
 
-function sendDataError(res: express.Response, error: unknown): void {
+const DEMAND_MUTATION_COMMANDS = new Set([
+  "save-demand",
+  "delete-demand",
+  "activate-demand",
+  "adjust-reservation",
+  "complete-demand",
+  "cancel-demand",
+])
+
+function sendDataError(
+  res: express.Response,
+  error: unknown,
+  options?: { readonly redactMessage?: boolean }
+): void {
   if (error instanceof DevdDataConflictError) {
     res.status(409).json({
       status: "error",
@@ -365,7 +378,11 @@ function sendDataError(res: express.Response, error: unknown): void {
     return
   }
   if (error instanceof DevdDataNotFoundError) {
-    res.status(404).json({ status: "error", code: error.code, error: error.message })
+    res.status(404).json({
+      status: "error",
+      code: error.code,
+      error: options?.redactMessage ? "请求的资源不存在。" : error.message,
+    })
     return
   }
   if (error instanceof DevdDataUnavailableError) {
@@ -374,11 +391,19 @@ function sendDataError(res: express.Response, error: unknown): void {
     return
   }
   if (error instanceof z.ZodError) {
-    res.status(400).json({ status: "error", code: "validation_error", error: error.message })
+    res.status(400).json({
+      status: "error",
+      code: "validation_error",
+      error: options?.redactMessage ? "请求校验失败。" : error.message,
+    })
     return
   }
   recordHandlerFailure(res, error, "data-dir", "error")
-  const message = error instanceof Error ? error.message : "Unknown error"
+  const message = options?.redactMessage
+    ? "需求操作失败。"
+    : error instanceof Error
+      ? error.message
+      : "Unknown error"
   res.status(400).json({ status: "error", error: message })
 }
 
@@ -816,9 +841,17 @@ export function createApp(
   })
 
   app.post("/api/data/inventory/:command", async (req, res) => {
+    let redactError = false
     try {
       const command = inventoryDataCommandSchema.parse(req.params.command)
+      redactError = DEMAND_MUTATION_COMMANDS.has(command)
       const payload = dataMutationSchema.parse(req.body)
+      if (
+        command === "apply-adjustment" &&
+        (payload.args.demandId !== undefined || payload.args.demandLineId !== undefined)
+      ) {
+        redactError = true
+      }
       res.json(
         await requireDevdDataService(devdDataService).mutateInventory({
           command,
@@ -827,7 +860,7 @@ export function createApp(
         })
       )
     } catch (error) {
-      sendDataError(res, error)
+      sendDataError(res, error, { redactMessage: redactError })
     }
   })
 
