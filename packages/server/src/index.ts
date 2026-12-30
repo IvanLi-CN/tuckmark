@@ -457,8 +457,6 @@ export function createApp(
   const agentImportService =
     options.agentImportService ?? AgentImportService.fromEnvironment(devdDataService ?? undefined)
   const clientAddress = options.clientAddress ?? ((request) => request.socket.remoteAddress)
-  app.use(cors())
-  app.use(express.json({ limit: "10mb" }))
 
   const diagnosticsService =
     options.diagnosticsService ??
@@ -527,9 +525,37 @@ export function createApp(
     }
     res.status(403).json({ status: "error", error: "Cross-origin DEVD access is forbidden." })
   }
-  app.use("/api/data", requireLocalAppOrigin)
-  app.use("/api/agent-import", requireLocalAppOrigin)
-  app.use("/api/diagnostics", requireLocalAppOrigin)
+  app.use("/api", requireLocalAppOrigin)
+  app.use(
+    "/api",
+    cors({
+      origin: (origin, callback) => {
+        if (!origin) {
+          callback(null, false)
+          return
+        }
+        try {
+          const originUrl = new URL(origin)
+          callback(
+            null,
+            (originUrl.protocol === "http:" || originUrl.protocol === "https:") &&
+              isLoopbackHostname(originUrl.hostname)
+          )
+        } catch {
+          callback(null, false)
+        }
+      },
+      methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+      allowedHeaders: [
+        "accept",
+        "content-type",
+        DIAGNOSTIC_REQUEST_ID_HEADER,
+        "x-tuckmark-agent-import-key",
+      ],
+      exposedHeaders: [DIAGNOSTIC_REQUEST_ID_HEADER],
+    })
+  )
+  app.use(express.json({ limit: "10mb" }))
 
   app.get("/health", (_req, res) => {
     res.json({ status: "ok", name: "tuckmark" })
@@ -941,7 +967,13 @@ export function createApp(
     try {
       const artifact = await service.getArtifact(req.params.artifactId)
       const svg = await fs.readFile(artifact.svgPath, "utf8")
-      res.type("image/svg+xml").send(svg)
+      res.set({
+        "content-type": "image/svg+xml; charset=utf-8",
+        "content-security-policy": "default-src 'none'; sandbox",
+        "x-content-type-options": "nosniff",
+        "content-disposition": 'inline; filename="artifact.svg"',
+      })
+      res.send(svg)
     } catch (error) {
       sendError(res, error)
     }
