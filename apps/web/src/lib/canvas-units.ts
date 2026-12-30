@@ -1,4 +1,8 @@
-import type { TemplateElement } from "../../../../packages/core/src/web.js"
+import {
+  MAX_CANVAS_AREA,
+  MAX_CANVAS_DIMENSION,
+  type TemplateElement,
+} from "../../../../packages/core/src/web.js"
 import type { CanvasDraftDocument, CanvasDraftElement } from "../types.js"
 
 export const CANVAS_DOTS_PER_MILLIMETER = 8
@@ -13,6 +17,31 @@ export function canvasDotsToMillimeters(dots: number): number {
 
 export function canvasMillimetersToDots(millimeters: number): number {
   return Math.round(millimeters * CANVAS_DOTS_PER_MILLIMETER)
+}
+
+export function getCanvasLimitValidationError(
+  dimension: { width: number; height: number },
+  printerDpi: number
+): string | null {
+  const densities = [
+    {
+      label: `${CANVAS_DOTS_PER_MILLIMETER} dots/mm 导出`,
+      dotsPerMillimeter: CANVAS_DOTS_PER_MILLIMETER,
+    },
+    { label: `${printerDpi} DPI`, dotsPerMillimeter: printerDpi / 25.4 },
+  ]
+  for (const density of densities) {
+    const widthDots = Math.round(dimension.width * density.dotsPerMillimeter)
+    const heightDots = Math.round(dimension.height * density.dotsPerMillimeter)
+    if (
+      widthDots > MAX_CANVAS_DIMENSION ||
+      heightDots > MAX_CANVAS_DIMENSION ||
+      widthDots * heightDots > MAX_CANVAS_AREA
+    ) {
+      return `标签尺寸过大：按 ${density.label} 换算为 ${widthDots} × ${heightDots} dots，超过画布上限（单边 ${MAX_CANVAS_DIMENSION}、面积 ${MAX_CANVAS_AREA}）。`
+    }
+  }
+  return null
 }
 
 export function millimetersToDotsAtDensity(millimeters: number, dotsPerMillimeter: number): number {

@@ -164,6 +164,7 @@ import {
   CANVAS_DOTS_PER_MILLIMETER,
   canvasDotsToMillimeters,
   canvasMillimetersToDots,
+  getCanvasLimitValidationError,
 } from "./lib/canvas-units.js"
 import { recordTextFontRecentUse, recordTextFontUsageDuration } from "./lib/text-font-usage.js"
 import { preloadCanvasTextFonts } from "./lib/text-fonts.js"
@@ -4551,8 +4552,12 @@ function CanvasOutput({
 
   const draftIssues = React.useMemo(() => getVisibleDraftIssues(state.draft), [state.draft])
   const draftWarnings = React.useMemo(() => getVisibleDraftWarnings(state.draft), [state.draft])
-  const capabilityWarning = getCanvasCapabilityWarning(state.draft, controller)
-  const canSubmitOutput = draftIssues.length === 0
+  const canvasLimitError = getCanvasLimitValidationError(
+    { width: state.draft.width, height: state.draft.height },
+    controller.renderOptions.printerDpi
+  )
+  const capabilityWarning = canvasLimitError ?? getCanvasCapabilityWarning(state.draft, controller)
+  const canSubmitOutput = draftIssues.length === 0 && canvasLimitError === null
   const outputHint = canSubmitOutput
     ? readOnly
       ? "历史快照只读，恢复当前草稿后才能继续输出。"
@@ -7475,6 +7480,13 @@ export function CanvasWorkspace({
                 disabled={interactionLocked}
                 options={dimensionOptions}
                 value={{ width: state.draft.width, height: state.draft.height }}
+                warning={getCanvasLimitValidationError(
+                  { width: state.draft.width, height: state.draft.height },
+                  controller.renderOptions.printerDpi
+                )}
+                validate={(dimension) =>
+                  getCanvasLimitValidationError(dimension, controller.renderOptions.printerDpi)
+                }
                 onCommit={(dimension) =>
                   setState((current) =>
                     resizeCanvasDraft(

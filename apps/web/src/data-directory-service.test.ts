@@ -40,11 +40,13 @@ import {
   exportRuntimeArchive,
   getDataDirectoryStatus,
   importRuntimeArchive,
+  inspectConfiguredBackup,
   inspectImportArchiveFile,
   listBackupEntries,
   loadConfiguredDataDirectoryHandle,
   pickDataDirectory,
   readRuntimeSnapshotFromDirectoryHandle,
+  restoreConfiguredBackup,
   restoreRuntimeFromConfiguredDirectoryIfNeeded,
   setDataDirectoryRuntimeMode,
   syncConfiguredDataDirectory,
@@ -193,7 +195,7 @@ function createSnapshot(args: {
 }
 
 interface DirectoryEntries {
-  [key: string]: string | DirectoryEntries
+  [key: string]: string | Uint8Array | DirectoryEntries
 }
 
 function createNotFoundError(message: string): Error {
@@ -211,22 +213,32 @@ function createDirectoryHandle(
       name: fileName,
       async getFile() {
         const content = directory[fileName]
-        if (typeof content !== "string") {
+        if (typeof content !== "string" && !(content instanceof Uint8Array)) {
           throw createNotFoundError(`Missing file: ${fileName}`)
         }
+        const bytes = typeof content === "string" ? strToU8(content) : content
         return {
           name: fileName,
-          size: content.length,
+          size: bytes.byteLength,
           lastModified: 0,
           async text() {
-            return content
+            return typeof content === "string" ? content : new TextDecoder().decode(bytes)
+          },
+          async arrayBuffer() {
+            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
           },
         } as File
       },
       async createWritable() {
         return {
-          async write(value: string) {
-            directory[fileName] = value
+          async write(value: string | ArrayBuffer | Uint8Array) {
+            if (typeof value === "string") {
+              directory[fileName] = value
+            } else if (value instanceof Uint8Array) {
+              directory[fileName] = new Uint8Array(value)
+            } else {
+              directory[fileName] = new Uint8Array(value)
+            }
           },
           async close() {},
         } as FileSystemWritableFileStream
@@ -242,7 +254,7 @@ function createDirectoryHandle(
       name: directoryName,
       async *values() {
         for (const [entryName, entryValue] of Object.entries(value)) {
-          if (typeof entryValue === "string") {
+          if (typeof entryValue === "string" || entryValue instanceof Uint8Array) {
             yield createFile(entryName, value)
             continue
           }
@@ -255,7 +267,7 @@ function createDirectoryHandle(
           next = {}
           value[entryName] = next
         }
-        if (!next || typeof next === "string") {
+        if (!next || typeof next === "string" || next instanceof Uint8Array) {
           throw createNotFoundError(`Missing directory: ${entryName}`)
         }
         return createDirectory(entryName, next)
@@ -266,7 +278,7 @@ function createDirectoryHandle(
           next = ""
           value[entryName] = next
         }
-        if (typeof next !== "string") {
+        if (typeof next !== "string" && !(next instanceof Uint8Array)) {
           throw createNotFoundError(`Missing file: ${entryName}`)
         }
         return createFile(entryName, value)
@@ -505,6 +517,183 @@ describe("demo data directory isolation", () => {
       persistentInventoryBefore
     )
   })
+
+  it("round-trips demand records through a manual backup and restore", async () => {
+    setDataDirectoryRuntimeMode("demo")
+    window.history.replaceState({}, "", "/system?demo=true")
+    await detachDataDirectory()
+    const snapshot = createSnapshot({
+      templateIds: ["demo-template"],
+      versionCount: 1,
+      workingCopyCount: 0,
+      updatedAt: "2026-08-09T08:00:00.000Z",
+    })
+    runtimeStoreMocks.exportRuntimeSnapshot.mockResolvedValue(snapshot)
+    const inventorySnapshot: InventoryDirectorySnapshot = {
+      materials: [
+        {
+          id: "backup-material",
+          fullName: "BACKUP-PART",
+          baseName: "BACKUP",
+          variantName: "PART",
+          packageName: "0402",
+          description: "",
+          deviceDetails: "",
+          matrixCode: "BACKUP-PART-0402",
+          packagingRemark: "",
+          currentQuantity: 10,
+          createdAt: "2026-08-09T08:00:00.000Z",
+          updatedAt: "2026-08-09T08:00:00.000Z",
+          archivedAt: null,
+          labelBindings: [],
+        },
+      ],
+      adjustments: [],
+      demands: [
+        {
+          id: "backup-demand",
+          name: "备份需求",
+          source: "backup.enet",
+          buildQuantity: 1,
+          status: "active",
+          lines: [
+            {
+              id: "backup-line",
+              demandId: "backup-demand",
+              materialId: "backup-material",
+              fullName: "BACKUP-PART",
+              description: "",
+              deviceDetails: "",
+              baseQuantity: 3,
+              quantityOverridden: false,
+              requiredQuantity: 3,
+              fulfilledQuantity: 0,
+              activeReservedQuantity: 3,
+              releasedQuantity: 0,
+              createdAt: "2026-08-09T08:00:00.000Z",
+              updatedAt: "2026-08-09T08:00:00.000Z",
+            },
+          ],
+          createdAt: "2026-08-09T08:00:00.000Z",
+          updatedAt: "2026-08-09T08:00:00.000Z",
+        },
+      ],
+    }
+    writeBrowserLocalInventorySnapshot(inventorySnapshot)
+    const coordinator = {
+      isRuntimeReplacementOwner: () => false,
+      runAsWriter: async <T>(task: () => Promise<T>) => await task(),
+      runExclusiveRuntimeReplacement: async <T>(task: () => Promise<T>) => await task(),
+    }
+    await attachDataDirectory({
+      coordinator: coordinator as never,
+      handle: {} as FileSystemDirectoryHandle,
+      mode: "import-existing",
+    })
+    const entry = await createManualBackup({ coordinator: coordinator as never })
+    writeBrowserLocalInventorySnapshot({ materials: [], adjustments: [], demands: [] })
+
+    const inspection = await inspectConfiguredBackup(entry)
+    expect(inspection.inventorySnapshot.demands).toHaveLength(1)
+    expect(inspection.inventorySnapshot.demands[0]?.lines[0]?.activeReservedQuantity).toBe(3)
+    await restoreConfiguredBackup({
+      coordinator: coordinator as never,
+      entry,
+      snapshot: inspection.snapshot,
+      inventorySnapshot: inspection.inventorySnapshot,
+    })
+    expect(readBrowserLocalInventorySnapshot().demands).toEqual(inventorySnapshot.demands)
+  })
+
+  it("round-trips demand records through a configured-directory manual backup", async () => {
+    setDataDirectoryRuntimeMode("runtime")
+    const snapshot = createSnapshot({
+      templateIds: ["template-a"],
+      versionCount: 1,
+      workingCopyCount: 0,
+      updatedAt: "2026-08-09T08:00:00.000Z",
+    })
+    runtimeStoreMocks.exportRuntimeSnapshot.mockResolvedValue(snapshot)
+    const tree = snapshotToDirectoryTree(snapshot)
+    const material = {
+      id: "backup-material",
+      fullName: "BACKUP-PART",
+      baseName: "BACKUP",
+      variantName: "PART",
+      packageName: "0402",
+      description: "",
+      deviceDetails: "",
+      matrixCode: "BACKUP-PART-0402",
+      packagingRemark: "",
+      currentQuantity: 10,
+      createdAt: "2026-08-09T08:00:00.000Z",
+      updatedAt: "2026-08-09T08:00:00.000Z",
+      archivedAt: null,
+      labelBindings: [],
+    }
+    const demand = {
+      id: "backup-demand",
+      name: "备份需求",
+      source: "backup.enet",
+      buildQuantity: 1,
+      status: "active",
+      lines: [
+        {
+          id: "backup-line",
+          demandId: "backup-demand",
+          materialId: "backup-material",
+          fullName: "BACKUP-PART",
+          description: "",
+          deviceDetails: "",
+          baseQuantity: 3,
+          quantityOverridden: false,
+          requiredQuantity: 3,
+          fulfilledQuantity: 0,
+          activeReservedQuantity: 3,
+          releasedQuantity: 0,
+          createdAt: "2026-08-09T08:00:00.000Z",
+          updatedAt: "2026-08-09T08:00:00.000Z",
+        },
+      ],
+      createdAt: "2026-08-09T08:00:00.000Z",
+      updatedAt: "2026-08-09T08:00:00.000Z",
+    }
+    tree.inventory = {
+      materials: { "backup-material.json": JSON.stringify(material) },
+      adjustments: {},
+      demands: { "backup-demand.json": JSON.stringify(demand) },
+    }
+    const handle = createDirectoryHandle("Tuckmark", tree)
+    handleStoreMocks.loadStoredDataDirectoryHandle.mockResolvedValue(handle)
+    const coordinator = {
+      isRuntimeReplacementOwner: () => false,
+      runAsWriter: async <T>(task: () => Promise<T>) => await task(),
+      runExclusiveRuntimeReplacement: async <T>(task: () => Promise<T>) => await task(),
+    }
+
+    const entry = await createManualBackup({ coordinator: coordinator as never })
+    expect(entry.kind).toBe("manual")
+    const inspection = await inspectConfiguredBackup(entry)
+    expect(inspection.inventorySnapshot.demands).toHaveLength(1)
+    expect(inspection.inventorySnapshot.demands[0]?.lines[0]?.activeReservedQuantity).toBe(3)
+
+    tree.inventory = { materials: {}, adjustments: {}, demands: {} }
+    await restoreConfiguredBackup({
+      coordinator: coordinator as never,
+      entry,
+      snapshot: inspection.snapshot,
+      inventorySnapshot: inspection.inventorySnapshot,
+    })
+    expect(runtimeStoreMocks.replaceRuntimeSnapshot).toHaveBeenCalledWith(inspection.snapshot)
+    const restored = await readRuntimeSnapshotFromDirectoryHandle(handle)
+    expect(restored.snapshotUpdatedAt).toBe(snapshot.snapshotUpdatedAt)
+    const inventoryTree = tree.inventory as DirectoryEntries
+    const demandsTree = inventoryTree.demands as DirectoryEntries
+    const restoredDemand = JSON.parse(String(demandsTree["backup-demand.json"])) as {
+      lines: Array<{ activeReservedQuantity: number }>
+    }
+    expect(restoredDemand.lines[0]?.activeReservedQuantity).toBe(3)
+  })
 })
 
 describe("restoreRuntimeFromConfiguredDirectoryIfNeeded", () => {
@@ -630,6 +819,35 @@ describe("browser-local inventory archives", () => {
         createdAt: "2026-07-17T07:00:00.000Z",
       },
     ],
+    demands: [
+      {
+        id: "demand-local",
+        name: "TPS62933 控制板",
+        source: "board.enet",
+        buildQuantity: 1,
+        status: "active" as const,
+        lines: [
+          {
+            id: "demand-line-local",
+            demandId: "demand-local",
+            materialId: "material-local",
+            fullName: "TPS62933DRLR",
+            description: "",
+            deviceDetails: "",
+            baseQuantity: 5,
+            quantityOverridden: false,
+            requiredQuantity: 5,
+            fulfilledQuantity: 0,
+            activeReservedQuantity: 5,
+            releasedQuantity: 0,
+            createdAt: "2026-07-17T07:00:00.000Z",
+            updatedAt: "2026-07-17T07:00:00.000Z",
+          },
+        ],
+        createdAt: "2026-07-17T07:00:00.000Z",
+        updatedAt: "2026-07-17T07:00:00.000Z",
+      },
+    ],
   }
 
   it("restores archive inventory into browser-local storage without an attached directory", async () => {
@@ -653,6 +871,41 @@ describe("browser-local inventory archives", () => {
 
     expect(runtimeStoreMocks.replaceRuntimeSnapshot).toHaveBeenCalledWith(snapshot)
     expect(readBrowserLocalInventorySnapshot()).toMatchObject(localInventorySnapshot)
+  })
+
+  it("restores an inspected archive into a configured directory", async () => {
+    setDataDirectoryRuntimeMode("runtime")
+    const snapshot = createSnapshot({
+      templateIds: ["template-a"],
+      versionCount: 1,
+      workingCopyCount: 0,
+      updatedAt: "2026-07-17T07:00:00.000Z",
+    })
+    const tree = snapshotToDirectoryTree(snapshot)
+    tree.inventory = { materials: {}, adjustments: {}, demands: {} }
+    const handle = createDirectoryHandle("Tuckmark", tree)
+    handleStoreMocks.loadStoredDataDirectoryHandle.mockResolvedValue(handle)
+    runtimeStoreMocks.exportRuntimeSnapshot.mockResolvedValue(snapshot)
+
+    await importRuntimeArchive({
+      coordinator: {
+        isRuntimeReplacementOwner: () => false,
+        runAsWriter: async <T>(task: () => Promise<T>) => await task(),
+        runExclusiveRuntimeReplacement: async <T>(task: () => Promise<T>) => await task(),
+      } as never,
+      snapshot,
+      inventorySnapshot: localInventorySnapshot,
+    })
+
+    expect(runtimeStoreMocks.replaceRuntimeSnapshot).toHaveBeenCalledWith(snapshot)
+    const inventoryTree = tree.inventory as DirectoryEntries
+    const demandsTree = inventoryTree.demands as DirectoryEntries
+    const restoredDemand = JSON.parse(String(demandsTree["demand-local.json"])) as {
+      lines: Array<{ activeReservedQuantity: number }>
+    }
+    expect(restoredDemand.lines[0]?.activeReservedQuantity).toBe(5)
+    const restored = await readRuntimeSnapshotFromDirectoryHandle(handle)
+    expect(restored.templates.map((template) => template.id)).toEqual(["template-a"])
   })
 
   it("discards legacy and immediate canvas drafts during a forced archive replacement", async () => {
@@ -680,7 +933,7 @@ describe("browser-local inventory archives", () => {
         runExclusiveRuntimeReplacement: async <T>(task: () => Promise<T>) => await task(),
       } as never,
       snapshot,
-      inventorySnapshot: { materials: [], adjustments: [] },
+      inventorySnapshot: { materials: [], adjustments: [], demands: [] },
       discardDrafts: true,
     })
 
@@ -768,6 +1021,35 @@ describe("browser-local inventory archives", () => {
           createdAt: "2026-07-17T07:00:00.000Z",
         },
       ],
+      demands: [
+        {
+          id: "demand-local",
+          name: "TPS62933 控制板",
+          source: "board.enet",
+          buildQuantity: 1,
+          status: "active",
+          lines: [
+            {
+              id: "demand-line-local",
+              demandId: "demand-local",
+              materialId: "material-local",
+              fullName: "TPS62933DRLR",
+              description: "",
+              deviceDetails: "",
+              baseQuantity: 5,
+              quantityOverridden: false,
+              requiredQuantity: 5,
+              fulfilledQuantity: 0,
+              activeReservedQuantity: 5,
+              releasedQuantity: 0,
+              createdAt: "2026-07-17T07:00:00.000Z",
+              updatedAt: "2026-07-17T07:00:00.000Z",
+            },
+          ],
+          createdAt: "2026-07-17T07:00:00.000Z",
+          updatedAt: "2026-07-17T07:00:00.000Z",
+        },
+      ],
     }
     runtimeStoreMocks.exportRuntimeSnapshot.mockResolvedValue(snapshot)
     writeBrowserLocalInventorySnapshot(inventorySnapshot)
@@ -790,6 +1072,7 @@ describe("browser-local inventory archives", () => {
       "drafts/preset-template/cable-tag.json",
       "drafts/scratch/shipping.json",
       "inventory/adjustments/adjustment-local.json",
+      "inventory/demands/demand-local.json",
       "inventory/materials/material-local.json",
       "manifest.json",
       "settings/app-settings.json",
@@ -814,6 +1097,8 @@ describe("browser-local inventory archives", () => {
       expect.arrayContaining(snapshot.workingCopies)
     )
     expect(inspection.inventorySnapshot).toEqual(inventorySnapshot)
+    const manifest = JSON.parse(strFromU8(entries["manifest.json"] ?? new Uint8Array()))
+    expect(manifest.counts).toMatchObject({ materials: 1, adjustments: 1, demands: 1 })
     expect(click).toHaveBeenCalledTimes(1)
     expect(revokeObjectUrl).toHaveBeenCalledWith("blob:tuckmark-test")
   })
@@ -861,7 +1146,7 @@ describe("browser-local inventory archives", () => {
       new File([legacyArchive], "legacy-export.zip", { type: "application/zip" })
     )
     expect(inspection.snapshot.schema).toBe("tuckmark.runtime-export.v1")
-    expect(inspection.inventorySnapshot).toEqual({ materials: [], adjustments: [] })
+    expect(inspection.inventorySnapshot).toEqual({ materials: [], adjustments: [], demands: [] })
   })
 
   it("rejects a directory ZIP when its manifest reports records that are missing", async () => {
@@ -936,6 +1221,67 @@ describe("browser-local inventory archives", () => {
 
     expect(inspection.snapshot).toEqual(snapshot)
     expect(inspection.inventorySnapshot).toEqual(localInventorySnapshot)
+  })
+
+  it("imports legacy single-snapshot archives without demand records as empty demands", async () => {
+    const snapshot = createSnapshot({
+      templateIds: [],
+      versionCount: 0,
+      workingCopyCount: 0,
+      updatedAt: "2026-07-17T07:00:00.000Z",
+    })
+    const legacyArchive = zipSync({
+      "archive.json": strToU8(
+        JSON.stringify({
+          schema: "tuckmark.data-archive.v1",
+          exportedAt: snapshot.exportedAt,
+          runtime: snapshot,
+          inventory: {
+            materials: localInventorySnapshot.materials,
+            adjustments: localInventorySnapshot.adjustments,
+          },
+        })
+      ),
+    })
+
+    const inspection = await inspectImportArchiveFile(
+      new File([legacyArchive], "legacy-single-snapshot.zip", { type: "application/zip" })
+    )
+
+    expect(inspection.inventorySnapshot).toEqual({
+      materials: localInventorySnapshot.materials,
+      adjustments: localInventorySnapshot.adjustments,
+      demands: [],
+    })
+  })
+
+  it("rejects imported archives with invalid demand references", async () => {
+    const snapshot = createSnapshot({
+      templateIds: [],
+      versionCount: 0,
+      workingCopyCount: 0,
+      updatedAt: "2026-07-17T07:00:00.000Z",
+    })
+    const brokenInventory = structuredClone(localInventorySnapshot)
+    const line = brokenInventory.demands[0]?.lines[0]
+    if (!line) throw new Error("missing demand fixture")
+    line.materialId = "missing-material"
+    const brokenArchive = zipSync({
+      "archive.json": strToU8(
+        JSON.stringify({
+          schema: "tuckmark.data-archive.v1",
+          exportedAt: snapshot.exportedAt,
+          runtime: snapshot,
+          inventory: brokenInventory,
+        })
+      ),
+    })
+
+    await expect(
+      inspectImportArchiveFile(
+        new File([brokenArchive], "broken-demand.zip", { type: "application/zip" })
+      )
+    ).rejects.toThrow(/不存在的物料|unknown material/)
   })
 })
 
@@ -1051,6 +1397,7 @@ describe("inventory directory preservation", () => {
       },
     ],
     adjustments: [],
+    demands: [],
   }
 
   const coordinator = {

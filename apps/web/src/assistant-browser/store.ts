@@ -1,5 +1,6 @@
 import type {
   BrowserApproval,
+  BrowserApprovalRetryGuard,
   BrowserAssistantStore,
   BrowserAuditEntry,
   BrowserConversation,
@@ -9,7 +10,7 @@ import type {
 } from "./contracts.js"
 
 const DEFAULT_DATABASE_NAME = "tuckmark-assistant"
-const DATABASE_VERSION = 1
+const DATABASE_VERSION = 2
 const CONVERSATION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const CONVERSATION_LIMIT = 200
 const AUDIT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
@@ -33,6 +34,7 @@ type StoreName =
   | "messages"
   | "jobs"
   | "approvals"
+  | "reviewDrafts"
   | "usage"
   | "audit"
 
@@ -155,6 +157,9 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
         const approvals = database.createObjectStore("approvals", { keyPath: "id" })
         approvals.createIndex("conversationId", "conversationId")
       }
+      if (!database.objectStoreNames.contains("reviewDrafts")) {
+        database.createObjectStore("reviewDrafts")
+      }
       if (!database.objectStoreNames.contains("usage")) {
         database.createObjectStore("usage", { keyPath: "id" })
       }
@@ -276,7 +281,7 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
   async deleteConversation(id: string): Promise<void> {
     const database = await this.open()
     const transaction = database.transaction(
-      ["conversations", "messages", "jobs", "approvals"],
+      ["conversations", "messages", "jobs", "approvals", "reviewDrafts"],
       "readwrite"
     )
     transaction.objectStore("conversations").delete(id)
@@ -289,6 +294,7 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
       transaction.objectStore("approvals").index("conversationId").getAllKeys(id)
     )) as IDBValidKey[]
     for (const key of approvalKeys) transaction.objectStore("approvals").delete(key)
+    for (const key of approvalKeys) transaction.objectStore("reviewDrafts").delete(key)
     await transactionDone(transaction)
   }
 
@@ -297,7 +303,7 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
     // One transaction: per-conversation deletes let a conversation created in
     // another tab survive a clear that already reported success.
     const transaction = database.transaction(
-      ["conversations", "messages", "jobs", "approvals"],
+      ["conversations", "messages", "jobs", "approvals", "reviewDrafts"],
       "readwrite"
     )
     const conversations = transaction.objectStore("conversations")
@@ -306,6 +312,7 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
     transaction.objectStore("messages").clear()
     transaction.objectStore("jobs").clear()
     transaction.objectStore("approvals").clear()
+    transaction.objectStore("reviewDrafts").clear()
     await transactionDone(transaction)
     return ids.length
   }
@@ -421,14 +428,22 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
 
   async updateApproval(
     id: string,
-    patch: Partial<Pick<BrowserApproval, "status" | "result">>,
-    expectedStatus?: BrowserApproval["status"]
+    patch: Partial<
+      Pick<BrowserApproval, "status" | "result" | "retried" | "retryingAt" | "retryingBy">
+    >,
+    expectedStatus?: BrowserApproval["status"],
+    guard?: BrowserApprovalRetryGuard
   ): Promise<BrowserApproval | null> {
     const { store, transaction } = await this.store("approvals", "readwrite")
     const existing = (await request(store.get(id))) as BrowserApproval | undefined
     // The read and the write share one transaction, so two pages cannot both
     // see "pending" and both claim the same approval.
-    if (!existing || (expectedStatus !== undefined && existing.status !== expectedStatus)) {
+    if (
+      !existing ||
+      (expectedStatus !== undefined && existing.status !== expectedStatus) ||
+      (guard?.retryingBy !== undefined && (existing.retryingBy ?? null) !== guard.retryingBy) ||
+      (guard?.retryingAt !== undefined && (existing.retryingAt ?? null) !== guard.retryingAt)
+    ) {
       await transactionDone(transaction)
       return null
     }
@@ -436,6 +451,37 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
     store.put(next)
     await transactionDone(transaction)
     return next
+  }
+
+  async saveReviewDraft(approvalId: string, draft: unknown): Promise<void> {
+    const database = await this.open()
+    const transaction = database.transaction(["approvals", "reviewDrafts"], "readwrite")
+    const approval = await request(transaction.objectStore("approvals").getKey(approvalId))
+    if (approval === undefined) {
+      await transactionDone(transaction)
+      return
+    }
+    transaction.objectStore("reviewDrafts").put(draft, approvalId)
+    await transactionDone(transaction)
+  }
+
+  async getReviewDraft(approvalId: string): Promise<unknown | null> {
+    const { store, transaction } = await this.store("reviewDrafts")
+    const value = await request(store.get(approvalId))
+    await transactionDone(transaction)
+    return value ?? null
+  }
+
+  async deleteReviewDraft(approvalId: string): Promise<void> {
+    const { store, transaction } = await this.store("reviewDrafts", "readwrite")
+    store.delete(approvalId)
+    await transactionDone(transaction)
+  }
+
+  async clearReviewDrafts(): Promise<void> {
+    const { store, transaction } = await this.store("reviewDrafts", "readwrite")
+    store.clear()
+    await transactionDone(transaction)
   }
 
   async getUsage(): Promise<BrowserUsage> {
