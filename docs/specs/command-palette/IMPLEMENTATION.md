@@ -6,7 +6,7 @@
 
 - Implementation: v1 已实现（工作区未提交）；覆盖命令面板、统一能力注册表、共享附件与文件路由、幂等 AI 启动、模板包导入确认预览与深链定位。
 - Lifecycle: active
-- Catalog note: 命令面板 v1 与三端能力注册表；架构见 ADR 0006。
+- Catalog note: 命令面板 v1 与三端能力注册表；架构见 ADR 0007。
 
 ## Implementation Coverage
 

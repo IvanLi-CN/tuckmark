@@ -1,6 +1,6 @@
 # Tuckmark 命令面板与统一能力注册表
 
-> 本文件是命令面板与跨表面能力统一模型的长期需求合同。架构取舍见 `../../adr/0006-command-palette-and-capability-registry.md`；三端能力明细见 `./contracts/capability-matrix.md`；界面提案见 `../../design/command-palette.html`。
+> 本文件是命令面板与跨表面能力统一模型的长期需求合同。架构取舍见 `../../adr/0007-command-palette-and-capability-registry.md`；三端能力明细见 `./contracts/capability-matrix.md`；界面提案见 `../../design/command-palette.html`。
 
 ## Context and Scope
 
@@ -164,7 +164,7 @@
 
 ## Related ADRs
 
-- [Command palette launches the single assistant surface through a capability registry](../../adr/0006-command-palette-and-capability-registry.md)
+- [Command palette launches the single assistant surface through a capability registry](../../adr/0007-command-palette-and-capability-registry.md)
 
 ## Visual Evidence
 
@@ -185,4 +185,4 @@
 - `./HISTORY.md`
 - `./contracts/capability-matrix.md`
 - `../../design/command-palette.html`
-- `../../adr/0006-command-palette-and-capability-registry.md`
+- `../../adr/0007-command-palette-and-capability-registry.md`

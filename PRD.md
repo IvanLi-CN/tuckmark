@@ -209,7 +209,7 @@ CLI、AI 助手与命令面板 MUST 引用 `packages/core` 中的同一份纯数
 | [docs/specs/command-palette/SPEC.md](docs/specs/command-palette/SPEC.md) | 命令面板与统一能力注册表的长期需求合同与验证 |
 | [docs/specs/command-palette/contracts/capability-matrix.md](docs/specs/command-palette/contracts/capability-matrix.md) | CLI / AI 助手 / 命令面板三端能力矩阵（v1） |
 | [docs/design/command-palette.html](docs/design/command-palette.html) | 命令面板界面设计提案（交互原型） |
-| [docs/adr/0006-command-palette-and-capability-registry.md](docs/adr/0006-command-palette-and-capability-registry.md) | 命令面板启动器、能力注册表与无服务端上传决策 |
+| [docs/adr/0007-command-palette-and-capability-registry.md](docs/adr/0007-command-palette-and-capability-registry.md) | 命令面板启动器、能力注册表与无服务端上传决策 |
 | [docs/adr/0003-browser-assistant-harness.md](docs/adr/0003-browser-assistant-harness.md) | 浏览器助手 harness、BYOK 与 IndexedDB 决策 |
 | [docs/research/in-product-ai-requirements.md](docs/research/in-product-ai-requirements.md) | 历史 server-only 需求研究，不再定义当前合同 |
 | [docs/research/in-product-ai-capability.md](docs/research/in-product-ai-capability.md) | 历史 server-only 架构研究，不再定义当前合同 |

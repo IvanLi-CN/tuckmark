@@ -1,4 +1,4 @@
-# ADR 0006: Command Palette Launches The Single Assistant Surface Through A Capability Registry
+# ADR 0007: Command Palette Launches The Single Assistant Surface Through A Capability Registry
 
 ## Status
 
