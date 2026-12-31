@@ -495,9 +495,7 @@ function AssistantPanelBody({
   const [attachmentFailures, setAttachmentFailures] = React.useState<AttachmentIntakeFailure[]>([])
   const attachmentError =
     attachmentFailures.length > 0
-      ? attachmentFailures
-          .map((failure) => `${failure.fileName}：${failure.message}`)
-          .join("；")
+      ? attachmentFailures.map((failure) => `${failure.fileName}：${failure.message}`).join("；")
       : null
   const [submitting, setSubmitting] = React.useState(false)
   const [awaitingTurn, setAwaitingTurn] = React.useState(false)

@@ -16,6 +16,8 @@ export const ASSISTANT_TOOL_CAPABILITIES = {
   inventory_get: ["inventory.search"],
   inventory_save_material: ["inventory.save_material"],
   inventory_import_materials: ["inventory.save_material"],
+  inventory_create_demand_draft: ["inventory.adjust"],
+  inventory_netlist_candidates: ["inventory.save_material", "inventory.adjust"],
   inventory_apply_adjustment: ["inventory.adjust"],
   printers_list: ["device.list_probe"],
   printers_probe: ["device.list_probe"],

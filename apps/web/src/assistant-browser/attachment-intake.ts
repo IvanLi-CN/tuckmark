@@ -78,7 +78,9 @@ export async function intakeFiles(
         failures.push({
           fileName: parsed.name,
           message:
-            limit === ATTACHMENT_LIMITS.maxNetlistCharsTotal ? `netlist-limit：${message}` : message,
+            limit === ATTACHMENT_LIMITS.maxNetlistCharsTotal
+              ? `netlist-limit：${message}`
+              : message,
         })
         continue
       }
