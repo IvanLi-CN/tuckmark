@@ -24,6 +24,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Command,
   Copy,
   Eye,
   Info,
@@ -72,6 +73,10 @@ import type { ApiClient } from "./api-client.js"
 import { AppLaunchSplash } from "./app-launch-splash.js"
 import type { AssistantBatchApplyPayload, AssistantBatchTemplate } from "./assistant-batch.js"
 import { requestAssistantBatchApply } from "./assistant-batch.js"
+import type {
+  SystemDataStorageFileRoute,
+  TemplatePackageFileRoute,
+} from "./assistant-browser/file-router.js"
 import { LazyBrowserAssistantClient } from "./assistant-browser/lazy-client.js"
 import { createAssistantClient } from "./assistant-client.js"
 import type { AssistantRouteContext } from "./assistant-context-chip.js"
@@ -95,6 +100,7 @@ import {
   getElementSelectionBounds,
 } from "./canvas-editor-model.js"
 import { type LoadedCanvasRouteData, resolveCanvasSource } from "./canvas-route-data.js"
+import { CommandPalette } from "./command-palette.js"
 import { ProductMark } from "./components/product-mark.js"
 import { ActionButton } from "./components/ui/action-button.js"
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.js"
@@ -132,6 +138,7 @@ import { cn } from "./lib/utils.js"
 import { reportRouteChange, reportRouteError } from "./logging/capture.js"
 import { diagnostics } from "./logging/index.js"
 import { OutputSettingsControls, PositionedPreview } from "./output-settings-ui.js"
+import { createPaletteRequestId, setPaletteHandoff } from "./palette-handoff.js"
 import type { PwaUpdateSnapshot } from "./pwa-lifecycle.js"
 import { usePwaOfflineReadiness } from "./pwa-offline-readiness.js"
 import { applyPwaUpdate, PwaUpdateToast, usePwaUpdate } from "./pwa-update-toast.js"
@@ -1883,6 +1890,7 @@ function WorkbenchLayout({
   const searchParams = useWorkbenchSearchParams()
   const navigate = useWorkbenchNavigate()
   const [drawerOpen, setDrawerOpen] = React.useState(false)
+  const [paletteOpen, setPaletteOpen] = React.useState(false)
   const runtimePwaUpdate = usePwaUpdate(controller.context)
   const pwaUpdate = pwaUpdateSnapshot ?? runtimePwaUpdate
   const isCanvasRoute = pathname === "/canvas" || isDraftProcessingPath(pathname)
@@ -1943,18 +1951,19 @@ function WorkbenchLayout({
   const normalizedPathname = normalizeWorkbenchRoutePath(pathname)
   const assistantRouteContext = React.useMemo<AssistantRouteContext>(() => {
     const templateId = searchParams.get("templateId")
-    const template = templateId
-      ? [...controller.templates, ...controller.userTemplates].find(
-          (entry) => entry.id === templateId
-        )
+    const userTemplate = templateId
+      ? controller.userTemplates.find((entry) => entry.id === templateId)
       : undefined
+    const template =
+      (templateId ? controller.templates.find((entry) => entry.id === templateId) : undefined) ??
+      userTemplate
     const inventoryScope =
       normalizedPathname === "/inventory" ? (pathname.split("/")[2] ?? null) : null
     return {
       route: normalizedPathname,
       templateId,
       templateName: template?.name ?? null,
-      elementCount: null,
+      elementCount: userTemplate?.document?.elements.length ?? null,
       inventoryScope: inventoryScope && inventoryScope.length > 0 ? inventoryScope : null,
     }
   }, [controller.templates, controller.userTemplates, normalizedPathname, pathname, searchParams])
@@ -2138,6 +2147,26 @@ function WorkbenchLayout({
   // (`?templateId=`, `?preset=`) instead of landing on a bare pathname.
   const assistantHref = useWorkbenchHref()
   const assistantPanelOriginRef = React.useRef(assistantHref)
+  const handleFileHandoff = React.useCallback(
+    (handoff: TemplatePackageFileRoute | SystemDataStorageFileRoute) => {
+      if (handoff.kind === "template-package") {
+        setPaletteHandoff({
+          requestId: createPaletteRequestId(),
+          capabilityId: "template.import_package",
+          target: "template-import",
+          payload: {
+            kind: "template-package",
+            fileName: handoff.fileName,
+            templatePackage: handoff.templatePackage,
+          },
+        })
+        void navigate("/templates")
+        return
+      }
+      void navigate(handoff.target)
+    },
+    [navigate]
+  )
   const assistantRuntime = React.useMemo<WorkbenchAssistantRuntime>(
     () => ({
       client: assistantBrowserClient ?? assistantDemoClient ?? null,
@@ -2148,6 +2177,7 @@ function WorkbenchLayout({
       onOpenSystem: () => {
         void navigate("/system")
       },
+      onFileHandoff: handleFileHandoff,
       onOpenPage: () => {
         assistantPanelOriginRef.current = assistantHref
         // The page keeps the query the panel was opened from (`?preset=`,
@@ -2157,15 +2187,17 @@ function WorkbenchLayout({
         void navigate(`/assistant${search}`)
       },
       onOpenPanel: () => {
-        requestAssistantPanelOpen()
         const origin = assistantPanelOriginRef.current
         // The page and the panel are one conversation: collapsing back to the
         // panel has to keep the page's query, or a reload on
         // `/assistant?preset=…` would re-run the demo client on the default
-        // scene and lose the template the conversation started from.
+        // scene and lose the template the conversation was started from.
         const originSearch = new URL(origin, "https://tuckmark.local").search
         void navigate(
           normalizeWorkbenchRoutePath(origin) === "/assistant" ? `/${originSearch}` : origin
+        ).then(
+          () => requestAssistantPanelOpen(),
+          () => undefined
         )
       },
     }),
@@ -2177,6 +2209,7 @@ function WorkbenchLayout({
       assistantRuntimeRouteContext,
       assistantHref,
       controller.context.apiBasePath,
+      handleFileHandoff,
       navigate,
     ]
   )
@@ -2249,12 +2282,27 @@ function WorkbenchLayout({
                 {modeLabel}
               </Badge>
             </div>
+            <Button
+              type="button"
+              variant="secondary"
+              className="rounded-full px-3"
+              aria-label="打开命令面板"
+              aria-keyshortcuts="Meta+K Control+K"
+              onClick={() => setPaletteOpen(true)}
+            >
+              <Command className="size-4" />
+              <span className="hidden sm:inline">命令</span>
+              <kbd className="rounded border border-border/70 bg-background/70 px-1 text-[10px] font-normal text-muted-foreground">
+                ⌘K
+              </kbd>
+            </Button>
             <WorkbenchAssistant
               context={controller.context}
               routeContext={assistantRouteContext}
               client={assistantBrowserClient ?? assistantDemoClient ?? undefined}
               batchTemplates={assistantBatchTemplates}
               onApplyBatchRows={applyAssistantBatchRows}
+              onFileHandoff={handleFileHandoff}
               onOpenSystem={() => {
                 void navigate("/system")
               }}
@@ -2363,6 +2411,22 @@ function WorkbenchLayout({
           controller={controller}
           open={drawerOpen}
           onOpenChange={handleDrawerOpenChange}
+        />
+
+        <CommandPalette
+          open={paletteOpen}
+          onOpenChange={setPaletteOpen}
+          controller={controller}
+          routeContext={assistantRuntimeRouteContext}
+          currentPathname={normalizedPathname}
+          client={assistantRuntime.client}
+          onNavigate={(to) => {
+            void navigate(to)
+          }}
+          onOpenDeviceDrawer={() => setDrawerOpen(true)}
+          onOpenAssistant={() => {
+            requestAssistantPanelOpen()
+          }}
         />
 
         {controller.context.mode === "demo" ? (

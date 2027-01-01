@@ -22,6 +22,10 @@ const inventoryStoreMocks = vi.hoisted(() => ({
   saveInventoryMaterial: vi.fn(),
 }))
 
+const navigationMocks = vi.hoisted(() => ({
+  searchParams: new URLSearchParams(),
+}))
+
 const workbenchAppMocks = vi.hoisted(() => ({
   createTemplatePrintSource: vi.fn((template: unknown, row: unknown) => ({ template, row })),
   createUserTemplatePrintSource: vi.fn(),
@@ -49,6 +53,7 @@ vi.mock("./user-template-store.js", () => ({
 
 vi.mock("./workbench-navigation.js", () => ({
   useWorkbenchNavigate: () => vi.fn(),
+  useWorkbenchSearchParams: () => navigationMocks.searchParams,
 }))
 
 import WorkbenchInventoryRoute from "./workbench-inventory-route.js"
@@ -112,6 +117,7 @@ function createController(overrides: Record<string, unknown> = {}) {
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 beforeEach(() => {
+  navigationMocks.searchParams = new URLSearchParams()
   inventoryStoreMocks.listInventoryDemands.mockResolvedValue([])
 })
 
@@ -459,5 +465,21 @@ describe("WorkbenchInventoryRoute", () => {
         }),
       })
     )
+  })
+
+  it("initializes the archived filter from the URL", async () => {
+    navigationMocks.searchParams = new URLSearchParams("archived=1")
+    inventoryStoreMocks.listInventoryMaterials.mockResolvedValue([])
+    const controller = createController({ startupSyncReady: true })
+
+    await renderNode(createInventoryRouteNode(controller, "/inventory"))
+    await act(async () => {
+      await flush(8)
+    })
+
+    expect(inventoryStoreMocks.listInventoryMaterials).toHaveBeenCalledWith("", {
+      includeArchived: true,
+    })
+    expect(document.body.textContent).toContain("隐藏已归档")
   })
 })

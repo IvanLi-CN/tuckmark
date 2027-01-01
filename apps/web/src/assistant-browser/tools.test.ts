@@ -1,7 +1,9 @@
+import { getCapability } from "@tuckmark/core/capabilities"
 import { describe, expect, it, vi } from "vitest"
 
 import type { ApiClient } from "../api-client.js"
 import { setApprovalVerdicts } from "./approval-decisions.js"
+import { ASSISTANT_TOOL_CAPABILITIES } from "./tool-capabilities.js"
 import { createAssistantTools, WRITE_TOOL_NAMES } from "./tools.js"
 
 const inventoryStore = vi.hoisted(() => ({
@@ -163,6 +165,35 @@ function netlistPackage(components?: unknown[], instances?: unknown[]) {
 }
 
 describe("browser assistant tools", () => {
+  it("maps every exposed tool to registered capability ids", () => {
+    const tools = createAssistantTools({
+      surface: "browser-static",
+      apiClient: {} as ApiClient,
+      previewCandidate: async () => {
+        throw new Error("not used")
+      },
+      printArtifact: async () => ({ status: "ready" }),
+      getRuntimeStatus: async () => ({}),
+      getArtifact: async () => null,
+    })
+    expect(new Set(Object.keys(ASSISTANT_TOOL_CAPABILITIES))).toEqual(new Set(Object.keys(tools)))
+    const writeTools = new Set<string>(WRITE_TOOL_NAMES)
+    for (const [toolName, capabilityIds] of Object.entries(ASSISTANT_TOOL_CAPABILITIES)) {
+      expect(capabilityIds.length).toBeGreaterThan(0)
+      for (const capabilityId of capabilityIds) {
+        const capability = getCapability(capabilityId)
+        expect(capability, `unregistered capability ${capabilityId}`).toBeDefined()
+        if (writeTools.has(toolName)) {
+          expect(capability?.surfaces.assistant).toBe("assistant-approval")
+        }
+      }
+    }
+    expect(ASSISTANT_TOOL_CAPABILITIES.inventory_import_materials).toEqual([
+      "inventory.save_material",
+      "inventory.adjust",
+    ])
+  })
+
   it("ships every write tool in the approval list", () => {
     // The transport derives its approval rules from this list: a renamed or
     // missing write tool would silently run without asking the user. The

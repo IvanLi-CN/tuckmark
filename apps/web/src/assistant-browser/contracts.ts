@@ -25,6 +25,13 @@ export type BrowserConversationContext = {
   readonly includeDraft: boolean
 }
 
+/** Durable mapping from one idempotent launch request to its conversation. */
+export type BrowserLaunchRequest = {
+  readonly requestId: string
+  readonly conversationId: string
+  readonly createdAt: number
+}
+
 export type BrowserConversation = {
   readonly schema: "tuckmark.assistant-conversation.v1"
   readonly id: string
@@ -41,6 +48,17 @@ export type BrowserJobStatus =
   | "failed"
   | "aborted"
   | "interrupted"
+
+const RETRYABLE_SETTLED_JOB_STATUSES: ReadonlySet<BrowserJobStatus> = new Set([
+  "failed",
+  "aborted",
+  "interrupted",
+])
+
+/** A settled failure may be retried with the same request id. */
+export function isRetryableSettledJobStatus(status: BrowserJobStatus): boolean {
+  return RETRYABLE_SETTLED_JOB_STATUSES.has(status)
+}
 
 export type BrowserJob = {
   readonly id: string
@@ -136,6 +154,16 @@ export interface BrowserAssistantStore {
     context: BrowserConversationContext
     title?: string | null
   }): Promise<BrowserConversation>
+  /**
+   * Atomically resolve a launch request to one conversation, creating it only
+   * when the request has no live mapping yet.
+   */
+  claimLaunchConversation?(input: {
+    requestId: string
+    conversationId: string
+    context: BrowserConversationContext
+    title?: string | null
+  }): Promise<{ conversation: BrowserConversation; created: boolean }>
   updateConversation(
     id: string,
     patch: Partial<Pick<BrowserConversation, "title" | "updatedAt" | "context">>
@@ -160,6 +188,12 @@ export interface BrowserAssistantStore {
     abortedMessageIds?: readonly string[]
   ): Promise<void>
   saveJob(job: BrowserJob): Promise<void>
+  /**
+   * Save a job unless a non-retryable job with the same conversation and
+   * request id already exists. `failed`/`aborted`/`interrupted` rows may be
+   * retried. Used by idempotent launches to claim the turn across tabs.
+   */
+  claimJob?(job: BrowserJob): Promise<{ job: BrowserJob; claimed: boolean }>
   getJob(id: string): Promise<BrowserJob | null>
   listJobs(conversationId: string): Promise<BrowserJob[]>
 

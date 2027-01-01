@@ -2,6 +2,11 @@ import { useNavigate, useRouterState } from "@tanstack/react-router"
 import React from "react"
 
 import { withDemoSearch } from "./demo/demo-url-state.js"
+import {
+  requestWorkbenchPanelFocus,
+  resolveWorkbenchPanelFocusId,
+} from "./workbench-panel-focus.js"
+import { requestWorkbenchRouteIntent } from "./workbench-route-intent.js"
 import { preloadWorkbenchRoute } from "./workbench-route-registry.js"
 
 type WorkbenchNavigateOptions = {
@@ -85,6 +90,7 @@ export function useWorkbenchNavigate() {
         typeof window === "undefined" ? undefined : window.location.origin
       )
       void preloadWorkbenchRoute(to).catch(() => undefined)
+      const focusTargetId = resolveWorkbenchPanelFocusId(to)
       const primedLocation = primeWorkbenchBrowserLocation(to, options)
       try {
         await navigate({
@@ -102,6 +108,10 @@ export function useWorkbenchNavigate() {
         }
         throw error
       }
+      if (focusTargetId) {
+        requestWorkbenchPanelFocus(focusTargetId)
+      }
+      requestWorkbenchRouteIntent(to)
     },
     [href, navigate]
   )

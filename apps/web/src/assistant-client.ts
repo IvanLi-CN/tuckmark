@@ -52,6 +52,24 @@ export type AssistantSubmitInput = {
   attachments?: readonly AssistantAttachment[]
 }
 
+export type AssistantSubmitOptions = {
+  /** Deduplicate across both conversation creation and turn submission. */
+  idempotent?: boolean
+}
+
+export type AssistantLaunchInput = {
+  requestId: string
+  context: AssistantConversationContext
+  content: string
+  attachments?: readonly AssistantAttachment[]
+  mode: "chat"
+}
+
+export type AssistantLaunchResult = {
+  conversation: AssistantConversationMeta
+  submission: AssistantSubmission
+}
+
 export type AssistantApprovalDecision = "confirm" | "cancel"
 
 /**
@@ -67,11 +85,20 @@ export interface AssistantClient {
   createConversation(input: {
     context: AssistantConversationContext
   }): Promise<AssistantConversationMeta>
+  /**
+   * Create a new conversation and submit one turn under one idempotency key.
+   * A retry with the same request id resolves the same conversation and turn.
+   */
+  launchConversation(input: AssistantLaunchInput): Promise<AssistantLaunchResult>
   deleteConversation(conversationId: string): Promise<void>
   /** Delete every conversation directory; usage and audit are retained. */
   clearConversations(): Promise<{ deleted: number }>
   getSnapshot(conversationId: string): Promise<AssistantSnapshot>
-  submitMessage(conversationId: string, input: AssistantSubmitInput): Promise<AssistantSubmission>
+  submitMessage(
+    conversationId: string,
+    input: AssistantSubmitInput,
+    options?: AssistantSubmitOptions
+  ): Promise<AssistantSubmission>
   stop(conversationId: string): Promise<AssistantAbortResult>
   confirmApproval(
     conversationId: string,
@@ -382,6 +409,8 @@ type DemoConversation = {
 export class DemoAssistantClient implements AssistantClient {
   readonly #now: () => number
   readonly #conversations = new Map<string, DemoConversation>()
+  readonly #launches = new Map<string, string>()
+  readonly #launchPromises = new Map<string, Promise<AssistantLaunchResult>>()
   readonly #preset: AssistantDemoPreset | null
   #seeded = false
 
@@ -623,12 +652,49 @@ export class DemoAssistantClient implements AssistantClient {
 
   async deleteConversation(conversationId: string): Promise<void> {
     this.#conversations.delete(conversationId)
+    for (const [requestId, mappedId] of this.#launches) {
+      if (mappedId === conversationId) {
+        this.#launches.delete(requestId)
+      }
+    }
+  }
+
+  async launchConversation(input: AssistantLaunchInput): Promise<AssistantLaunchResult> {
+    const inFlight = this.#launchPromises.get(input.requestId)
+    if (inFlight) {
+      return await inFlight
+    }
+    const launch = this.#launchConversationOnce(input).finally(() => {
+      if (this.#launchPromises.get(input.requestId) === launch) {
+        this.#launchPromises.delete(input.requestId)
+      }
+    })
+    this.#launchPromises.set(input.requestId, launch)
+    return await launch
+  }
+
+  async #launchConversationOnce(input: AssistantLaunchInput): Promise<AssistantLaunchResult> {
+    this.#seed()
+    const existingId = this.#launches.get(input.requestId)
+    let meta = existingId ? this.#conversations.get(existingId)?.meta : undefined
+    if (!meta) {
+      meta = await this.createConversation({ context: input.context })
+      this.#launches.set(input.requestId, meta.id)
+    }
+    const submission = await this.submitMessage(meta.id, {
+      requestId: input.requestId,
+      content: input.content,
+      attachments: input.attachments,
+    })
+    return { conversation: meta, submission }
   }
 
   async clearConversations(): Promise<{ deleted: number }> {
     this.#seed()
     const deleted = this.#conversations.size
     this.#conversations.clear()
+    this.#launches.clear()
+    this.#launchPromises.clear()
     return { deleted }
   }
 
@@ -718,7 +784,8 @@ export class DemoAssistantClient implements AssistantClient {
 
   async submitMessage(
     conversationId: string,
-    input: AssistantSubmitInput
+    input: AssistantSubmitInput,
+    _options?: AssistantSubmitOptions
   ): Promise<AssistantSubmission> {
     this.#seed()
     const conversation = this.#conversations.get(conversationId)

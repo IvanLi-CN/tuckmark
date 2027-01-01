@@ -397,7 +397,7 @@ function formatTemplateCardSize(entry: TemplateCardEntry): string {
   })
 }
 
-function buildTemplatePreviewSvg(template: Template): string | null {
+export function buildTemplatePreviewSvg(template: Template): string | null {
   try {
     const preset = getTemplateById(template.id)
     const input = Object.fromEntries(
@@ -409,7 +409,7 @@ function buildTemplatePreviewSvg(template: Template): string | null {
   }
 }
 
-function buildUserTemplatePreviewSvg(draft: CanvasDraftDocument | null): string | null {
+export function buildUserTemplatePreviewSvg(draft: CanvasDraftDocument | null): string | null {
   if (!draft) {
     return null
   }

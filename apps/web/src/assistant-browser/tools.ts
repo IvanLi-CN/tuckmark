@@ -19,6 +19,7 @@ import {
   saveInventoryDemandDraft,
   saveInventoryMaterial,
 } from "../inventory-data-store.js"
+import { claimDeviceProbe } from "../lib/device-probe-throttle.js"
 import type { CanvasDraftDocument, PreviewArtifact, PreviewResult } from "../types.js"
 import { listUserTemplates, readUserTemplate, saveUserTemplate } from "../user-template-store.js"
 import {
@@ -404,9 +405,6 @@ async function findDemandByIdempotencyKey(
 }
 
 export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
-  /** Last probe per printer, so the tool cannot hammer a device the UI throttles. */
-  const lastProbeAt = new Map<string, number>()
-  const PROBE_INTERVAL_MS = 10_000
   const tools: ToolSet = {
     templates_list: tool({
       description:
@@ -1187,13 +1185,13 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
       execute: async (input) => {
         const args = { printerId: requireText(input, "printerId") }
         const printerName = optionalText(input, "printerName")
-        const now = Date.now()
-        const previous = lastProbeAt.get(args.printerId)
-        if (previous !== undefined && now - previous < PROBE_INTERVAL_MS) {
-          const wait = Math.ceil((PROBE_INTERVAL_MS - (now - previous)) / 1000)
-          return json({ ok: false, message: `该打印机刚探测过，请 ${wait} 秒后再试。` })
+        const claim = claimDeviceProbe(args.printerId)
+        if (!claim.allowed) {
+          return json({
+            ok: false,
+            message: `该打印机刚探测过，请 ${claim.waitSeconds} 秒后再试。`,
+          })
         }
-        lastProbeAt.set(args.printerId, now)
         try {
           const result = await runtime.apiClient.probePrinter({
             ...args,
@@ -1208,7 +1206,7 @@ export function createAssistantTools(runtime: AssistantToolRuntime): ToolSet {
 
     runtime_status: tool({
       description:
-        "Read the active runtime surface, data readiness and assistant provider state. Read-only.",
+        "Read the active runtime surface, browser-direct readiness, connected printer and data-directory readiness. Read-only.",
       inputSchema: jsonSchema({ type: "object", properties: {}, additionalProperties: false }),
       execute: async () => json(await runtime.getRuntimeStatus()),
     }),

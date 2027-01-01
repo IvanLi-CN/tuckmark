@@ -8,6 +8,8 @@ import { SystemAssistantCard } from "./system-assistant-card.js"
 import { SystemDataStorageCard } from "./system-data-storage-card.js"
 import { SystemDiagnosticsCard } from "./system-diagnostics-card.js"
 import type { WorkbenchController } from "./workbench-controller.js"
+import { useWorkbenchSearchParams } from "./workbench-navigation.js"
+import { useWorkbenchPanelFocusNonce } from "./workbench-panel-focus.js"
 import {
   ArchivedTemplateManagementCard,
   EmptyMini,
@@ -31,42 +33,82 @@ export default function WorkbenchSystemRoute({
   // showing state nobody updated.
   const assistantRuntime = useWorkbenchAssistantRuntime()
   const systemAssistantClient = assistantRuntime?.client ?? null
+  const searchParams = useWorkbenchSearchParams()
+  const panelParam = searchParams.get("panel")
+  const panelTargetId = React.useMemo(() => {
+    switch (panelParam) {
+      case "settings":
+        return "system-panel-settings"
+      case "data-storage":
+        return "system-panel-data-storage"
+      case "diagnostics":
+        return "system-panel-diagnostics"
+      case "assistant":
+        return "system-panel-assistant"
+      case "archived-templates":
+        return "system-panel-archived-templates"
+      default:
+        return null
+    }
+  }, [panelParam])
+  const focusNonce = useWorkbenchPanelFocusNonce(panelTargetId)
+
+  React.useEffect(() => {
+    void focusNonce
+    if (!panelTargetId) {
+      return
+    }
+    const target = document.getElementById(panelTargetId)
+    if (!target) {
+      return
+    }
+    target.scrollIntoView({ block: "nearest" })
+    target.focus({ preventScroll: true })
+  }, [focusNonce, panelTargetId])
 
   return (
     <section className="tm-system">
       <div className="tm-system__grid">
-        <SystemDataStorageCard
-          busy={controller.dataDirectoryBusy}
-          dialog={controller.dataDirectoryDialog}
-          isDemo={controller.context.mode === "demo"}
-          status={controller.dataDirectoryStatus}
-          onCancelDialog={controller.cancelDataDirectoryDialog}
-          onChooseDirectory={() => void controller.chooseDataDirectory()}
-          onConfirmAttachment={(mode) => void controller.confirmDataDirectoryAttachment(mode)}
-          onConfirmImport={() => void controller.confirmImportDataArchive()}
-          onConfirmRestore={() => void controller.confirmRestoreBackup()}
-          onConfirmForcedReplacement={() => void controller.confirmForcedDataReplacement()}
-          onCreateBackup={() => void controller.createManualDataBackup()}
-          onExportArchive={() => void controller.exportDataArchive()}
-          onInspectImportArchive={(file) => void controller.inspectImportDataArchive(file)}
-          onInspectRestoreBackup={(entry) => void controller.inspectRestoreBackup(entry)}
-          onRequestPermission={() => void controller.requestDataDirectoryPermission()}
-          onOpenForceReplacementConfirmation={controller.openForceReplacementConfirmation}
-          onRetryPendingDrafts={() => void controller.retryPendingDataReplacement()}
-          onSyncNow={() => void controller.syncDataDirectoryNow()}
-          onTakeOverWrites={controller.takeOverDataDirectoryWrites}
-        />
+        <div id="system-panel-data-storage" tabIndex={-1} className="tm-panel-focus-target">
+          <SystemDataStorageCard
+            busy={controller.dataDirectoryBusy}
+            dialog={controller.dataDirectoryDialog}
+            isDemo={controller.context.mode === "demo"}
+            status={controller.dataDirectoryStatus}
+            onCancelDialog={controller.cancelDataDirectoryDialog}
+            onChooseDirectory={() => void controller.chooseDataDirectory()}
+            onConfirmAttachment={(mode) => void controller.confirmDataDirectoryAttachment(mode)}
+            onConfirmImport={() => void controller.confirmImportDataArchive()}
+            onConfirmRestore={() => void controller.confirmRestoreBackup()}
+            onConfirmForcedReplacement={() => void controller.confirmForcedDataReplacement()}
+            onCreateBackup={() => void controller.createManualDataBackup()}
+            onExportArchive={() => void controller.exportDataArchive()}
+            onInspectImportArchive={(file) => void controller.inspectImportDataArchive(file)}
+            onInspectRestoreBackup={(entry) => void controller.inspectRestoreBackup(entry)}
+            onRequestPermission={() => void controller.requestDataDirectoryPermission()}
+            onOpenForceReplacementConfirmation={controller.openForceReplacementConfirmation}
+            onRetryPendingDrafts={() => void controller.retryPendingDataReplacement()}
+            onSyncNow={() => void controller.syncDataDirectoryNow()}
+            onTakeOverWrites={controller.takeOverDataDirectoryWrites}
+          />
+        </div>
 
-        <SystemAssistantCard
-          context={controller.context}
-          client={systemAssistantClient ?? undefined}
-        />
+        <div id="system-panel-assistant" tabIndex={-1} className="tm-panel-focus-target">
+          <SystemAssistantCard
+            context={controller.context}
+            client={systemAssistantClient ?? undefined}
+          />
+        </div>
 
-        <SystemDiagnosticsCard />
+        <div id="system-panel-diagnostics" tabIndex={-1} className="tm-panel-focus-target">
+          <SystemDiagnosticsCard />
+        </div>
 
-        <ArchivedTemplateManagementCard controller={controller} />
+        <div id="system-panel-archived-templates" tabIndex={-1} className="tm-panel-focus-target">
+          <ArchivedTemplateManagementCard controller={controller} />
+        </div>
 
-        <Card className="tm-panel">
+        <Card id="system-panel-settings" tabIndex={-1} className="tm-panel tm-panel-focus-target">
           <CardHeader>
             <CardTitle as="h2">应用设置</CardTitle>
           </CardHeader>

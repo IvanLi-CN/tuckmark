@@ -1,5 +1,10 @@
 import { Info, Route } from "lucide-react"
 
+import {
+  type AssistantAttachment,
+  attachmentKindLabel,
+  formatAttachmentSize,
+} from "./assistant-browser/attachments.js"
 import { Badge } from "./components/ui/badge.js"
 import { Button } from "./components/ui/button.js"
 import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover.js"
@@ -43,6 +48,7 @@ function contextSummary(context: AssistantRouteContext): string {
 type AssistantContextChipProps = {
   context: AssistantRouteContext
   message: string
+  attachments?: readonly AssistantAttachment[]
   conversationRoute?: string | null
   onNewConversation?: () => void
 }
@@ -50,6 +56,7 @@ type AssistantContextChipProps = {
 export function AssistantContextChip({
   context,
   message,
+  attachments = [],
   conversationRoute = null,
   onNewConversation,
 }: AssistantContextChipProps) {
@@ -92,6 +99,17 @@ export function AssistantContextChip({
             </dd>
             <dt className="text-muted-foreground">库存范围</dt>
             <dd className="break-all text-foreground">{context.inventoryScope ?? "未指定"}</dd>
+            <dt className="text-muted-foreground">附件</dt>
+            <dd className="break-words text-foreground">
+              {attachments.length === 0
+                ? "未添加附件"
+                : attachments
+                    .map(
+                      (attachment) =>
+                        `${attachment.name}（${attachmentKindLabel(attachment.kind)} · ${formatAttachmentSize(attachment.size)}）`
+                    )
+                    .join("；")}
+            </dd>
           </dl>
           <div className="grid gap-1 border-t border-border/70 pt-2">
             <span className="font-medium text-foreground">不会发送</span>

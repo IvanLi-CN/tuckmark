@@ -9,6 +9,7 @@
     "baseUrl": ".",
     "paths": {
       "@tuckmark/assistant": ["../../packages/assistant/src/contracts.ts"],
+      "@tuckmark/core/capabilities": ["../../packages/core/src/capabilities.ts"],
       "@tuckmark/inventory": ["../../plugins/inventory/src/index.ts"]
     },
     "allowImportingTsExtensions": false,

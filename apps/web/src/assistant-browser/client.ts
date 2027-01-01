@@ -32,7 +32,10 @@ import type {
   AssistantApprovalDecision,
   AssistantClient,
   AssistantConfigInput,
+  AssistantLaunchInput,
+  AssistantLaunchResult,
   AssistantSubmitInput,
+  AssistantSubmitOptions,
 } from "../assistant-client.js"
 import { AssistantClientError } from "../assistant-client.js"
 import { isServerHttpDataSurface } from "../devd-data-client.js"
@@ -47,14 +50,15 @@ import {
 } from "./approval-batch.js"
 import { setApprovalVerdicts } from "./approval-decisions.js"
 import { composeMessageText } from "./attachments.js"
-import type {
-  AssistantSurface,
-  BrowserApproval,
-  BrowserAssistantStore,
-  BrowserConversation,
-  BrowserJob,
-  BrowserProviderConfig,
-  BrowserUsage,
+import {
+  type AssistantSurface,
+  type BrowserApproval,
+  type BrowserAssistantStore,
+  type BrowserConversation,
+  type BrowserJob,
+  type BrowserProviderConfig,
+  type BrowserUsage,
+  isRetryableSettledJobStatus,
 } from "./contracts.js"
 import { randomId } from "./ids.js"
 import {
@@ -120,6 +124,18 @@ export type BrowserAssistantClientOptions = {
 
 function createId(): string {
   return randomId()
+}
+
+function toConversationMeta(conversation: BrowserConversation): AssistantConversationMeta {
+  return {
+    schema: "tuckmark.assistant-conversation.v1",
+    id: conversation.id,
+    title: conversation.title,
+    createdAt: conversation.createdAt,
+    updatedAt: conversation.updatedAt,
+    status: "active",
+    context: conversation.context,
+  }
 }
 
 function readTabId(): string {
@@ -665,6 +681,10 @@ export class BrowserAssistantClient implements AssistantClient {
   private readonly activeJobs = new Map<string, string>()
   /** Conversations with a submit in flight, claimed before the first await. */
   private readonly submitting = new Set<string>()
+  /** In-flight idempotent launches, keyed by request id. */
+  private readonly launches = new Map<string, Promise<AssistantLaunchResult>>()
+  /** Fallback launch mapping for stores without durable launch claims. */
+  private readonly launchConversations = new Map<string, string>()
   /** Set by `close()`: a snapshot started before teardown must not report. */
   private closed = false
 
@@ -1483,15 +1503,7 @@ export class BrowserAssistantClient implements AssistantClient {
   }
 
   async listConversations(): Promise<AssistantConversationMeta[]> {
-    return (await this.store.listConversations()).map((conversation) => ({
-      schema: "tuckmark.assistant-conversation.v1",
-      id: conversation.id,
-      title: conversation.title,
-      createdAt: conversation.createdAt,
-      updatedAt: conversation.updatedAt,
-      status: "active",
-      context: conversation.context,
-    }))
+    return (await this.store.listConversations()).map(toConversationMeta)
   }
 
   async createConversation(input: {
@@ -1504,15 +1516,70 @@ export class BrowserAssistantClient implements AssistantClient {
     } catch (error) {
       throwStorageError(error)
     }
-    return {
-      schema: "tuckmark.assistant-conversation.v1",
-      id: conversation.id,
-      title: conversation.title,
-      createdAt: conversation.createdAt,
-      updatedAt: conversation.updatedAt,
-      status: "active",
-      context: conversation.context,
+    return toConversationMeta(conversation)
+  }
+
+  async launchConversation(input: AssistantLaunchInput): Promise<AssistantLaunchResult> {
+    const inFlight = this.launches.get(input.requestId)
+    if (inFlight) {
+      return await inFlight
     }
+    const launch = this.launchConversationOnce(input).finally(() => {
+      if (this.launches.get(input.requestId) === launch) {
+        this.launches.delete(input.requestId)
+      }
+    })
+    this.launches.set(input.requestId, launch)
+    return await launch
+  }
+
+  private async launchConversationOnce(
+    input: AssistantLaunchInput
+  ): Promise<AssistantLaunchResult> {
+    let conversation: BrowserConversation
+    if (this.store.claimLaunchConversation) {
+      try {
+        const claim = await this.store.claimLaunchConversation({
+          requestId: input.requestId,
+          conversationId: createId(),
+          context: input.context,
+        })
+        conversation = claim.conversation
+      } catch (error) {
+        throwStorageError(error)
+      }
+    } else {
+      const mappedId = this.launchConversations.get(input.requestId)
+      let mapped: BrowserConversation | null = null
+      if (mappedId) {
+        try {
+          mapped = await this.store.getConversation(mappedId)
+        } catch (error) {
+          throwStorageError(error)
+        }
+      }
+      if (mapped) {
+        conversation = mapped
+      } else {
+        const id = createId()
+        try {
+          conversation = await this.store.createConversation({ id, context: input.context })
+        } catch (error) {
+          throwStorageError(error)
+        }
+        this.launchConversations.set(input.requestId, conversation.id)
+      }
+    }
+    const submission = await this.submitMessage(
+      conversation.id,
+      {
+        requestId: input.requestId,
+        content: input.content,
+        attachments: input.attachments,
+      },
+      { idempotent: true }
+    )
+    return { conversation: toConversationMeta(conversation), submission }
   }
 
   async deleteConversation(conversationId: string): Promise<void> {
@@ -1525,6 +1592,9 @@ export class BrowserAssistantClient implements AssistantClient {
       this.runtimes.delete(conversationId)
     }
     await this.store.deleteConversation(conversationId)
+    for (const [requestId, mappedId] of this.launchConversations) {
+      if (mappedId === conversationId) this.launchConversations.delete(requestId)
+    }
     for (const approval of approvals) {
       this.approvalPreviews.delete(approval.id)
       await this.clearReviewDraft(approval.id)
@@ -1547,6 +1617,7 @@ export class BrowserAssistantClient implements AssistantClient {
     this.runtimes.clear()
     this.approvalPreviews.clear()
     this.approvalIdByToolCallId.clear()
+    this.launchConversations.clear()
     await Promise.allSettled([...this.reviewDraftWrites.values()])
     clearAllNetlistReviewDrafts()
     return { deleted: await this.store.clearConversations() }
@@ -1554,7 +1625,8 @@ export class BrowserAssistantClient implements AssistantClient {
 
   async submitMessage(
     conversationId: string,
-    input: AssistantSubmitInput
+    input: AssistantSubmitInput,
+    options?: AssistantSubmitOptions
   ): Promise<AssistantSubmission> {
     // Claim synchronously: two clicks both read the store before either job is
     // written, and a turn already streaming here owns the conversation's job.
@@ -1567,7 +1639,7 @@ export class BrowserAssistantClient implements AssistantClient {
     }
     this.submitting.add(conversationId)
     try {
-      return await this.submitClaimed(conversationId, input)
+      return await this.submitClaimed(conversationId, input, options)
     } finally {
       this.submitting.delete(conversationId)
     }
@@ -1576,10 +1648,23 @@ export class BrowserAssistantClient implements AssistantClient {
   /** The turn itself; `submitMessage` owns the per-conversation claim. */
   private async submitClaimed(
     conversationId: string,
-    input: AssistantSubmitInput
+    input: AssistantSubmitInput,
+    options?: AssistantSubmitOptions
   ): Promise<AssistantSubmission> {
     const runtime = await this.ensureRuntime(conversationId)
     const jobs = await this.store.listJobs(conversationId)
+    if (options?.idempotent) {
+      const existing = jobs.find(
+        (job) => job.requestId === input.requestId && !isRetryableSettledJobStatus(job.status)
+      )
+      if (existing) {
+        return {
+          conversationId,
+          submissionId: `browser-submission-${input.requestId}`,
+          requestId: input.requestId,
+        }
+      }
+    }
     // A retry after a failure keeps the request id so the UI cannot double-send
     // one turn; a job that already settled must not block the new attempt.
     const inFlight = jobs.some(
@@ -1598,7 +1683,7 @@ export class BrowserAssistantClient implements AssistantClient {
     // error and must not be reported as a service failure, nor leave a job row
     // claiming a turn that never started.
     const body = composeMessageText(input.content, attachments)
-    const job: BrowserJob = {
+    let job: BrowserJob = {
       // A fresh row per attempt: the request id dedupes the turn, but reusing it
       // as the row id made a retry inherit the first attempt's settlement and
       // never settle at all.
@@ -1615,10 +1700,26 @@ export class BrowserAssistantClient implements AssistantClient {
     // A new turn starts from a clean slate: the previous provider failure
     // must not be projected onto the message that is now being generated.
     this.providerErrors.delete(conversationId)
-    try {
-      await this.store.saveJob(job)
-    } catch (error) {
-      throwStorageError(error)
+    if (options?.idempotent && this.store.claimJob) {
+      try {
+        const claim = await this.store.claimJob(job)
+        if (!claim.claimed) {
+          return {
+            conversationId,
+            submissionId: `browser-submission-${input.requestId}`,
+            requestId: input.requestId,
+          }
+        }
+        job = claim.job
+      } catch (error) {
+        throwStorageError(error)
+      }
+    } else {
+      try {
+        await this.store.saveJob(job)
+      } catch (error) {
+        throwStorageError(error)
+      }
     }
     runtime.job.id = job.id
     this.activeJobs.set(conversationId, job.id)

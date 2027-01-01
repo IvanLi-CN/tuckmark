@@ -25,10 +25,13 @@ Terms used across Tuckmark product and engineering documents. This file is gloss
 - `canvas workspace`: the route-owned freeform template editor for scratch drafts, system-template copies, and user templates.
 - `inventory workspace`: the route-owned inventory browser and editor for materials, stock adjustments, template bindings, and inventory label printing.
 - `device drawer`: the shared right-side drawer for device selection, print-path status, and device actions.
+- `command palette`: the keyboard-first workbench overlay that searches and navigates, runs read-only or single-step confirmed actions, hands complex or destructive actions to canonical surfaces, and launches an `assistant conversation`; it is not a page and does not own conversation state.
+- `palette action`: one selectable `command palette` entry; it may navigate, search, run a read-only or single-step confirmed action, hand off to a canonical workbench surface, or launch the `assistant`.
+- `capability registry`: the single catalog of product capabilities with stable ids, effects, supported surfaces, per-surface modes, and runtime availability; the CLI, `assistant`, and `command palette` adapters reference it instead of maintaining separate feature lists.
+- `assistant launch handoff`: the `command palette`'s single-use handoff that opens a new `assistant conversation` with the submitted prompt, attachments, and context summary; the `browser assistant harness` owns the resulting `assistant turn`.
+- `palette handoff state`: the in-memory, consume-once payload that lets a `command palette` hand non-serializable context (for example a template package file) to a canonical workbench surface; it is never persisted in URLs, browser storage, logs, or audit.
 - `recent activity registry`: the browser-local metadata registry that records recent templates and recent prints.
 - `focus-paired dual-pane`: the narrow desktop responsive contract that keeps the center workspace visible and swaps the active side pair based on user focus.
-
-## Templates
 
 ## Diagnostics
 
@@ -69,4 +72,5 @@ Terms used across Tuckmark product and engineering documents. This file is gloss
 - `assistant turn`: one user submission and the generation it triggers; the user-visible unit of assistant work.
 - `generation task`: the browser-local work record for one assistant turn; panel close and route changes do not stop it, while a full page reload marks an in-flight stream interrupted.
 - `assistant approval`: the single-use in-conversation confirmation for one write tool; distinct from the agent-import confirmation page.
-- `assistant context summary`: the route-scoped facts attached to an assistant turn (route, template identity, element count, printer and readiness state, inventory scope), shown in the context chip.
+- `assistant attachment`: a user-supplied file parsed locally in the browser and attached to an `assistant turn`; it is not uploaded to a Tuckmark service.
+- `assistant context summary`: the route-scoped facts attached to an assistant turn (route, template identity, element count, inventory scope); the launch-time snapshot is shown in the pre-send summary and “what was sent” view, conversation context persists route, template id, and includeDraft, while the context chip renders the current route summary and notes route changes; printer and readiness are read separately through runtime status.

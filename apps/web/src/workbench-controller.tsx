@@ -54,6 +54,7 @@ import {
   recordRecentCanvasDimension,
 } from "./lib/canvas-dimensions.js"
 import { canvasDotsToMillimeters, canvasMillimetersToDots } from "./lib/canvas-units.js"
+import { claimDeviceProbe } from "./lib/device-probe-throttle.js"
 import { loadRecentActivity, type RecentActivityState } from "./lib/recent-activity.js"
 import type { DataDirectoryStage } from "./logging/helpers.js"
 import { diagnostics } from "./logging/index.js"
@@ -199,6 +200,11 @@ export type WorkbenchDeviceDrawerFeedback = {
   action: DeviceDrawerAction
   tone: "info" | "error"
   title: string
+  message: string
+}
+export type PrintCurrentPreviewOutcome = {
+  ok: boolean
+  simulated: boolean
   message: string
 }
 export type WorkbenchStoryStateOverrides = {
@@ -515,6 +521,7 @@ export function useWorkbenchController({
   } | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState<string | null>(null)
+  const lastOperationErrorRef = React.useRef<string | null>(null)
   const [recentActivity, setRecentActivity] = React.useState<RecentActivityState>(() =>
     loadRecentActivity()
   )
@@ -825,10 +832,13 @@ export function useWorkbenchController({
     async <T,>(key: string, task: () => Promise<T>): Promise<T | undefined> => {
       setBusy(key)
       setError(null)
+      lastOperationErrorRef.current = null
       try {
         return await task()
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause))
+        const message = cause instanceof Error ? cause.message : String(cause)
+        lastOperationErrorRef.current = message
+        setError(message)
         return undefined
       } finally {
         setBusy(null)
@@ -1535,10 +1545,15 @@ export function useWorkbenchController({
     setRecentActivity(applySyncStateToBrowser(nextState, [...SYNC_PRESET_IDS]))
   }, [])
 
-  const printCurrentPreview = React.useCallback(async () => {
+  const printCurrentPreview = React.useCallback(async (): Promise<PrintCurrentPreviewOutcome> => {
+    const failure = (message?: string): PrintCurrentPreviewOutcome => ({
+      ok: false,
+      simulated: false,
+      message: message ?? lastOperationErrorRef.current ?? "打印失败。",
+    })
     if (!preview) {
       setError("先生成一个预览，再提交打印。")
-      return
+      return failure("先生成一个预览，再提交打印。")
     }
 
     const hasTarget =
@@ -1547,7 +1562,7 @@ export function useWorkbenchController({
 
     if (context.mode !== "demo" && !hasTarget) {
       setError("先选择 service-api 打印机，或连接浏览器直连打印机，再提交打印。")
-      return
+      return failure("先选择 service-api 打印机，或连接浏览器直连打印机，再提交打印。")
     }
 
     const sourceWidthDots = resolveSourceWidthDots(previewPrintSource)
@@ -1560,7 +1575,7 @@ export function useWorkbenchController({
         : null
     if (capabilityError) {
       setError(capabilityError)
-      return
+      return failure(capabilityError)
     }
 
     if (context.mode === "demo") {
@@ -1577,8 +1592,13 @@ export function useWorkbenchController({
           previewPrintSource,
           selectedPrinter?.name ?? browserPrinter?.name ?? "Demo printer"
         )
+        return {
+          ok: true,
+          simulated: true,
+          message: "演示打印已完成（未发送到真实硬件）。",
+        }
       }
-      return
+      return failure()
     }
 
     if (hasServerPrinterFlow && selectedPrinter) {
@@ -1587,13 +1607,18 @@ export function useWorkbenchController({
           executeServerPrint(printer, previewPrintSource)
         )
         if (result?.preview) {
-          await syncArtifactData(result.preview)
+          try {
+            await syncArtifactData(result.preview)
+          } catch (error) {
+            setError(error instanceof Error ? error.message : String(error))
+          }
         }
         if (result) {
           setPrintResult(result)
           finalizePrintSuccess(previewPrintSource, selectedPrinter.name ?? selectedPrinter.id)
+          return { ok: true, simulated: false, message: "已发送打印任务。" }
         }
-        return
+        return failure()
       }
 
       const result = await runServerTaskWithRecovery("server-print-artifact", (printer) =>
@@ -1606,8 +1631,9 @@ export function useWorkbenchController({
       if (result) {
         setPrintResult(result)
         finalizePrintSuccess(previewPrintSource, selectedPrinter.name ?? selectedPrinter.id)
+        return { ok: true, simulated: false, message: "已发送打印任务。" }
       }
-      return
+      return failure()
     }
 
     if (browserPrinter && previewPrintSource) {
@@ -1624,18 +1650,19 @@ export function useWorkbenchController({
         setArtifactData(result.materialized.data)
         setPrintResult(result.print)
         finalizePrintSuccess(previewPrintSource, browserPrinter.name)
+        return { ok: true, simulated: false, message: "已发送浏览器直连打印任务。" }
       }
-      return
+      return failure()
     }
 
     if (!artifactData || !browserPrinter) {
       setError("先连接当前浏览器中的打印机。")
-      return
+      return failure("先连接当前浏览器中的打印机。")
     }
 
     if (!artifactData.packets) {
       setError("当前预览尚未准备浏览器直连打印数据，请重新生成预览或直接从标签入口打印。")
-      return
+      return failure("当前预览尚未准备浏览器直连打印数据，请重新生成预览或直接从标签入口打印。")
     }
     const packets = artifactData.packets
 
@@ -1648,7 +1675,9 @@ export function useWorkbenchController({
     if (result) {
       setPrintResult(result)
       finalizePrintSuccess(previewPrintSource, browserPrinter.name)
+      return { ok: true, simulated: false, message: "已发送浏览器直连打印任务。" }
     }
+    return failure()
   }, [
     artifactData,
     browserDirectAvailable,
@@ -1875,7 +1904,13 @@ export function useWorkbenchController({
   const probeSelectedPrinter = React.useCallback(async () => {
     if (!selectedPrinter) {
       setError("先选择一个 service-api 打印机。")
-      return
+      return null
+    }
+    const claim = claimDeviceProbe(selectedPrinter.id)
+    if (!claim.allowed) {
+      const message = `该打印机刚探测过，请 ${claim.waitSeconds} 秒后再试。`
+      setError(message)
+      return { ok: false, message, stage: "探测节流" }
     }
     const result = await run("probe-printer", () =>
       client.probePrinter({
@@ -1886,6 +1921,7 @@ export function useWorkbenchController({
     if (result) {
       setProbeResult(result)
     }
+    return result ?? null
   }, [client, run, selectedPrinter])
 
   const probeDeviceDrawerPrinter = React.useCallback(async () => {
@@ -1896,6 +1932,17 @@ export function useWorkbenchController({
         tone: "error",
         title: "探测失败",
         message: "先选择一个 service-api 打印机。",
+      })
+      return
+    }
+    const claim = claimDeviceProbe(selectedPrinter.id)
+    if (!claim.allowed) {
+      setDeviceDrawerFeedback({
+        section: "service-api",
+        action: "probe-printer",
+        tone: "error",
+        title: "探测节流",
+        message: `该打印机刚探测过，请 ${claim.waitSeconds} 秒后再试。`,
       })
       return
     }
@@ -2151,6 +2198,8 @@ export function useWorkbenchController({
     void refreshDataDirectoryStatus()
   }, [coordinator, refreshDataDirectoryStatus])
 
+  const getLastOperationError = React.useCallback(() => lastOperationErrorRef.current, [])
+
   return {
     artifactData,
     browserDirectAvailable,
@@ -2194,6 +2243,7 @@ export function useWorkbenchController({
     handleImportantUserDataSaved,
     documentRenderOptions,
     error,
+    getLastOperationError,
     hasServerPrinterFlow,
     inventoryStoryState: storyStateOverrides?.inventoryStoryState ?? null,
     preview,

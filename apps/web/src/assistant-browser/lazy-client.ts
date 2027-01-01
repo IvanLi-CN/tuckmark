@@ -17,8 +17,11 @@ import type {
   AssistantApprovalDecision,
   AssistantClient,
   AssistantConfigInput,
+  AssistantLaunchInput,
+  AssistantLaunchResult,
   AssistantStatus,
   AssistantSubmitInput,
+  AssistantSubmitOptions,
 } from "../assistant-client.js"
 import type { BrowserAssistantClient } from "./client.js"
 import type { AssistantSurface } from "./contracts.js"
@@ -107,6 +110,10 @@ export class LazyBrowserAssistantClient implements AssistantClient {
     return await (await this.getClient()).createConversation(input)
   }
 
+  async launchConversation(input: AssistantLaunchInput): Promise<AssistantLaunchResult> {
+    return await (await this.getClient()).launchConversation(input)
+  }
+
   async deleteConversation(conversationId: string): Promise<void> {
     await (await this.getClient()).deleteConversation(conversationId)
   }
@@ -121,9 +128,10 @@ export class LazyBrowserAssistantClient implements AssistantClient {
 
   async submitMessage(
     conversationId: string,
-    input: AssistantSubmitInput
+    input: AssistantSubmitInput,
+    options?: AssistantSubmitOptions
   ): Promise<AssistantSubmission> {
-    return await (await this.getClient()).submitMessage(conversationId, input)
+    return await (await this.getClient()).submitMessage(conversationId, input, options)
   }
 
   async stop(conversationId: string): Promise<AssistantAbortResult> {

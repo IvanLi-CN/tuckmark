@@ -18,8 +18,11 @@ import {
   type AssistantConfigInput,
   type AssistantConfigView,
   type AssistantConnectionTest,
+  type AssistantLaunchInput,
+  type AssistantLaunchResult,
   type AssistantStatus,
   type AssistantSubmitInput,
+  type AssistantSubmitOptions,
 } from "./assistant-client.js"
 
 export const fixtureContext: AssistantConversationContext = {
@@ -209,6 +212,9 @@ export class FixtureAssistantClient implements AssistantClient {
   readonly calls: FixtureCall[] = []
   onSubmit: ((conversationId: string, input: AssistantSubmitInput) => void) | null = null
   submitError: Error | null = null
+  readonly #launches = new Map<string, string>()
+  readonly #launchPromises = new Map<string, Promise<AssistantLaunchResult>>()
+  readonly #submittedRequests = new Map<string, Set<string>>()
   #submitGate: Promise<void> | null = null
   #releaseSubmit: (() => void) | null = null
 
@@ -300,8 +306,14 @@ export class FixtureAssistantClient implements AssistantClient {
     context: AssistantConversationContext
   }): Promise<AssistantConversationMeta> {
     this.#record("createConversation", input)
+    let nextId = `conversation-${this.conversations.length + 1}`
+    let suffix = this.conversations.length + 1
+    while (this.conversations.some((conversation) => conversation.id === nextId)) {
+      suffix += 1
+      nextId = `conversation-${suffix}`
+    }
     const meta = createConversationMeta({
-      id: `conversation-${this.conversations.length + 1}`,
+      id: nextId,
       title: null,
       context: input.context,
     })
@@ -313,10 +325,51 @@ export class FixtureAssistantClient implements AssistantClient {
     return meta
   }
 
+  async launchConversation(input: AssistantLaunchInput): Promise<AssistantLaunchResult> {
+    const inFlight = this.#launchPromises.get(input.requestId)
+    if (inFlight) {
+      return await inFlight
+    }
+    const launch = this.#launchConversationOnce(input).finally(() => {
+      if (this.#launchPromises.get(input.requestId) === launch) {
+        this.#launchPromises.delete(input.requestId)
+      }
+    })
+    this.#launchPromises.set(input.requestId, launch)
+    return await launch
+  }
+
+  async #launchConversationOnce(input: AssistantLaunchInput): Promise<AssistantLaunchResult> {
+    this.#record("launchConversation", input)
+    const existingId = this.#launches.get(input.requestId)
+    const existing = existingId
+      ? this.conversations.find((conversation) => conversation.id === existingId)
+      : undefined
+    const conversation = existing ?? (await this.createConversation({ context: input.context }))
+    this.#launches.set(input.requestId, conversation.id)
+    const submission = await this.submitMessage(
+      conversation.id,
+      {
+        requestId: input.requestId,
+        content: input.content,
+        attachments: input.attachments,
+      },
+      { idempotent: true }
+    )
+    return { conversation, submission }
+  }
+
   async deleteConversation(conversationId: string): Promise<void> {
     this.#record("deleteConversation", conversationId)
     this.conversations = this.conversations.filter((entry) => entry.id !== conversationId)
     this.snapshots.delete(conversationId)
+    this.#submittedRequests.delete(conversationId)
+    for (const [requestId, mappedId] of this.#launches) {
+      if (mappedId === conversationId) {
+        this.#launches.delete(requestId)
+        this.#launchPromises.delete(requestId)
+      }
+    }
   }
 
   async clearConversations(): Promise<{ deleted: number }> {
@@ -324,6 +377,9 @@ export class FixtureAssistantClient implements AssistantClient {
     const deleted = this.conversations.length
     this.conversations = []
     this.snapshots.clear()
+    this.#launches.clear()
+    this.#launchPromises.clear()
+    this.#submittedRequests.clear()
     return { deleted }
   }
 
@@ -338,16 +394,37 @@ export class FixtureAssistantClient implements AssistantClient {
 
   async submitMessage(
     conversationId: string,
-    input: AssistantSubmitInput
+    input: AssistantSubmitInput,
+    options?: AssistantSubmitOptions
   ): Promise<AssistantSubmission> {
     this.#record("submitMessage", conversationId, input)
+    if (options?.idempotent && this.#submittedRequests.get(conversationId)?.has(input.requestId)) {
+      return {
+        conversationId,
+        submissionId: `submission-${input.requestId}`,
+        requestId: input.requestId,
+      }
+    }
     if (this.#submitGate) {
       await this.#submitGate
+    }
+    if (!this.conversations.some((entry) => entry.id === conversationId)) {
+      throw new AssistantClientError("conversation-not-found", "会话不存在。", false, 404)
+    }
+    if (options?.idempotent && this.#submittedRequests.get(conversationId)?.has(input.requestId)) {
+      return {
+        conversationId,
+        submissionId: `submission-${input.requestId}`,
+        requestId: input.requestId,
+      }
     }
     if (this.submitError) {
       throw this.submitError
     }
     this.onSubmit?.(conversationId, input)
+    const submitted = this.#submittedRequests.get(conversationId) ?? new Set<string>()
+    submitted.add(input.requestId)
+    this.#submittedRequests.set(conversationId, submitted)
     return {
       conversationId,
       submissionId: `submission-${input.requestId}`,

@@ -57,7 +57,9 @@ import {
 } from "./workbench-app.js"
 import type { WorkbenchController } from "./workbench-controller.js"
 import WorkbenchInventoryDemands from "./workbench-inventory-demands.js"
-import { useWorkbenchNavigate } from "./workbench-navigation.js"
+import { useWorkbenchNavigate, useWorkbenchSearchParams } from "./workbench-navigation.js"
+import { useWorkbenchPanelFocusNonce } from "./workbench-panel-focus.js"
+import { useWorkbenchRouteIntentNonce } from "./workbench-route-intent.js"
 
 type TemplateOption =
   | {
@@ -204,6 +206,10 @@ function InventoryMaterialsRoute({
   const runtimeDataGenerationRef = React.useRef(runtimeDataGeneration)
   const startupReady = storyState ? true : controller.startupSyncReady
   const navigate = useWorkbenchNavigate()
+  const searchParams = useWorkbenchSearchParams()
+  const archivedParam = searchParams.get("archived")
+  const inventoryRouteIntentNonce = useWorkbenchRouteIntentNonce("/inventory")
+  const panelParam = searchParams.get("panel")
   const isDetailRoute = typeof materialId === "string" && materialId.length > 0
   const isNewMaterialRoute = materialId === "new"
   const selectedMaterialId = isDetailRoute && !isNewMaterialRoute && materialId ? materialId : ""
@@ -240,7 +246,7 @@ function InventoryMaterialsRoute({
   const [demands, setDemands] = React.useState<InventoryDemand[]>(storyState?.demands ?? [])
   const [materialDraft, setMaterialDraft] = React.useState<MaterialDraft>(createEmptyMaterialDraft)
   const [search, setSearch] = React.useState("")
-  const [showArchived, setShowArchived] = React.useState(false)
+  const [showArchived, setShowArchived] = React.useState(() => archivedParam === "1")
   const [adjustments, setAdjustments] = React.useState<InventoryAdjustment[]>(
     storyState?.adjustments ?? []
   )
@@ -378,6 +384,41 @@ function InventoryMaterialsRoute({
     runtimeDataGenerationRef.current = runtimeDataGeneration
     void refresh()
   }, [refresh, runtimeDataGeneration])
+
+  React.useEffect(() => {
+    void inventoryRouteIntentNonce
+    setShowArchived(archivedParam === "1")
+  }, [archivedParam, inventoryRouteIntentNonce])
+
+  const detailFocusTargetId = React.useMemo(() => {
+    if (!isDetailRoute || !panelParam) {
+      return null
+    }
+    switch (panelParam) {
+      case "adjustment":
+        return "inventory-detail-adjustment"
+      case "bindings":
+        return "inventory-detail-bindings"
+      case "print":
+        return "inventory-detail-print"
+      default:
+        return null
+    }
+  }, [isDetailRoute, panelParam])
+  const detailFocusNonce = useWorkbenchPanelFocusNonce(detailFocusTargetId)
+
+  React.useEffect(() => {
+    void detailFocusNonce
+    if (!detailFocusTargetId || !isDetailRoute || !selectedMaterial?.id) {
+      return
+    }
+    const target = document.getElementById(detailFocusTargetId)
+    if (!target) {
+      return
+    }
+    target.scrollIntoView({ block: "nearest" })
+    target.focus({ preventScroll: true })
+  }, [detailFocusNonce, detailFocusTargetId, isDetailRoute, selectedMaterial?.id])
 
   React.useEffect(() => {
     if (controller.context?.surface !== "server-http") return
@@ -1109,7 +1150,11 @@ function InventoryMaterialsRoute({
                   </CardContent>
                 </Card>
 
-                <Card className="tm-panel">
+                <Card
+                  id="inventory-detail-bindings"
+                  tabIndex={-1}
+                  className="tm-panel tm-panel-focus-target"
+                >
                   <CardHeader className="pb-2">
                     <div className="flex items-center justify-between gap-3">
                       <div className="tm-inventory__section-head">
@@ -1300,7 +1345,11 @@ function InventoryMaterialsRoute({
                         </span>
                       </CardContent>
                     </Card>
-                    <Card className="tm-panel">
+                    <Card
+                      id="inventory-detail-adjustment"
+                      tabIndex={-1}
+                      className="tm-panel tm-panel-focus-target"
+                    >
                       <CardHeader className="pb-2">
                         <CardTitle as="h2">库存调整</CardTitle>
                       </CardHeader>
@@ -1388,7 +1437,11 @@ function InventoryMaterialsRoute({
                         </Button>
                       </CardContent>
                     </Card>
-                    <Card className="tm-panel">
+                    <Card
+                      id="inventory-detail-print"
+                      tabIndex={-1}
+                      className="tm-panel tm-panel-focus-target"
+                    >
                       <CardHeader className="pb-2">
                         <CardTitle as="h2">手动打印标签</CardTitle>
                       </CardHeader>

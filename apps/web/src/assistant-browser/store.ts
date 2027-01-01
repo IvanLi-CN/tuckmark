@@ -1,16 +1,18 @@
-import type {
-  BrowserApproval,
-  BrowserApprovalRetryGuard,
-  BrowserAssistantStore,
-  BrowserAuditEntry,
-  BrowserConversation,
-  BrowserJob,
-  BrowserProviderConfig,
-  BrowserUsage,
+import {
+  type BrowserApproval,
+  type BrowserApprovalRetryGuard,
+  type BrowserAssistantStore,
+  type BrowserAuditEntry,
+  type BrowserConversation,
+  type BrowserJob,
+  type BrowserLaunchRequest,
+  type BrowserProviderConfig,
+  type BrowserUsage,
+  isRetryableSettledJobStatus,
 } from "./contracts.js"
 
 const DEFAULT_DATABASE_NAME = "tuckmark-assistant"
-const DATABASE_VERSION = 2
+const DATABASE_VERSION = 3
 const CONVERSATION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const CONVERSATION_LIMIT = 200
 const AUDIT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
@@ -31,6 +33,7 @@ const EMPTY_USAGE: BrowserUsage = {
 type StoreName =
   | "provider"
   | "conversations"
+  | "launchRequests"
   | "messages"
   | "jobs"
   | "approvals"
@@ -146,6 +149,12 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
         const conversations = database.createObjectStore("conversations", { keyPath: "id" })
         conversations.createIndex("updatedAt", "updatedAt")
       }
+      if (!database.objectStoreNames.contains("launchRequests")) {
+        const launchRequests = database.createObjectStore("launchRequests", {
+          keyPath: "requestId",
+        })
+        launchRequests.createIndex("conversationId", "conversationId")
+      }
       if (!database.objectStoreNames.contains("messages")) {
         database.createObjectStore("messages", { keyPath: "conversationId" })
       }
@@ -258,6 +267,53 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
     return conversation
   }
 
+  async claimLaunchConversation(input: {
+    requestId: string
+    conversationId: string
+    context: BrowserConversation["context"]
+    title?: string | null
+  }): Promise<{ conversation: BrowserConversation; created: boolean }> {
+    const database = await this.open()
+    const transaction = database.transaction(["launchRequests", "conversations"], "readwrite")
+    const launchRequests = transaction.objectStore("launchRequests")
+    const conversations = transaction.objectStore("conversations")
+    const existing = (await request(launchRequests.get(input.requestId))) as
+      | BrowserLaunchRequest
+      | undefined
+    if (existing) {
+      const existingConversation = (await request(conversations.get(existing.conversationId))) as
+        | BrowserConversation
+        | undefined
+      if (existingConversation) {
+        await transactionDone(transaction)
+        return { conversation: existingConversation, created: false }
+      }
+      launchRequests.delete(input.requestId)
+    }
+    const idConflict = await request(conversations.getKey(input.conversationId))
+    if (idConflict !== undefined) {
+      transaction.abort()
+      throw new Error(`对话 ${input.conversationId} 已存在。`)
+    }
+    const now = new Date().toISOString()
+    const conversation: BrowserConversation = {
+      schema: "tuckmark.assistant-conversation.v1",
+      id: input.conversationId,
+      title: input.title ?? null,
+      createdAt: now,
+      updatedAt: now,
+      context: input.context,
+    }
+    conversations.put(conversation)
+    launchRequests.put({
+      requestId: input.requestId,
+      conversationId: conversation.id,
+      createdAt: Date.now(),
+    } satisfies BrowserLaunchRequest)
+    await transactionDone(transaction)
+    return { conversation, created: true }
+  }
+
   async updateConversation(
     id: string,
     patch: Partial<Pick<BrowserConversation, "title" | "updatedAt" | "context">>
@@ -281,10 +337,14 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
   async deleteConversation(id: string): Promise<void> {
     const database = await this.open()
     const transaction = database.transaction(
-      ["conversations", "messages", "jobs", "approvals", "reviewDrafts"],
+      ["conversations", "launchRequests", "messages", "jobs", "approvals", "reviewDrafts"],
       "readwrite"
     )
     transaction.objectStore("conversations").delete(id)
+    const launchKeys = (await request(
+      transaction.objectStore("launchRequests").index("conversationId").getAllKeys(id)
+    )) as IDBValidKey[]
+    for (const key of launchKeys) transaction.objectStore("launchRequests").delete(key)
     transaction.objectStore("messages").delete(id)
     const jobKeys = (await request(
       transaction.objectStore("jobs").index("conversationId").getAllKeys(id)
@@ -303,12 +363,13 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
     // One transaction: per-conversation deletes let a conversation created in
     // another tab survive a clear that already reported success.
     const transaction = database.transaction(
-      ["conversations", "messages", "jobs", "approvals", "reviewDrafts"],
+      ["conversations", "launchRequests", "messages", "jobs", "approvals", "reviewDrafts"],
       "readwrite"
     )
     const conversations = transaction.objectStore("conversations")
     const ids = (await request(conversations.getAllKeys())) as IDBValidKey[]
     conversations.clear()
+    transaction.objectStore("launchRequests").clear()
     transaction.objectStore("messages").clear()
     transaction.objectStore("jobs").clear()
     transaction.objectStore("approvals").clear()
@@ -379,6 +440,32 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
     }
     transaction.objectStore("jobs").put(job)
     await transactionDone(transaction)
+  }
+
+  async claimJob(job: BrowserJob): Promise<{ job: BrowserJob; claimed: boolean }> {
+    const database = await this.open()
+    const transaction = database.transaction(["conversations", "jobs"], "readwrite")
+    const conversation = await request(
+      transaction.objectStore("conversations").getKey(job.conversationId)
+    )
+    if (conversation === undefined) {
+      transaction.abort()
+      throw new Error(`作业引用了不存在的会话 ${job.conversationId}。`)
+    }
+    const jobs = transaction.objectStore("jobs")
+    const existing = (await request(
+      jobs.index("conversationId").getAll(job.conversationId)
+    )) as BrowserJob[]
+    const blockingRequest = existing.find(
+      (entry) => entry.requestId === job.requestId && !isRetryableSettledJobStatus(entry.status)
+    )
+    if (blockingRequest) {
+      await transactionDone(transaction)
+      return { job: blockingRequest, claimed: false }
+    }
+    jobs.put(job)
+    await transactionDone(transaction)
+    return { job, claimed: true }
   }
 
   async getJob(id: string): Promise<BrowserJob | null> {

@@ -54,6 +54,32 @@ function audit(id: string, createdAt: number): BrowserAuditEntry {
   }
 }
 
+function createLegacyV2Database(name: string): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>()
+  const open = indexedDB.open(name, 2)
+  open.onupgradeneeded = () => {
+    const database = open.result
+    database.createObjectStore("provider")
+    const conversations = database.createObjectStore("conversations", { keyPath: "id" })
+    conversations.createIndex("updatedAt", "updatedAt")
+    database.createObjectStore("messages", { keyPath: "conversationId" })
+    const jobs = database.createObjectStore("jobs", { keyPath: "id" })
+    jobs.createIndex("conversationId", "conversationId")
+    const approvals = database.createObjectStore("approvals", { keyPath: "id" })
+    approvals.createIndex("conversationId", "conversationId")
+    database.createObjectStore("reviewDrafts")
+    database.createObjectStore("usage", { keyPath: "id" })
+    const audit = database.createObjectStore("audit", { keyPath: "id" })
+    audit.createIndex("createdAt", "createdAt")
+  }
+  open.onsuccess = () => {
+    open.result.close()
+    resolve()
+  }
+  open.onerror = () => reject(open.error ?? new Error("open failed"))
+  return promise
+}
+
 describe("browser assistant store", () => {
   let store: ReturnType<typeof createBrowserAssistantStore>
 
@@ -65,6 +91,25 @@ describe("browser assistant store", () => {
 
   afterEach(() => {
     store.close()
+  })
+
+  it("upgrades an existing v2 database with the launchRequests store", async () => {
+    const databaseName = `tuckmark-assistant-upgrade-test-${crypto.randomUUID()}`
+    await createLegacyV2Database(databaseName)
+    const upgraded = createBrowserAssistantStore({ databaseName })
+    try {
+      const claim = await upgraded.claimLaunchConversation?.({
+        requestId: "legacy-request",
+        conversationId: "conversation-legacy",
+        context: { route: "/templates", templateId: null, includeDraft: false },
+      })
+      expect(claim?.created).toBe(true)
+      expect(await upgraded.listConversations()).toHaveLength(1)
+      await upgraded.deleteConversation("conversation-legacy")
+      expect(await upgraded.listConversations()).toEqual([])
+    } finally {
+      upgraded.close()
+    }
   })
 
   it("stores and clears provider config without leaking the key through status", async () => {

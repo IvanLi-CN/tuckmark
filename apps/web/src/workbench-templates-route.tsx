@@ -10,7 +10,10 @@ import {
   Upload,
 } from "lucide-react"
 import React from "react"
-import { parseUserTemplatePackage } from "../../../packages/core/src/web.js"
+import {
+  parseUserTemplatePackage,
+  type UserTemplatePackage,
+} from "../../../packages/core/src/web.js"
 import { subscribeAssistantBatchApply } from "./assistant-batch.js"
 import { createDraftFromUserTemplatePackage } from "./canvas-editor-model.js"
 import { ActionButton } from "./components/ui/action-button.js"
@@ -19,7 +22,13 @@ import { Input } from "./components/ui/input.js"
 import { SegmentedTabs } from "./components/ui/segmented-tabs.js"
 import { buildInputFromTemplate, defaultDraftRenderOptions } from "./demo-data.js"
 import { cn } from "./lib/utils.js"
+import {
+  clearPaletteHandoff,
+  subscribePaletteHandoff,
+  takePaletteHandoff,
+} from "./palette-handoff.js"
 import { ensureExtendedRuntimeFontStyles } from "./runtime-font-loader.js"
+import { TemplateImportPreview } from "./template-import-preview.js"
 import type { CanvasDraftDocument, Template, UserTemplateSummary } from "./types.js"
 import {
   loadWorkingCopy,
@@ -27,7 +36,9 @@ import {
   saveUserTemplate,
 } from "./user-template-store.js"
 import { createInitialTemplateRows, type WorkbenchController } from "./workbench-controller.js"
-import { useWorkbenchNavigate } from "./workbench-navigation.js"
+import { useWorkbenchNavigate, useWorkbenchSearchParams } from "./workbench-navigation.js"
+import { useWorkbenchPanelFocusNonce } from "./workbench-panel-focus.js"
+import { useWorkbenchRouteIntentNonce } from "./workbench-route-intent.js"
 import {
   createTemplatePrintSource,
   createUserTemplatePrintSource,
@@ -657,6 +668,32 @@ export default function WorkbenchTemplatesRoute({
   const importInputId = React.useId()
   const importInputRef = React.useRef<HTMLInputElement | null>(null)
   const [importStatus, setImportStatus] = React.useState("")
+  const [importPreview, setImportPreview] = React.useState<{
+    fileName: string
+    templatePackage: UserTemplatePackage
+  } | null>(null)
+  const [importSaving, setImportSaving] = React.useState(false)
+  const [importPreviewError, setImportPreviewError] = React.useState<string | null>(null)
+  const importSavingRef = React.useRef(false)
+  const importPreviewRef = React.useRef(importPreview)
+  const pendingTemplateHandoffRef = React.useRef<{
+    fileName: string
+    templatePackage: UserTemplatePackage
+  } | null>(null)
+  const initialBatchFocusDoneRef = React.useRef(false)
+  const batchFocusHandledRef = React.useRef<number | null>(null)
+  importSavingRef.current = importSaving
+  importPreviewRef.current = importPreview
+  const searchParams = useWorkbenchSearchParams()
+  const templateIdParam = searchParams.get("templateId")
+  const panelParam = searchParams.get("panel")
+  const appliedTemplateIdRef = React.useRef<string | null>(null)
+  const appliedTemplateIntentRef = React.useRef<number | null>(null)
+  const templateRouteIntentNonce = useWorkbenchRouteIntentNonce("/templates")
+  const batchFocusNonce = useWorkbenchPanelFocusNonce(
+    panelParam === "batch" ? "tm-template-batch" : null
+  )
+  const activeTemplateEntryId = state.activeTemplateEntry?.id ?? null
   const [tableShellElement, setTableShellElement] = React.useState<HTMLDivElement | null>(null)
   const tableShellWidth = useElementClientWidth(tableShellElement)
   const activeTemplateFields = state.activeTemplate ? toTemplateFieldList(state.activeTemplate) : []
@@ -714,21 +751,15 @@ export default function WorkbenchTemplatesRoute({
     }
   }, [])
 
-  const importTemplatePackage = React.useCallback(
-    async (file: File) => {
+  const queueTemplateImportPreview = React.useCallback((fileName: string, file: File) => {
+    if (importSavingRef.current) {
+      return
+    }
+    void (async () => {
       try {
         const templatePackage = parseUserTemplatePackage(JSON.parse(await file.text()))
-        const draft = createDraftFromUserTemplatePackage(templatePackage)
-        await saveUserTemplate({
-          name: templatePackage.name,
-          description: templatePackage.description,
-          document: draft,
-        })
-        await Promise.all([
-          controller.refreshUserTemplates(),
-          controller.refreshArchivedUserTemplates(),
-        ])
-        setImportStatus(`已导入 ${templatePackage.name}`)
+        setImportPreviewError(null)
+        setImportPreview({ fileName, templatePackage })
       } catch (error) {
         setImportStatus(error instanceof Error ? `导入失败：${error.message}` : "导入失败。")
       } finally {
@@ -736,9 +767,149 @@ export default function WorkbenchTemplatesRoute({
           importInputRef.current.value = ""
         }
       }
-    },
-    [controller]
-  )
+    })()
+  }, [])
+
+  const consumePaletteTemplateHandoff = React.useCallback(() => {
+    const handoff = takePaletteHandoff("template-import")
+    if (handoff?.payload.kind !== "template-package") {
+      return
+    }
+    if (importSavingRef.current) {
+      pendingTemplateHandoffRef.current = {
+        fileName: handoff.payload.fileName,
+        templatePackage: handoff.payload.templatePackage,
+      }
+      return
+    }
+    setImportPreviewError(null)
+    setImportPreview({
+      fileName: handoff.payload.fileName,
+      templatePackage: handoff.payload.templatePackage,
+    })
+  }, [])
+
+  React.useEffect(() => {
+    consumePaletteTemplateHandoff()
+    return subscribePaletteHandoff(consumePaletteTemplateHandoff)
+  }, [consumePaletteTemplateHandoff])
+
+  React.useEffect(() => {
+    if (!templateIdParam) {
+      appliedTemplateIdRef.current = null
+      appliedTemplateIntentRef.current = null
+      return
+    }
+    if (
+      appliedTemplateIdRef.current === templateIdParam &&
+      appliedTemplateIntentRef.current === templateRouteIntentNonce
+    ) {
+      return
+    }
+    const entry = state.templateEntries.find(
+      (candidate) => candidate.template.id === templateIdParam
+    )
+    if (!entry) {
+      return
+    }
+    appliedTemplateIdRef.current = templateIdParam
+    appliedTemplateIntentRef.current = templateRouteIntentNonce
+    state.setTemplateEntryId(entry.id)
+    if (panelParam === "batch") {
+      state.setTemplateNarrowStage("table")
+    }
+  }, [
+    panelParam,
+    state.setTemplateEntryId,
+    state.setTemplateNarrowStage,
+    state.templateEntries,
+    templateIdParam,
+    templateRouteIntentNonce,
+  ])
+
+  React.useEffect(() => {
+    if (panelParam !== "batch") {
+      initialBatchFocusDoneRef.current = false
+      batchFocusHandledRef.current = null
+      return
+    }
+    if (!activeTemplateEntryId || !showTemplateTablePane) {
+      return
+    }
+    const requested = batchFocusNonce !== 0
+    if (
+      requested
+        ? batchFocusHandledRef.current === batchFocusNonce
+        : initialBatchFocusDoneRef.current
+    ) {
+      return
+    }
+    const target = document.getElementById("tm-template-batch")
+    if (!target) {
+      return
+    }
+    if (requested) {
+      batchFocusHandledRef.current = batchFocusNonce
+    } else {
+      initialBatchFocusDoneRef.current = true
+    }
+    target.scrollIntoView({ block: "nearest" })
+    target.focus({ preventScroll: true })
+  }, [activeTemplateEntryId, batchFocusNonce, panelParam, showTemplateTablePane])
+
+  const confirmTemplateImport = React.useCallback(async () => {
+    if (!importPreview || importSavingRef.current) {
+      return
+    }
+    const preview = importPreview
+    importSavingRef.current = true
+    setImportSaving(true)
+    setImportPreviewError(null)
+    try {
+      const draft = createDraftFromUserTemplatePackage(preview.templatePackage)
+      await saveUserTemplate({
+        name: preview.templatePackage.name,
+        description: preview.templatePackage.description,
+        document: draft,
+      })
+      setImportStatus(`已导入 ${preview.templatePackage.name}`)
+      setImportPreview((current) => (current === preview ? null : current))
+      clearPaletteHandoff()
+      try {
+        await Promise.all([
+          controller.refreshUserTemplates(),
+          controller.refreshArchivedUserTemplates(),
+        ])
+      } catch (error) {
+        setImportStatus(
+          `已导入 ${preview.templatePackage.name}，但刷新模板列表失败：${error instanceof Error ? error.message : "请稍后重试"}`
+        )
+      }
+    } catch (error) {
+      if (importPreviewRef.current === preview) {
+        setImportPreviewError(error instanceof Error ? error.message : "导入失败。")
+      }
+      clearPaletteHandoff()
+    } finally {
+      importSavingRef.current = false
+      setImportSaving(false)
+      const pending = pendingTemplateHandoffRef.current
+      if (pending) {
+        pendingTemplateHandoffRef.current = null
+        setImportPreviewError(null)
+        setImportPreview(pending)
+      }
+    }
+  }, [controller, importPreview])
+
+  const cancelTemplateImport = React.useCallback(() => {
+    if (importSaving) {
+      return
+    }
+    setImportPreview(null)
+    setImportPreviewError(null)
+    clearPaletteHandoff()
+  }, [importSaving])
 
   const editTemplateEntry = React.useCallback(
     (entryId: string) => {
@@ -869,7 +1040,7 @@ export default function WorkbenchTemplatesRoute({
                 onChange={(event) => {
                   const file = event.currentTarget.files?.[0]
                   if (file) {
-                    void importTemplatePackage(file)
+                    queueTemplateImportPreview(file.name, file)
                   }
                 }}
               />
@@ -964,7 +1135,11 @@ export default function WorkbenchTemplatesRoute({
         ) : null}
 
         {showTemplateTablePane ? (
-          <section className="tm-pane tm-pane--center">
+          <section
+            id="tm-template-batch"
+            tabIndex={-1}
+            className="tm-pane tm-pane--center tm-panel-focus-target"
+          >
             <PaneHeader
               icon={Rows3}
               title="批量录入表"
@@ -1159,6 +1334,18 @@ export default function WorkbenchTemplatesRoute({
           </aside>
         ) : null}
       </div>
+      <TemplateImportPreview
+        open={importPreview !== null}
+        fileName={importPreview?.fileName ?? ""}
+        templatePackage={importPreview?.templatePackage ?? null}
+        targetStorage={
+          controller.context.surface === "server-http" ? "DEVD 用户模板存储" : "浏览器本地用户模板"
+        }
+        saving={importSaving}
+        error={importPreviewError}
+        onCancel={cancelTemplateImport}
+        onConfirm={() => void confirmTemplateImport()}
+      />
     </section>
   )
 }

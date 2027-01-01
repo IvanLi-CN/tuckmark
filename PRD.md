@@ -8,6 +8,8 @@ Tuckmark 是面向人和 Agent 的本地优先标签打印工作台。它位于 
 
 产品由五个正式页面组成：`home`、`templates`、`canvas`、`inventory`、`system`。它们共享同一个 shell、同一棵路由树和同一个 artifact seam，但分别拥有工作区状态。
 
+共享 shell 还提供命令面板覆盖层：它不是路由页面，负责搜索、导航、执行只读或单步确认动作，把复杂/破坏性动作交接给规范表面，并把 prompt 与本地解析的附件交给助手创建新对话。命令面板不拥有对话状态，也不新增服务端上传接口。
+
 产品同时提供 Web、CLI、MCP、HTTP 四种表面，以及 `server-http`、`browser-static`、`demo` 三种 Web 运行形态。两条打印路径 `browser-direct` 与 `service-api` 是产品级能力，各有独立开关和失败边界。
 
 Tuckmark 不是打印机驱动，也不是蓝牙工具。`detonger` 负责底层传输与设备控制；Tuckmark 负责标签工作的产品表面与确定性契约。
@@ -28,12 +30,13 @@ Tuckmark 不是打印机驱动，也不是蓝牙工具。`detonger` 负责底层
 | 领域 | 能力 | 入口 | 状态 |
 | --- | --- | --- | --- |
 | 工作台与运行时 | 五页工作台、共享 shell、设备抽屉、`server-http` / `browser-static` / `demo` | Web | 已有 |
+| 命令面板与能力注册表 | 键盘优先的搜索/导航、只读设备动作、单张打印确认、模板包导入/归档/系统卡片 handoff、AI 启动与本地附件；CLI / 助手 / 面板三端能力矩阵 | Web（`browser-static` / `server-http` / `demo`） | 已有（v1 垂直切片） |
 | 模板与画布 | 系统模板、用户模板、版本、工作副本、自由画布编辑、隐藏层 | Web、CLI、MCP | 已有 |
 | 数据与批量 | 结构化输入、批量表、字段契约、问题行、库存绑定 | Web、CLI | 已有 |
 | Artifact 与打印 | 预览、PNG/SVG、打印包、两条打印路径 | Web、CLI、MCP、HTTP | 已有 |
 | 库存 | 物料、库存调整、模板绑定、库存标签 | Web、CLI、Agent 导入 | 已有 |
 | Agent 表面 | CLI、MCP、HTTP、Agent Skills、host tools | CLI、MCP、HTTP | 已有 |
-| 内置助手 | 模板候选、批量整理、诊断与只读问答 | Web（`server-http`） | v1 规划中 |
+| 内置助手 | 模板候选、批量整理、运行状态与只读问答、审批写入与打印 | Web（`browser-static` / `server-http` / `demo`） | 已有（browser harness 垂直切片） |
 | 发布与主机工具 | 四平台归档、Pages、SemVer 与标签发布 | GitHub Releases、Pages | 已有 |
 
 ## 4. 关键产品需求
@@ -57,6 +60,8 @@ Web 必须同时支持 `browser-direct print path` 与 `service-api print path`�
 ### R3 — 五页工作台与共享 shell
 
 正式路由是 `/`、`/templates`、`/canvas`、`/inventory`、`/system`。五页共享顶部 header、底部状态 footer、右侧设备抽屉和同一个路由 outlet；页面拥有自己的工作区状态，但不得复制 shell 或另建路由树。
+
+共享 shell 还提供命令面板覆盖层，以 `Cmd/Ctrl+K` 打开；它搜索页面、命令、模板、物料与最近模板，执行只读或单步确认动作，复杂写入与破坏性动作只跳转规范页面，并通过单次交接启动助手新对话。
 
 `templates` 是结构化打印入口，`canvas` 是模板编辑器，`inventory` 是物料与库存工作区，`system` 是数据目录、备份、归档与运行设置。页面切换必须保留已加载 shell，不得为每次导航重开启动遮罩。
 
@@ -104,7 +109,7 @@ Agent 导入的库存草案必须经过确认页与服务端事务写入。Agent
 
 ### R9 — 内置助手
 
-内置助手是 Web 工作台内的 AI 表面，v1 提供模板创作、批量数据整理、诊断与只读问答，以及经审批的库存写入与 browser-direct 打印。助手 harness 运行在 Web App 内，`browser-static` 与 `server-http` 共用同一套运行时；`browser-static` 不需要本地服务。
+内置助手是 Web 工作台内的 AI 表面，v1 提供模板创作、批量数据整理、运行状态与只读问答，以及经审批的库存写入与打印（`browser-static` 走 browser-direct，`server-http` 走活动打印路径）。助手 harness 运行在 Web App 内，`browser-static` 与 `server-http` 共用同一套运行时；`browser-static` 不需要本地服务。
 
 助手使用用户自己的 OpenAI-compatible provider 配置与 key（BYOK），key 只存放在浏览器 IndexedDB；不得使用共享 key、服务端代理或静态包内置凭据。provider 必须允许浏览器 CORS；不支持时明确失败。
 
@@ -136,6 +141,16 @@ UI 变更在宣告完成前必须提供视觉证据；打印、设备与数据�
 
 产品文案不得承诺未验证的能力，例如“绝对不失败”“100% 兼容所有打印机”或“AI 自动完成一切”。
 
+### R13 — 命令面板与统一能力注册表
+
+命令面板是 Web 工作台 shell 的键盘优先覆盖层，不是正式页面；它支持搜索、导航、只读设备动作、打印当前预览的内联确认、模板包导入/归档筛选/系统卡片 handoff 与 AI 新对话启动，不内联新建物料、库存调整、画布编辑、版本、批量表或归档删除表单。
+
+AI 启动只做单次交接：命令面板把 prompt、附件与上下文摘要快照交给现有浏览器助手 harness，由助手创建新对话并提交一轮对话（右侧 Sheet 未打开时打开，`/assistant` 留在当前路由）；命令面板不直接调用模型、不渲染第二套聊天/流式/审批 UI，不中断既有生成。provider 未配置时保留草稿、禁用发送并链接 `/system`。
+
+附件复用助手本地解析入口，支持文件选择、拖放与粘贴；文件不经过 Tuckmark 服务端上传，不新增 `/api/upload` 或 `/api/assistant/*`。`.json` 模板包经校验后通过 `PaletteHandoffState` 进入模板导入确认预览，由用户确认后才保存；ZIP 数据归档只跳转 `/system?panel=data-storage`。
+
+CLI、AI 助手与命令面板 MUST 引用 `packages/core` 中的同一份纯数据能力注册表；每个能力声明稳定 `id`、effect、按表面声明的 `mode` 与运行时可用性，三端能力矩阵是它的可读投影。新增能力先登记注册表，再由各适配器实现；入口不得低于矩阵声明的 `mode`，不得降低 `effect`、revision 或数据归属保护。详细需求见 [docs/specs/command-palette/SPEC.md](docs/specs/command-palette/SPEC.md) 与 [能力矩阵](docs/specs/command-palette/contracts/capability-matrix.md)。
+
 ## 5. 范围与非目标
 
 **范围内**
@@ -146,7 +161,8 @@ UI 变更在宣告完成前必须提供视觉证据；打印、设备与数据�
 - 两条打印路径、artifact 生命周期、PNG/SVG/打印包。
 - 物料、库存调整、库存标签与数据目录。
 - CLI、MCP、HTTP、Agent Skills 与 host tools。
-- 内置助手 v1：模板创作、批量数据、诊断与只读问答。
+- 内置助手 v1：模板创作、批量数据、运行状态与只读问答、审批写入与打印。
+- 命令面板 v1 与 CLI / AI 助手 / 命令面板三端能力注册表。
 - 产品 PRD、能力 Spec、ADR、术语表与发布合同。
 
 **非目标**
@@ -155,7 +171,7 @@ UI 变更在宣告完成前必须提供视觉证据；打印、设备与数据�
 - 打印机驱动、蓝牙工具或 detonger 的重新实现。
 - 原始订单文件解析、商品页抓取或无人值守打印。
 - `browser-static` 内的 provider 密钥或服务端依赖。
-- 助手 v1 的画布逐元素改写、库存写入、打印执行与 Web 搜索。
+- 助手 v1 的画布逐元素改写、未经审批的库存写入或打印执行，以及 Web 搜索。
 - 第二套模板、artifact、库存或发布真相。
 - 桌面打包、原生移动端或任意插件市场。
 
@@ -167,7 +183,8 @@ UI 变更在宣告完成前必须提供视觉证据；打印、设备与数据�
 - 批量数据在打印前暴露字段、重复与超长问题；打印失败可定位到具体行。
 - 库存写入在并发冲突下返回 `409`，不产生部分写入；数据目录备份与恢复保持引用完整。
 - CLI、MCP、HTTP 使用同一模板包契约；陈旧更新被拒绝，不产生第二套模板。
-- 助手 v1 的候选包在未经校验、预览与审批时零写入；`browser-static` 明确不可用；密钥不出现在任何可读表面。
+- 助手 v1 的候选包在未经校验、预览与审批时零写入；`browser-static` 与 `server-http` 共用浏览器 harness，`demo` 仅使用 Mock；密钥不出现在任何可读表面。
+- 命令面板在 `browser-static`、`server-http` 与 `demo` 中可用；AI 启动只创建一个新对话并复用助手表面；附件只在浏览器本地解析且无服务端上传；三端能力矩阵与 `packages/core` 能力注册表一致。
 - 发布检查、host tools 归档与 Pages 部署保持绿色；UI 变更具备视觉证据。
 
 ## 7. 依赖与约束
@@ -189,6 +206,10 @@ UI 变更在宣告完成前必须提供视觉证据；打印、设备与数据�
 | [docs/prd/in-product-assistant.md](docs/prd/in-product-assistant.md) | 内置助手详细 PRD |
 | `docs/specs/<topic>/SPEC.md` | 单功能可执行需求与验收 |
 | [docs/specs/in-product-assistant/SPEC.md](docs/specs/in-product-assistant/SPEC.md) | 助手长期需求合同与验证 |
+| [docs/specs/command-palette/SPEC.md](docs/specs/command-palette/SPEC.md) | 命令面板与统一能力注册表的长期需求合同与验证 |
+| [docs/specs/command-palette/contracts/capability-matrix.md](docs/specs/command-palette/contracts/capability-matrix.md) | CLI / AI 助手 / 命令面板三端能力矩阵（v1） |
+| [docs/design/command-palette.html](docs/design/command-palette.html) | 命令面板界面设计提案（交互原型） |
+| [docs/adr/0007-command-palette-and-capability-registry.md](docs/adr/0007-command-palette-and-capability-registry.md) | 命令面板启动器、能力注册表与无服务端上传决策 |
 | [docs/adr/0003-browser-assistant-harness.md](docs/adr/0003-browser-assistant-harness.md) | 浏览器助手 harness、BYOK 与 IndexedDB 决策 |
 | [docs/research/in-product-ai-requirements.md](docs/research/in-product-ai-requirements.md) | 历史 server-only 需求研究，不再定义当前合同 |
 | [docs/research/in-product-ai-capability.md](docs/research/in-product-ai-capability.md) | 历史 server-only 架构研究，不再定义当前合同 |

@@ -281,6 +281,32 @@ describe("assistant attachments", () => {
     await expect(readAttachment(new File(["x"], "old.xls", { type: "" }))).rejects.toThrow(
       /另存为文本网表\/CSV\/XLSX 或上传图片/
     )
+    await expect(readAttachment(new File(["x"], "", { type: "constructor" }))).rejects.toThrow(
+      AssistantAttachmentError
+    )
+    await expect(readAttachment(new File(["x"], "", { type: "toString" }))).rejects.toThrow(
+      AssistantAttachmentError
+    )
+  })
+
+  it("accepts extensionless files whose MIME type is allowed", async () => {
+    for (const mediaType of [
+      "text/yaml",
+      "application/yaml",
+      "text/x-markdown",
+      "application/jsonl",
+      "application/x-ndjson",
+    ]) {
+      const attachment = await readAttachment(new File(["key: value"], "", { type: mediaType }))
+      expect(attachment.kind).toBe("text")
+      expect(attachment.text).toBe("key: value")
+    }
+    const bytes = await readFile(new URL("./__fixtures__/sample.xlsx", import.meta.url))
+    const spreadsheet = await readAttachment(
+      new File([bytes], "", { type: "application/vnd.ms-excel.sheet.macroEnabled.12" })
+    )
+    expect(spreadsheet.kind).toBe("spreadsheet")
+    expect(spreadsheet.text).toContain("标签贴纸")
   })
 
   it("rejects oversized files before reading them", async () => {
