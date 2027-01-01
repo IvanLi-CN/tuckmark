@@ -182,7 +182,7 @@ export const CAPABILITY_REGISTRY = [
   {
     id: "inventory.adjust",
     domain: "库存",
-    title: "库存调整",
+    title: "库存调整/需求草稿",
     effect: "write",
     surfaces: { cli: "direct", assistant: "assistant-approval", palette: "handoff" },
     runtimeAvailability: AVAILABLE_EVERYWHERE,

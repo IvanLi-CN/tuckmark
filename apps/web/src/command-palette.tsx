@@ -330,9 +330,16 @@ export function CommandPalette({
   const previousFocusRef = React.useRef<HTMLElement | null>(null)
   const intakeQueue = React.useRef<Promise<void>>(Promise.resolve())
   const dragDepthRef = React.useRef(0)
+  const openRef = React.useRef(open)
+  const launchingRef = React.useRef(launching)
+  const printInFlightRef = React.useRef(false)
+  const pendingIntakeRef = React.useRef(0)
+  const paletteSessionRef = React.useRef(0)
 
   attachmentsRef.current = attachments
   modeRef.current = mode
+  openRef.current = open
+  launchingRef.current = launching
 
   const refreshProviderStatus = React.useCallback(async () => {
     if (!client) {
@@ -398,7 +405,12 @@ export function CommandPalette({
   }, [open])
 
   React.useEffect(() => {
+    paletteSessionRef.current += 1
     if (!open) {
+      dragDepthRef.current = 0
+      setDraggingFiles(false)
+      pendingIntakeRef.current = 0
+      setAttachmentBusy(false)
       return
     }
     setSelectedIndex(0)
@@ -406,6 +418,9 @@ export function CommandPalette({
     setPrintConfirmOpen(false)
     setPrintState({ phase: "idle", message: "", simulated: false })
     setTemplateImportError(null)
+    setTemplateImportBusy(false)
+    setDraggingFiles(false)
+    dragDepthRef.current = 0
     pendingFocusRef.current = modeRef.current
     const refresh = refreshOnOpenRef.current
     void refresh.refreshProviderStatus()
@@ -722,10 +737,13 @@ export function CommandPalette({
 
   const closeAndNavigate = React.useCallback(
     (target: string) => {
+      if ((printConfirmOpen && printState.phase === "running") || printInFlightRef.current) {
+        return
+      }
       onOpenChange(false)
       onNavigate(target)
     },
-    [onNavigate, onOpenChange]
+    [onNavigate, onOpenChange, printConfirmOpen, printState.phase]
   )
 
   const changeText = React.useCallback((next: string) => {
@@ -736,6 +754,7 @@ export function CommandPalette({
   }, [])
 
   const changeAttachments = React.useCallback((next: readonly AssistantAttachment[]) => {
+    attachmentsRef.current = next
     setAttachments([...next])
     setLaunchRequestId(null)
     setLaunchError(null)
@@ -761,10 +780,14 @@ export function CommandPalette({
   const importTemplatePackageFile = React.useCallback(
     (file: File) => {
       void (async () => {
+        const session = paletteSessionRef.current
         setTemplateImportBusy(true)
         setTemplateImportError(null)
         try {
           const outcome = await routeFile(file)
+          if (!openRef.current || session !== paletteSessionRef.current) {
+            return
+          }
           if (outcome.kind === "template-package") {
             handoffTemplatePackage(outcome)
             return
@@ -773,9 +796,13 @@ export function CommandPalette({
             outcome.kind === "error" ? outcome.message : "请选择有效的 JSON 模板包。"
           )
         } catch (error) {
-          setTemplateImportError(`模板包校验失败：${errorMessage(error)}`)
+          if (openRef.current && session === paletteSessionRef.current) {
+            setTemplateImportError(`模板包校验失败：${errorMessage(error)}`)
+          }
         } finally {
-          setTemplateImportBusy(false)
+          if (session === paletteSessionRef.current) {
+            setTemplateImportBusy(false)
+          }
         }
       })()
     },
@@ -785,14 +812,18 @@ export function CommandPalette({
   const addFiles = React.useCallback(
     (incoming: FileList | readonly File[]) => {
       const files = Array.from(incoming)
-      if (files.length === 0) {
+      if (files.length === 0 || launchingRef.current) {
         return Promise.resolve()
       }
+      const session = paletteSessionRef.current
+      pendingIntakeRef.current += 1
+      setAttachmentBusy(true)
       const task = intakeQueue.current.then(async () => {
-        setAttachmentBusy(true)
-        setAttachmentFailures([])
         try {
           const result = await intakeFiles(files, attachmentsRef.current)
+          if (!openRef.current || session !== paletteSessionRef.current) {
+            return
+          }
           if (result.accepted.length > 0) {
             changeAttachments([...attachmentsRef.current, ...result.accepted])
           }
@@ -816,9 +847,16 @@ export function CommandPalette({
             setAttachmentFailures(failures)
           }
         } catch (error) {
-          setAttachmentFailures([{ fileName: "附件", message: errorMessage(error) }])
+          if (openRef.current && session === paletteSessionRef.current) {
+            setAttachmentFailures([{ fileName: "附件", message: errorMessage(error) }])
+          }
         } finally {
-          setAttachmentBusy(false)
+          if (session === paletteSessionRef.current) {
+            pendingIntakeRef.current = Math.max(0, pendingIntakeRef.current - 1)
+            if (pendingIntakeRef.current === 0) {
+              setAttachmentBusy(false)
+            }
+          }
         }
       })
       intakeQueue.current = task.catch(() => {})
@@ -847,6 +885,9 @@ export function CommandPalette({
       return
     }
     event.preventDefault()
+    if (modeRef.current !== "ai") {
+      return
+    }
     dragDepthRef.current += 1
     setDraggingFiles(true)
   }, [])
@@ -856,11 +897,14 @@ export function CommandPalette({
       return
     }
     event.preventDefault()
-    event.dataTransfer.dropEffect = "copy"
+    event.dataTransfer.dropEffect = modeRef.current === "ai" ? "copy" : "none"
   }, [])
 
   const handleDragLeave = React.useCallback((event: React.DragEvent<HTMLElement>) => {
     if (!event.dataTransfer.types.includes("Files")) {
+      return
+    }
+    if (modeRef.current !== "ai") {
       return
     }
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
@@ -877,6 +921,9 @@ export function CommandPalette({
       event.preventDefault()
       dragDepthRef.current = 0
       setDraggingFiles(false)
+      if (modeRef.current !== "ai") {
+        return
+      }
       void addFiles(event.dataTransfer.files)
     },
     [addFiles]
@@ -960,12 +1007,13 @@ export function CommandPalette({
         setLaunchError("尚未配置 AI 服务；请先在 /system 配置 provider。")
         return
       }
-      if (launching || attachmentBusy) {
+      if (launching || attachmentBusy || pendingIntakeRef.current > 0) {
         return
       }
       const requestId = launchRequestId ?? createPaletteRequestId()
       setLaunchRequestId(requestId)
       setLaunching(true)
+      launchingRef.current = true
       setLaunchError(null)
       try {
         const result = await client.launchConversation({
@@ -980,9 +1028,9 @@ export function CommandPalette({
           mode: "chat",
         })
         setText("")
+        attachmentsRef.current = []
         setAttachments([])
         setAttachmentFailures([])
-        setAttachmentBusy(false)
         setLaunchRequestId(null)
         setMode("commands")
         requestAssistantConversationOpen(result.conversation)
@@ -991,6 +1039,7 @@ export function CommandPalette({
       } catch (error) {
         setLaunchError(errorMessage(error))
       } finally {
+        launchingRef.current = false
         setLaunching(false)
       }
     },
@@ -1022,6 +1071,9 @@ export function CommandPalette({
 
   const executeAction = React.useCallback(
     (action: PaletteActionDefinition, dynamicAi = false) => {
+      if ((printConfirmOpen && printState.phase === "running") || printInFlightRef.current) {
+        return
+      }
       const availability = getRuntimeAvailability(action.capabilityId, controller.context.surface)
       if (availability === "unavailable") {
         setRunFeedback({ tone: "error", message: "当前运行面不支持该能力。" })
@@ -1100,6 +1152,8 @@ export function CommandPalette({
       onOpenDeviceDrawer,
       printAvailability.enabled,
       printAvailability.reason,
+      printConfirmOpen,
+      printState.phase,
       runBusy,
       runDeviceProbe,
       runDeviceRefresh,
@@ -1110,6 +1164,9 @@ export function CommandPalette({
 
   const executeResult = React.useCallback(
     (result: PaletteResult) => {
+      if ((printConfirmOpen && printState.phase === "running") || printInFlightRef.current) {
+        return
+      }
       switch (result.kind) {
         case "ai-entry":
           setMode("ai")
@@ -1132,11 +1189,14 @@ export function CommandPalette({
           return
       }
     },
-    [closeAndNavigate, executeAction]
+    [closeAndNavigate, executeAction, printConfirmOpen, printState.phase]
   )
 
   const switchMode = React.useCallback(
     (next: PaletteMode) => {
+      if ((printConfirmOpen && printState.phase === "running") || printInFlightRef.current) {
+        return
+      }
       if (next === mode) {
         focusTarget(next === "ai" ? textareaRef.current : inputRef.current)
         return
@@ -1145,12 +1205,16 @@ export function CommandPalette({
       setSelectedIndex(0)
       pendingFocusRef.current = next
     },
-    [mode]
+    [mode, printConfirmOpen, printState.phase]
   )
 
   const handleCommandKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
       if (event.nativeEvent.isComposing) {
+        return
+      }
+      if ((printConfirmOpen && printState.phase === "running") || printInFlightRef.current) {
+        event.preventDefault()
         return
       }
       if (event.key === "Tab" && !event.shiftKey) {
@@ -1177,12 +1241,24 @@ export function CommandPalette({
         }
       }
     },
-    [executeResult, mode, results.length, selectedResult, switchMode]
+    [
+      executeResult,
+      mode,
+      printConfirmOpen,
+      printState.phase,
+      results.length,
+      selectedResult,
+      switchMode,
+    ]
   )
 
   const handleAiKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (event.nativeEvent.isComposing) {
+        return
+      }
+      if ((printConfirmOpen && printState.phase === "running") || printInFlightRef.current) {
+        event.preventDefault()
         return
       }
       if (event.key === "Tab" && !event.shiftKey) {
@@ -1195,13 +1271,14 @@ export function CommandPalette({
         void launchAssistant(text, attachments)
       }
     },
-    [attachments, launchAssistant, switchMode, text]
+    [attachments, launchAssistant, printConfirmOpen, printState.phase, switchMode, text]
   )
 
   const confirmPrint = React.useCallback(async () => {
-    if (printState.phase === "running") {
+    if (printState.phase === "running" || printInFlightRef.current) {
       return
     }
+    printInFlightRef.current = true
     setPrintState({ phase: "running", message: "正在提交打印…", simulated: false })
     try {
       const outcome = await controller.printCurrentPreview()
@@ -1226,10 +1303,15 @@ export function CommandPalette({
         message: errorMessage(error),
         simulated: false,
       })
+    } finally {
+      printInFlightRef.current = false
     }
   }, [controller, printAvailability.deviceName, printState.phase])
 
   const handleEscapeButton = React.useCallback(() => {
+    if (printInFlightRef.current) {
+      return
+    }
     if (printConfirmOpen) {
       if (printState.phase === "running") {
         return
@@ -1244,7 +1326,10 @@ export function CommandPalette({
 
   const handleDialogOpenChange = React.useCallback(
     (nextOpen: boolean) => {
-      if (!nextOpen && printConfirmOpen && printState.phase === "running") {
+      if (
+        !nextOpen &&
+        ((printConfirmOpen && printState.phase === "running") || printInFlightRef.current)
+      ) {
         return
       }
       onOpenChange(nextOpen)
@@ -1284,6 +1369,7 @@ export function CommandPalette({
       !attachmentBusy &&
       (text.trim().length > 0 || attachments.length > 0)
   )
+  const printRunning = printConfirmOpen && printState.phase === "running"
 
   const selectedTemplate = React.useMemo(() => {
     if (!selectedResult) {
@@ -1335,7 +1421,9 @@ export function CommandPalette({
       })
     }
     if (selectedResult?.kind === "material") {
-      return PALETTE_CONTEXT_HANDOFFS.filter((action) => action.context === "material")
+      return PALETTE_CONTEXT_HANDOFFS.filter(
+        (action) => action.context === "material" && action.id !== "material-edit"
+      )
     }
     return []
   }, [selectedResult, templateItems])
@@ -1811,23 +1899,18 @@ export function CommandPalette({
     return (
       <section
         aria-label="AI 附件投放区"
-        onPaste={handlePaste}
         className={
           draggingFiles
             ? "tm-palette-drop grid min-h-0 gap-3 rounded-xl border border-dashed border-primary/60 bg-primary/5 p-3"
             : "tm-palette-drop grid min-h-0 gap-3 rounded-xl border border-dashed border-transparent p-1"
         }
-        onDragEnter={handleDragEnter}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
       >
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-background px-3 py-2">
           <Button
             type="button"
             size="sm"
             variant="outline"
-            disabled={attachmentBusy}
+            disabled={attachmentBusy || launching}
             onClick={() => fileInputRef.current?.click()}
           >
             <Paperclip className="size-3.5" />
@@ -1871,7 +1954,11 @@ export function CommandPalette({
           </ul>
         ) : null}
         {attachmentFailures.length > 0 ? (
-          <ul className="grid gap-1 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+          <ul
+            role="alert"
+            aria-live="polite"
+            className="grid gap-1 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+          >
             {attachmentFailures.map((failure, index) => (
               <li
                 key={`${failure.fileName}-${failure.message}`}
@@ -2132,6 +2219,7 @@ export function CommandPalette({
         <button
           type="button"
           className="text-primary underline-offset-2 hover:underline"
+          disabled={printRunning}
           onClick={() => closeAndNavigate("/system?panel=data-storage")}
         >
           打开系统页检查
@@ -2163,6 +2251,10 @@ export function CommandPalette({
     <Dialog open={open} onOpenChange={handleDialogOpenChange}>
       <DialogContent
         className="tm-palette w-[min(880px,calc(100vw-2rem))] max-w-none gap-0 overflow-hidden rounded-[22px] border-border/80 p-0"
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
         onInteractOutside={(event) => {
           if (printConfirmOpen && printState.phase === "running") {
             event.preventDefault()
@@ -2218,6 +2310,7 @@ export function CommandPalette({
                   }
                   aria-autocomplete="list"
                   className="h-11 w-full bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground"
+                  disabled={printRunning}
                   placeholder="搜索页面、命令、模板、物料，或输入问题…"
                   value={text}
                   onChange={(event) => changeText(event.currentTarget.value)}
@@ -2229,6 +2322,7 @@ export function CommandPalette({
                   ref={textareaRef}
                   aria-label="向助手提问"
                   className="min-h-16 w-full resize-none bg-transparent py-2 text-base leading-6 text-foreground outline-none placeholder:text-muted-foreground"
+                  disabled={printRunning}
                   placeholder="描述标签用途、尺寸与字段，或附加文件后提问…"
                   rows={2}
                   value={text}
@@ -2247,6 +2341,7 @@ export function CommandPalette({
                   key={nextMode}
                   type="button"
                   aria-pressed={mode === nextMode}
+                  disabled={printRunning}
                   className={
                     mode === nextMode
                       ? "rounded-full bg-background px-3 py-1 text-xs font-medium text-foreground shadow-sm"

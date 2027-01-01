@@ -58,7 +58,7 @@ export function TemplateImportPreview({
                 {templatePackage.canvas.width} × {templatePackage.canvas.height} mm
               </dd>
               <dt className="text-muted-foreground">字段</dt>
-              <dd className="text-foreground">
+              <dd className="break-words text-foreground">
                 {templatePackage.fields.length === 0
                   ? "无字段"
                   : templatePackage.fields
@@ -71,7 +71,7 @@ export function TemplateImportPreview({
               <dd className="break-words text-foreground">{targetStorage}</dd>
             </dl>
             {templatePackage.description ? (
-              <p className="rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
+              <p className="break-words rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
                 {templatePackage.description}
               </p>
             ) : null}

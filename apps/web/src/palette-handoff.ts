@@ -1,6 +1,6 @@
 import type { UserTemplatePackage } from "../../../packages/core/src/web.js"
 
-export type PaletteHandoffTarget = "template-import" | "system-data-storage"
+export type PaletteHandoffTarget = "template-import"
 
 export type PaletteTemplatePackagePayload = {
   readonly kind: "template-package"
@@ -8,12 +8,7 @@ export type PaletteTemplatePackagePayload = {
   readonly templatePackage: UserTemplatePackage
 }
 
-export type PaletteSystemDataStoragePayload = {
-  readonly kind: "system-data-storage"
-  readonly fileName: string
-}
-
-export type PaletteHandoffPayload = PaletteTemplatePackagePayload | PaletteSystemDataStoragePayload
+export type PaletteHandoffPayload = PaletteTemplatePackagePayload
 
 export type PaletteHandoffState = {
   readonly requestId: string
@@ -52,13 +47,6 @@ export function setPaletteHandoff(
   currentHandoff = { ...input, createdAt: Date.now() }
   notifyHandoffListeners()
   return currentHandoff
-}
-
-export function peekPaletteHandoff(target?: PaletteHandoffTarget): PaletteHandoffState | null {
-  if (!currentHandoff) {
-    return null
-  }
-  return target && currentHandoff.target !== target ? null : currentHandoff
 }
 
 /** Consume the pending handoff exactly once for its target surface. */

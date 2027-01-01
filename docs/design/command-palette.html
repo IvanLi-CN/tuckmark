@@ -135,6 +135,7 @@
   .palette__input { flex: 1; min-width: 0; width: 100%; border: 0; outline: none; background: transparent; color: var(--foreground); font-size: 16.5px; font-weight: 500; letter-spacing: -0.012em; line-height: 1.45; padding: 5px 0; }
   textarea.palette__input { resize: none; min-height: 58px; padding-top: 4px; overflow: hidden; }
   .palette__input::placeholder { color: rgba(93, 73, 55, 0.52); }
+  .palette__input:focus-visible { outline: 2px solid #a87345; outline-offset: 4px; border-radius: 10px; }
   .mode-switch { flex: none; display: inline-flex; padding: 3px; gap: 2px; border-radius: 999px; background: rgba(168, 115, 69, 0.08); border: 1px solid rgba(168, 115, 69, 0.14); }
   .mode-pill { border: 1px solid transparent; background: transparent; border-radius: 999px; padding: 4px 9px; font-size: 11px; font-weight: 650; color: var(--muted-foreground); white-space: nowrap; cursor: pointer; }
   .mode-pill.is-active { color: var(--primary-strong); background: linear-gradient(180deg, #fffdfa, #fbf3e9); border-color: rgba(168, 115, 69, 0.22); box-shadow: 0 2px 6px rgba(73, 46, 24, 0.08); }
@@ -143,11 +144,11 @@
   .palette__context-line { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 7px; padding-left: 45px; font-size: 11px; color: var(--muted-foreground); }
   .palette__context-line .dot { width: 5px; height: 5px; border-radius: 999px; background: var(--primary); opacity: 0.72; flex: none; }
   .palette__context-line .context-strong { color: var(--primary-strong); font-weight: 600; }
-  .palette__context-line .context-muted { opacity: 0.78; }
+  .palette__context-line .context-muted { opacity: 1; }
   .palette__body { display: grid; grid-template-columns: minmax(0, 1fr) 288px; min-height: 0; flex: 1; }
   .palette__list { min-height: 0; overflow-y: auto; padding: 8px 9px 12px; max-height: 408px; scrollbar-width: thin; scrollbar-color: rgba(168, 115, 69, 0.24) transparent; }
   .result-group + .result-group { margin-top: 6px; }
-  .group-label { padding: 8px 10px 5px; font-size: 10px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: rgba(108, 64, 34, 0.68); }
+  .group-label { padding: 8px 10px 5px; font-size: 10px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: oklch(0.40 0.03 42); }
   .result { display: flex; align-items: center; gap: 11px; padding: 9px 10px; border: 1px solid transparent; border-radius: 12px; min-width: 0; }
   .result + .result { margin-top: 2px; }
   .result.is-selected { background: var(--selected-surface); border-color: var(--selected-border); box-shadow: var(--selected-shadow); }
@@ -349,7 +350,7 @@
     .wb-trigger { padding: 6px 7px; }
     .wb-device { display: none; }
     .wb-main { display: none; }
-    .workbench { min-height: 640px; grid-template-rows: auto 1fr auto; }
+    .workbench { min-height: 640px; grid-template-rows: auto 1fr; }
     .wb-cards { display: none; }
     .palette-layer { padding: 12px; align-items: flex-start; }
     .palette { border-radius: 20px; }
@@ -474,7 +475,7 @@
 
       <!-- STATE: commands -->
       <div class="palette-layer" id="panel-commands" role="tabpanel" aria-labelledby="tab-commands" data-state-panel="commands">
-        <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板：默认命令">
+        <div class="palette" role="dialog" aria-label="命令面板：默认命令">
           <div class="palette__top">
             <div class="palette__input-row">
               <span class="palette__lead-icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></span>
@@ -580,7 +581,7 @@
 
       <!-- STATE: ai -->
       <div class="palette-layer" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai" data-state-panel="ai" hidden>
-        <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板：问助手">
+        <div class="palette" role="dialog" aria-label="命令面板：问助手">
           <div class="palette__top">
             <div class="palette__input-row palette__input-row--ai">
               <span class="palette__lead-icon"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg></span>
@@ -643,7 +644,7 @@
 
       <!-- STATE: attachments -->
       <div class="palette-layer" id="panel-attachments" role="tabpanel" aria-labelledby="tab-attachments" data-state-panel="attachments" hidden>
-        <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板：附件">
+        <div class="palette" role="dialog" aria-label="命令面板：附件">
           <div class="palette__top">
             <div class="palette__input-row palette__input-row--ai">
               <span class="palette__lead-icon"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg></span>
@@ -721,7 +722,7 @@
 
       <!-- STATE: print -->
       <div class="palette-layer" id="panel-print" role="tabpanel" aria-labelledby="tab-print" data-state-panel="print" hidden>
-        <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板：打印确认">
+        <div class="palette" role="dialog" aria-label="命令面板：打印确认">
           <div class="palette__top">
             <div class="palette__input-row">
               <span class="palette__lead-icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></span>
@@ -1199,6 +1200,7 @@
     }
 
     function setState(state) {
+      var previousActive = document.activeElement;
       tabs.forEach((tab) => {
         var active = tab.getAttribute('data-state') === state;
         tab.classList.toggle('is-active', active);
@@ -1211,6 +1213,13 @@
       notes.forEach((note) => {
         note.hidden = note.getAttribute('data-state-note') !== state;
       });
+      var previousLayer =
+        previousActive && previousActive.closest ? previousActive.closest('.palette-layer') : null;
+      if (previousLayer && previousLayer.hidden) {
+        const nextPanel = panels.find((panel) => !panel.hidden);
+        const nextInput = nextPanel ? nextPanel.querySelector('.palette__input') : null;
+        if (nextInput) nextInput.focus();
+      }
       resizeVisibleTextareas();
     }
 

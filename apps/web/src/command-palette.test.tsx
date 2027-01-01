@@ -511,6 +511,7 @@ describe("CommandPalette", () => {
     await waitFor(() => {
       expect(document.body.textContent).toContain("visible.md")
     })
+    expect(document.querySelectorAll('button[aria-label="移除 visible.md"]')).toHaveLength(1)
     await keyDown(textarea, "Tab")
     await waitFor(() => {
       expect(document.querySelector('input[role="combobox"]')).not.toBeNull()
@@ -553,6 +554,9 @@ describe("CommandPalette", () => {
       expect(document.body.textContent).toContain("backup.zip")
       expect(document.body.textContent).toContain("一次只能处理一个文件路由交接")
     })
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      "一次只能处理一个文件路由交接"
+    )
     expect(navigate).not.toHaveBeenCalled()
   })
 
@@ -719,9 +723,47 @@ describe("CommandPalette", () => {
     })
     const esc = findButtonByText("Esc")
     expect(esc?.disabled).toBe(true)
+    expect(input.disabled).toBe(true)
+    expect(findButtonByText("问助手")?.disabled).toBe(true)
+    await keyDown(input, "Enter")
+    expect(document.body.textContent).toContain("打印中…")
+    expect(
+      Array.from(document.querySelectorAll("button")).some(
+        (button) => button.textContent?.trim() === "确认打印"
+      )
+    ).toBe(false)
     await act(async () => {
       deferred.resolve({ ok: true, simulated: false, message: "已发送打印任务。" })
       await flush()
     })
+  })
+
+  it("accepts file drops anywhere inside the dialog in AI mode", async () => {
+    const client = new FixtureAssistantClient()
+    await renderPalette(createController(), client)
+    await waitFor(() => {
+      expect(document.querySelector('input[role="combobox"]')).not.toBeNull()
+    })
+    const input = document.querySelector('input[role="combobox"]') as HTMLInputElement
+    await keyDown(input, "Tab")
+    await waitFor(() => {
+      expect(document.querySelector('textarea[aria-label="向助手提问"]')).not.toBeNull()
+    })
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement
+    const drop = new Event("drop", { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, "dataTransfer", {
+      value: {
+        types: ["Files"],
+        files: [new File(["# 外部拖放"], "dropped.md", { type: "text/markdown" })],
+      },
+    })
+    await act(async () => {
+      dialog.dispatchEvent(drop)
+      await flush(16)
+    })
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("dropped.md")
+    })
+    expect(drop.defaultPrevented).toBe(true)
   })
 })

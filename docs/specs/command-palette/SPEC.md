@@ -93,7 +93,7 @@
 
 - `./contracts/capability-matrix.md` MUST 是 manifest 在 v1 的可读投影，并 MUST 与 manifest、CLI 命令、助手工具与命令面板动作保持一致；任一变化 MUST 在同一变更中同步 manifest、矩阵、SPEC 与测试。
 - CLI MUST 继续作为完整确定性表面，覆盖模板/版本/元数据/导入导出、批量、打印、库存、设备、诊断读取、数据目录配置与 Agent 导入；命令面板 MUST NOT 以镜像 CLI 为理由内联复杂表单或破坏性命令。
-- AI 助手 MUST 继续限定为只读工具加现有 5 个审批写入工具（`templates_save`、`inventory_save_material`、`inventory_import_materials`、`inventory_apply_adjustment`、`print_execute`）；MUST NOT 注册 shell、文件系统、数据目录、归档、备份、删除或清空历史工具。
+- AI 助手 MUST 继续限定为只读工具加现有 7 个审批写入工具（`templates_save`、`inventory_save_material`、`inventory_import_materials`、`inventory_create_demand_draft`、`inventory_netlist_candidates`、`inventory_apply_adjustment`、`print_execute`）；MUST NOT 注册 shell、文件系统、数据目录、归档、备份、删除或清空历史工具。
 - 命令面板 MUST 遵守矩阵中的 v1 子集与 `handoff` 规则；`browser-static`、`server-http`、`demo` 的可用性差异 MUST 与矩阵和运行时能力标志一致。
 - MCP 与 HTTP agent 表面不在本主题的能力矩阵内；本主题 MUST NOT 改变其既有工具与命令契约。
 
@@ -148,7 +148,7 @@
 
 - Method: 运行 `packages/core` 合同测试与 CLI/助手/命令面板适配器覆盖测试，读取 manifest 并断言与 `contracts/capability-matrix.md` 的 v1 映射一致；检查纯数据 manifest 无运行时依赖，且 Web 构建不因 manifest 引入 Node 模块。
 - covers: `REQ-PALETTE-008`, `REQ-PALETTE-009`
-- Pass condition: manifest 可独立导入；每个表面动作/命令/工具均映射到已登记 id 与对应表面 `mode`；每个能力 id 的 `runtimeAvailability` 与矩阵逐项一致；无未登记能力、无缺失适配器；助手写工具仍为 5 个白名单；CLI/MCP/HTTP 既有契约未被本主题改动；矩阵、SPEC、manifest 同步。
+- Pass condition: manifest 可独立导入；每个表面动作/命令/工具均映射到已登记 id 与对应表面 `mode`；每个能力 id 的 `runtimeAvailability` 与矩阵逐项一致；无未登记能力、无缺失适配器；助手写工具仍为 7 个白名单；CLI/MCP/HTTP 既有契约未被本主题改动；矩阵、SPEC、manifest 同步。
 
 ### VER-PALETTE-007 — 写入确认、冲突与降级
 

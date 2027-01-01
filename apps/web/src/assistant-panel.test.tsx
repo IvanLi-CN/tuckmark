@@ -18,7 +18,7 @@ import {
   FixtureAssistantClient,
 } from "./assistant-fixtures.js"
 import { AssistantPage, AssistantPanel, WorkbenchAssistant } from "./assistant-panel.js"
-import { requestAssistantConversationOpen } from "./assistant-runtime.js"
+import { requestAssistantConversationOpen, requestAssistantPanelOpen } from "./assistant-runtime.js"
 import type { AppContext } from "./types.js"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -71,6 +71,16 @@ async function renderNode(node: React.ReactNode): Promise<void> {
   await act(async () => {
     mountedRoot = ReactDOM.createRoot(rootElement)
     mountedRoot.render(node)
+    await flush()
+  })
+}
+
+async function rerenderNode(node: React.ReactNode): Promise<void> {
+  if (!mountedRoot) {
+    throw new Error("Missing mounted root")
+  }
+  await act(async () => {
+    mountedRoot?.render(node)
     await flush()
   })
 }
@@ -1179,5 +1189,128 @@ describe("AssistantContextChip", () => {
     })
     expect(document.body.textContent).toContain("完整草稿")
     expect(document.body.textContent).toContain("帮我生成标签")
+  })
+
+  it("does not carry a hidden-surface open request into the floating panel", async () => {
+    const client = new FixtureAssistantClient()
+    await renderNode(
+      <WorkbenchAssistant
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+        hidden
+      />
+    )
+    await act(async () => {
+      requestAssistantPanelOpen()
+      await flush(12)
+    })
+    expect(document.querySelector("#assistant-panel")).toBeNull()
+    await rerenderNode(
+      <WorkbenchAssistant context={serverContext} routeContext={routeContext} client={client} />
+    )
+    expect(document.querySelector("#assistant-panel")).toBeNull()
+    await act(async () => {
+      requestAssistantPanelOpen()
+      await flush(12)
+    })
+    await waitFor(() => {
+      expect(document.querySelector("#assistant-panel")).not.toBeNull()
+    })
+  })
+
+  it("keeps file-handoff failures out of the model prompt", async () => {
+    const client = new FixtureAssistantClient()
+    await renderNode(
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+      />
+    )
+    await waitFor(() => {
+      expect(document.querySelector('[aria-label="消息附件投放区"]')).not.toBeNull()
+    })
+    const dropTarget = document.querySelector('[aria-label="消息附件投放区"]') as HTMLElement
+    const packageBody = JSON.stringify({
+      schema: "tuckmark.user-template-package.v1",
+      id: "asset-tag",
+      name: "资产标签",
+      canvas: { width: 192, height: 96 },
+      fields: [{ key: "asset", label: "资产", defaultValue: "A-1" }],
+      elements: [
+        {
+          kind: "text",
+          key: "asset",
+          x: 12,
+          y: 38,
+          width: 168,
+          fontSize: 20,
+          fontWeight: "bold",
+          align: "center",
+          maxLines: 1,
+          rotation: 0,
+        },
+      ],
+    })
+    const drop = new Event("drop", { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, "dataTransfer", {
+      value: {
+        types: ["Files"],
+        files: [
+          new File([packageBody], "one.json", { type: "application/json" }),
+          new File([packageBody], "two.json", { type: "application/json" }),
+          new File(["# 备注"], "note.md", { type: "text/markdown" }),
+        ],
+      },
+    })
+    await act(async () => {
+      dropTarget.dispatchEvent(drop)
+      await flush(16)
+    })
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("一次只能处理一个文件路由交接")
+      expect(document.body.textContent).toContain("note.md")
+    })
+    const textarea = document.querySelector("textarea") as HTMLTextAreaElement
+    await typeInto(textarea, "请整理附件")
+    await click(findButton("发送"))
+    await waitFor(() => {
+      expect(client.calls.some((call) => call.method === "submitMessage")).toBe(true)
+    })
+    const submit = client.calls.find((call) => call.method === "submitMessage")
+    const input = submit?.args[1] as { content: string }
+    expect(input.content).toContain("请整理附件")
+    expect(input.content).not.toContain("一次只能处理一个文件路由交接")
+  })
+
+  it("selects a launched conversation missing from the initial list", async () => {
+    const client = new FixtureAssistantClient()
+    client.conversations = []
+    client.snapshots.set(
+      "conversation-launched",
+      createSnapshot({
+        conversationId: "conversation-launched",
+        messages: [createAssistantMessage("来自命令面板的新对话")],
+      })
+    )
+    requestAssistantConversationOpen(
+      createConversationMeta({ id: "conversation-launched", title: "新对话" })
+    )
+    await renderNode(
+      <AssistantPanel
+        open
+        onOpenChange={() => undefined}
+        context={serverContext}
+        routeContext={routeContext}
+        client={client}
+      />
+    )
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("来自命令面板的新对话")
+    })
+    expect(client.calls.some((call) => call.method === "createConversation")).toBe(false)
   })
 })

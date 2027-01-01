@@ -1,17 +1,18 @@
-import type {
-  BrowserApproval,
-  BrowserApprovalRetryGuard,
-  BrowserAssistantStore,
-  BrowserAuditEntry,
-  BrowserConversation,
-  BrowserJob,
-  BrowserLaunchRequest,
-  BrowserProviderConfig,
-  BrowserUsage,
+import {
+  type BrowserApproval,
+  type BrowserApprovalRetryGuard,
+  type BrowserAssistantStore,
+  type BrowserAuditEntry,
+  type BrowserConversation,
+  type BrowserJob,
+  type BrowserLaunchRequest,
+  type BrowserProviderConfig,
+  type BrowserUsage,
+  isRetryableSettledJobStatus,
 } from "./contracts.js"
 
 const DEFAULT_DATABASE_NAME = "tuckmark-assistant"
-const DATABASE_VERSION = 2
+const DATABASE_VERSION = 3
 const CONVERSATION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const CONVERSATION_LIMIT = 200
 const AUDIT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
@@ -313,13 +314,6 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
     return { conversation, created: true }
   }
 
-  async getLaunchRequest(requestId: string): Promise<BrowserLaunchRequest | null> {
-    const { store, transaction } = await this.store("launchRequests")
-    const value = await request(store.get(requestId))
-    await transactionDone(transaction)
-    return (value as BrowserLaunchRequest | undefined) ?? null
-  }
-
   async updateConversation(
     id: string,
     patch: Partial<Pick<BrowserConversation, "title" | "updatedAt" | "context">>
@@ -463,11 +457,7 @@ class IndexedDbAssistantStore implements BrowserAssistantStore {
       jobs.index("conversationId").getAll(job.conversationId)
     )) as BrowserJob[]
     const blockingRequest = existing.find(
-      (entry) =>
-        entry.requestId === job.requestId &&
-        entry.status !== "failed" &&
-        entry.status !== "aborted" &&
-        entry.status !== "interrupted"
+      (entry) => entry.requestId === job.requestId && !isRetryableSettledJobStatus(entry.status)
     )
     if (blockingRequest) {
       await transactionDone(transaction)

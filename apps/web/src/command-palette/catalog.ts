@@ -366,55 +366,9 @@ export const PALETTE_CONTEXT_HANDOFFS: readonly PaletteActionDefinition[] = [
   },
 ]
 
-/** File-router handoffs shared by the palette and assistant panel. */
-export const PALETTE_FILE_HANDOFFS: readonly PaletteActionDefinition[] = [
-  {
-    id: "file-template-package",
-    capabilityId: "template.import_package",
-    kind: "handoff",
-    group: "模板",
-    title: "作为模板包导入",
-    description: "JSON 模板包经校验后交给模板表面展示导入预览。",
-    effect: "write",
-    mode: "handoff",
-    target: "palette-handoff:template-import",
-    context: "file",
-  },
-  {
-    id: "file-zip-archive",
-    capabilityId: "system.data_directory",
-    kind: "handoff",
-    group: "系统",
-    title: "前往数据存储导入 ZIP",
-    description: "ZIP 数据归档只交给 /system?panel=data-storage，不解析、不导入。",
-    effect: "destructive",
-    mode: "handoff",
-    target: "/system?panel=data-storage",
-    context: "file",
-  },
-]
-
 export const PALETTE_ALL_ACTIONS: readonly PaletteActionDefinition[] = [
   ...PALETTE_TOP_LEVEL_ACTIONS,
   ...PALETTE_CONTEXT_HANDOFFS,
-  ...PALETTE_FILE_HANDOFFS,
-]
-
-export const PALETTE_HANDOFF_CAPABILITY_IDS: readonly CapabilityId[] = [
-  "template.import_package",
-  "template.lifecycle",
-  "inventory.save_material",
-  "inventory.adjust",
-  "inventory.binding_print",
-  "inventory.archive",
-  "batch.organize",
-  "batch.preview_print",
-  "template.edit_canvas",
-  "template.version_history",
-  "system.app_settings",
-  "system.data_directory",
-  "system.diagnostics",
-  "system.ai_settings",
 ]
 
 /** Capabilities that must never be mirrored as inline palette forms. */

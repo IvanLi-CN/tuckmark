@@ -674,6 +674,16 @@ export default function WorkbenchTemplatesRoute({
   } | null>(null)
   const [importSaving, setImportSaving] = React.useState(false)
   const [importPreviewError, setImportPreviewError] = React.useState<string | null>(null)
+  const importSavingRef = React.useRef(false)
+  const importPreviewRef = React.useRef(importPreview)
+  const pendingTemplateHandoffRef = React.useRef<{
+    fileName: string
+    templatePackage: UserTemplatePackage
+  } | null>(null)
+  const initialBatchFocusDoneRef = React.useRef(false)
+  const batchFocusHandledRef = React.useRef<number | null>(null)
+  importSavingRef.current = importSaving
+  importPreviewRef.current = importPreview
   const searchParams = useWorkbenchSearchParams()
   const templateIdParam = searchParams.get("templateId")
   const panelParam = searchParams.get("panel")
@@ -742,6 +752,9 @@ export default function WorkbenchTemplatesRoute({
   }, [])
 
   const queueTemplateImportPreview = React.useCallback((fileName: string, file: File) => {
+    if (importSavingRef.current) {
+      return
+    }
     void (async () => {
       try {
         const templatePackage = parseUserTemplatePackage(JSON.parse(await file.text()))
@@ -760,6 +773,13 @@ export default function WorkbenchTemplatesRoute({
   const consumePaletteTemplateHandoff = React.useCallback(() => {
     const handoff = takePaletteHandoff("template-import")
     if (handoff?.payload.kind !== "template-package") {
+      return
+    }
+    if (importSavingRef.current) {
+      pendingTemplateHandoffRef.current = {
+        fileName: handoff.payload.fileName,
+        templatePackage: handoff.payload.templatePackage,
+      }
       return
     }
     setImportPreviewError(null)
@@ -808,34 +828,52 @@ export default function WorkbenchTemplatesRoute({
   ])
 
   React.useEffect(() => {
-    void batchFocusNonce
-    void state.templateNarrowStage
-    if (panelParam !== "batch" || !activeTemplateEntryId) {
+    if (panelParam !== "batch") {
+      initialBatchFocusDoneRef.current = false
+      batchFocusHandledRef.current = null
+      return
+    }
+    if (!activeTemplateEntryId || !showTemplateTablePane) {
+      return
+    }
+    const requested = batchFocusNonce !== 0
+    if (
+      requested
+        ? batchFocusHandledRef.current === batchFocusNonce
+        : initialBatchFocusDoneRef.current
+    ) {
       return
     }
     const target = document.getElementById("tm-template-batch")
     if (!target) {
       return
     }
+    if (requested) {
+      batchFocusHandledRef.current = batchFocusNonce
+    } else {
+      initialBatchFocusDoneRef.current = true
+    }
     target.scrollIntoView({ block: "nearest" })
     target.focus({ preventScroll: true })
-  }, [activeTemplateEntryId, batchFocusNonce, panelParam, state.templateNarrowStage])
+  }, [activeTemplateEntryId, batchFocusNonce, panelParam, showTemplateTablePane])
 
   const confirmTemplateImport = React.useCallback(async () => {
-    if (!importPreview) {
+    if (!importPreview || importSavingRef.current) {
       return
     }
+    const preview = importPreview
+    importSavingRef.current = true
     setImportSaving(true)
     setImportPreviewError(null)
     try {
-      const draft = createDraftFromUserTemplatePackage(importPreview.templatePackage)
+      const draft = createDraftFromUserTemplatePackage(preview.templatePackage)
       await saveUserTemplate({
-        name: importPreview.templatePackage.name,
-        description: importPreview.templatePackage.description,
+        name: preview.templatePackage.name,
+        description: preview.templatePackage.description,
         document: draft,
       })
-      setImportStatus(`已导入 ${importPreview.templatePackage.name}`)
-      setImportPreview(null)
+      setImportStatus(`已导入 ${preview.templatePackage.name}`)
+      setImportPreview((current) => (current === preview ? null : current))
       clearPaletteHandoff()
       try {
         await Promise.all([
@@ -844,14 +882,23 @@ export default function WorkbenchTemplatesRoute({
         ])
       } catch (error) {
         setImportStatus(
-          `已导入 ${importPreview.templatePackage.name}，但刷新模板列表失败：${error instanceof Error ? error.message : "请稍后重试"}`
+          `已导入 ${preview.templatePackage.name}，但刷新模板列表失败：${error instanceof Error ? error.message : "请稍后重试"}`
         )
       }
     } catch (error) {
-      setImportPreviewError(error instanceof Error ? error.message : "导入失败。")
+      if (importPreviewRef.current === preview) {
+        setImportPreviewError(error instanceof Error ? error.message : "导入失败。")
+      }
       clearPaletteHandoff()
     } finally {
+      importSavingRef.current = false
       setImportSaving(false)
+      const pending = pendingTemplateHandoffRef.current
+      if (pending) {
+        pendingTemplateHandoffRef.current = null
+        setImportPreviewError(null)
+        setImportPreview(pending)
+      }
     }
   }, [controller, importPreview])
 

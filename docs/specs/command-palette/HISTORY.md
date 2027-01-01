@@ -5,6 +5,7 @@
 ## Lifecycle / Compatibility
 
 - 2026-12-27：新增 `command-palette` 主题，状态 `active`；尚无实现，未改变既有 CLI、MCP、HTTP、助手与 Web 路由契约。
+- 2026-12-31：v1 实现落地（命令面板、统一能力注册表、共享附件与文件路由、幂等 AI 启动、深链定位）；模板导入改为确认预览后保存，新增模板/库存/系统 query 定位参数与共享探测节流。
 - 兼容性：`Cmd/Ctrl+J` 助手面板开关保持不变；既有 `/assistant` 全页路由与右侧助手 Sheet 均作为 AI 交接目标；不新增服务端 API。
 
 ## Replacements / Background

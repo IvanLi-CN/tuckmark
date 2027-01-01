@@ -5,7 +5,13 @@ let nextIntentNonce = 0
 const listeners = new Set<() => void>()
 
 function normalizePathname(pathname: string): string {
-  return pathname.replace(/\/+$/u, "") || "/"
+  const normalized = pathname.replace(/\/+$/u, "") || "/"
+  // Detail routes consume route-level intents (for example /inventory/:id
+  // and /inventory share the inventory route intent).
+  if (normalized.startsWith("/inventory/")) {
+    return "/inventory"
+  }
+  return normalized
 }
 
 function notify(): void {

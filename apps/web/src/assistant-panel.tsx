@@ -86,6 +86,10 @@ import { cn } from "./lib/utils.js"
 import { MarkdownContent } from "./markdown-content.js"
 import type { AppContext } from "./types.js"
 
+type PanelAttachmentFailure = AttachmentIntakeFailure & {
+  readonly source?: "attachment" | "handoff"
+}
+
 const ACTIVE_CONVERSATION_KEY = "tuckmark.assistant.activeConversation"
 
 /** Only a drag that carries operating-system files is an attachment drop. */
@@ -492,10 +496,13 @@ function AssistantPanelBody({
     attachmentsRef.current = next
     setAttachments([...next])
   }, [])
-  const [attachmentFailures, setAttachmentFailures] = React.useState<AttachmentIntakeFailure[]>([])
+  const [attachmentFailures, setAttachmentFailures] = React.useState<PanelAttachmentFailure[]>([])
   const attachmentError =
     attachmentFailures.length > 0
-      ? attachmentFailures.map((failure) => `${failure.fileName}：${failure.message}`).join("；")
+      ? attachmentFailures
+          .filter((failure) => failure.source !== "handoff")
+          .map((failure) => `${failure.fileName}：${failure.message}`)
+          .join("；") || null
       : null
   const [submitting, setSubmitting] = React.useState(false)
   const [awaitingTurn, setAwaitingTurn] = React.useState(false)
@@ -674,6 +681,7 @@ function AssistantPanelBody({
         nextConversations[0] ??
         null
       setActiveId(nextActive?.id ?? null)
+      requestedConversationRef.current = null
       storeConversationId(nextActive?.id ?? null)
       const initialComposer = client.getInitialComposer?.() ?? null
       if (initialComposer !== null) {
@@ -756,12 +764,13 @@ function AssistantPanelBody({
           if (result.accepted.length > 0) {
             replaceAttachments([...attachmentsRef.current, ...result.accepted])
           }
-          const failures = [...result.failures]
+          const failures: PanelAttachmentFailure[] = [...result.failures]
           if (result.handoffs.length > 1) {
             for (const handoff of result.handoffs) {
               failures.push({
                 fileName: handoff.fileName,
                 message: "一次只能处理一个文件路由交接；请分批添加。",
+                source: "handoff",
               })
             }
           } else {
@@ -776,6 +785,7 @@ function AssistantPanelBody({
                     firstHandoff.kind === "template-package"
                       ? "当前环境无法打开模板导入预览。"
                       : "当前环境无法打开系统数据存储页面。",
+                  source: "handoff",
                 })
               }
             }
@@ -1115,6 +1125,7 @@ function AssistantPanelBody({
         },
       })
       setConversations((current) => [created, ...current])
+      requestedConversationRef.current = null
       intakeEpoch.current += 1
       setActiveId(created.id)
       storeConversationId(created.id)
@@ -1134,6 +1145,7 @@ function AssistantPanelBody({
   const selectConversation = React.useCallback(
     (conversationId: string) => {
       // A parse that started under the previous conversation must not land here.
+      requestedConversationRef.current = null
       intakeEpoch.current += 1
       setActiveId(conversationId)
       storeConversationId(conversationId)
@@ -1158,6 +1170,9 @@ function AssistantPanelBody({
     setActionError(null)
     try {
       await client.deleteConversation(target.id)
+      if (requestedConversationRef.current?.id === target.id) {
+        requestedConversationRef.current = null
+      }
       const remaining = conversations.filter((conversation) => conversation.id !== target.id)
       setConversations(remaining)
       if (activeId === target.id) {

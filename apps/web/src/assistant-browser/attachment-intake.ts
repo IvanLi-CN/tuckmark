@@ -74,7 +74,7 @@ export async function intakeFiles(
       const limit = attachmentTextLimit(pending)
       const nextChars = attachmentCharCount(pending)
       if (nextChars > limit) {
-        const message = `${parsed.name} 使本轮附件文本达到 ${nextChars} 字符，超过本轮 ${limit} 字符上限。`
+        const message = `${parsed.name} 使本轮附件文本达到 ${nextChars} 字符，超过本轮 ${limit} 字符上限；请移除部分附件或缩短文本后重试。`
         failures.push({
           fileName: parsed.name,
           message:

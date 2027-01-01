@@ -367,6 +367,7 @@ export class FixtureAssistantClient implements AssistantClient {
     for (const [requestId, mappedId] of this.#launches) {
       if (mappedId === conversationId) {
         this.#launches.delete(requestId)
+        this.#launchPromises.delete(requestId)
       }
     }
   }
@@ -406,6 +407,16 @@ export class FixtureAssistantClient implements AssistantClient {
     }
     if (this.#submitGate) {
       await this.#submitGate
+    }
+    if (!this.conversations.some((entry) => entry.id === conversationId)) {
+      throw new AssistantClientError("conversation-not-found", "会话不存在。", false, 404)
+    }
+    if (options?.idempotent && this.#submittedRequests.get(conversationId)?.has(input.requestId)) {
+      return {
+        conversationId,
+        submissionId: `submission-${input.requestId}`,
+        requestId: input.requestId,
+      }
     }
     if (this.submitError) {
       throw this.submitError

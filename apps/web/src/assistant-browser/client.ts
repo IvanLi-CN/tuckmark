@@ -50,15 +50,15 @@ import {
 } from "./approval-batch.js"
 import { setApprovalVerdicts } from "./approval-decisions.js"
 import { composeMessageText } from "./attachments.js"
-import type {
-  AssistantSurface,
-  BrowserApproval,
-  BrowserAssistantStore,
-  BrowserConversation,
-  BrowserJob,
-  BrowserJobStatus,
-  BrowserProviderConfig,
-  BrowserUsage,
+import {
+  type AssistantSurface,
+  type BrowserApproval,
+  type BrowserAssistantStore,
+  type BrowserConversation,
+  type BrowserJob,
+  type BrowserProviderConfig,
+  type BrowserUsage,
+  isRetryableSettledJobStatus,
 } from "./contracts.js"
 import { randomId } from "./ids.js"
 import {
@@ -92,16 +92,6 @@ function isRecentRetryClaim(
 ): boolean {
   return typeof approval.retryingAt === "number" && now - approval.retryingAt < RETRY_STALE_MS
 }
-const RETRYABLE_SETTLED_JOB_STATUSES: ReadonlySet<BrowserJobStatus> = new Set([
-  "failed",
-  "aborted",
-  "interrupted",
-])
-
-function isRetryableSettledJob(status: BrowserJobStatus): boolean {
-  return RETRYABLE_SETTLED_JOB_STATUSES.has(status)
-}
-
 const WRITE_TOOL_TITLES: Record<string, string> = {
   templates_save: "保存模板候选",
   inventory_save_material: "保存物料",
@@ -1560,7 +1550,14 @@ export class BrowserAssistantClient implements AssistantClient {
       }
     } else {
       const mappedId = this.launchConversations.get(input.requestId)
-      const mapped = mappedId ? await this.store.getConversation(mappedId) : null
+      let mapped: BrowserConversation | null = null
+      if (mappedId) {
+        try {
+          mapped = await this.store.getConversation(mappedId)
+        } catch (error) {
+          throwStorageError(error)
+        }
+      }
       if (mapped) {
         conversation = mapped
       } else {
@@ -1595,6 +1592,9 @@ export class BrowserAssistantClient implements AssistantClient {
       this.runtimes.delete(conversationId)
     }
     await this.store.deleteConversation(conversationId)
+    for (const [requestId, mappedId] of this.launchConversations) {
+      if (mappedId === conversationId) this.launchConversations.delete(requestId)
+    }
     for (const approval of approvals) {
       this.approvalPreviews.delete(approval.id)
       await this.clearReviewDraft(approval.id)
@@ -1617,6 +1617,7 @@ export class BrowserAssistantClient implements AssistantClient {
     this.runtimes.clear()
     this.approvalPreviews.clear()
     this.approvalIdByToolCallId.clear()
+    this.launchConversations.clear()
     await Promise.allSettled([...this.reviewDraftWrites.values()])
     clearAllNetlistReviewDrafts()
     return { deleted: await this.store.clearConversations() }
@@ -1654,7 +1655,7 @@ export class BrowserAssistantClient implements AssistantClient {
     const jobs = await this.store.listJobs(conversationId)
     if (options?.idempotent) {
       const existing = jobs.find(
-        (job) => job.requestId === input.requestId && !isRetryableSettledJob(job.status)
+        (job) => job.requestId === input.requestId && !isRetryableSettledJobStatus(job.status)
       )
       if (existing) {
         return {

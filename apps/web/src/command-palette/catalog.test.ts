@@ -4,9 +4,7 @@ import { describe, expect, it } from "vitest"
 import {
   PALETTE_ALL_ACTIONS,
   PALETTE_CONTEXT_HANDOFFS,
-  PALETTE_FILE_HANDOFFS,
   PALETTE_FORBIDDEN_INLINE_CAPABILITIES,
-  PALETTE_HANDOFF_CAPABILITY_IDS,
   PALETTE_TOP_LEVEL_ACTIONS,
   type PaletteActionDefinition,
 } from "./catalog.js"
@@ -77,9 +75,8 @@ describe("command palette catalog", () => {
       (capability) => capability.surfaces.palette === "handoff"
     ).map((capability) => capability.id)
     const catalogIds = new Set([
-      ...PALETTE_HANDOFF_CAPABILITY_IDS,
+      ...PALETTE_TOP_LEVEL_ACTIONS.map((action) => action.capabilityId),
       ...PALETTE_CONTEXT_HANDOFFS.map((action) => action.capabilityId),
-      ...PALETTE_FILE_HANDOFFS.map((action) => action.capabilityId),
     ])
     for (const id of handoffCapabilities) {
       if (id === "template.save") {
@@ -88,7 +85,7 @@ describe("command palette catalog", () => {
       }
       expect(catalogIds.has(id), `missing handoff catalog entry for ${id}`).toBe(true)
     }
-    for (const action of [...PALETTE_CONTEXT_HANDOFFS, ...PALETTE_FILE_HANDOFFS]) {
+    for (const action of PALETTE_CONTEXT_HANDOFFS) {
       expect(action.kind).toBe("handoff")
       expect(action.mode).toBe("handoff")
       expect(action.context).toBeDefined()

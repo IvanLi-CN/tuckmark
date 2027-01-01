@@ -93,6 +93,35 @@ describe("palette search", () => {
     ).toBe(true)
   })
 
+  it("matches multiple tokens with AND semantics and case folding", () => {
+    const both = searchPaletteItems({
+      query: "0603 电阻",
+      actions,
+      templates,
+      materials,
+      recentTemplates,
+    })
+    expect(both.some((item) => item.kind === "material" && item.material.id === "mat-1")).toBe(true)
+    const noMatch = searchPaletteItems({
+      query: "0603 批次",
+      actions,
+      templates,
+      materials,
+      recentTemplates,
+    })
+    expect(noMatch.some((item) => item.kind === "material")).toBe(false)
+    const upper = searchPaletteItems({
+      query: "R-0603",
+      actions,
+      templates,
+      materials,
+      recentTemplates,
+    })
+    expect(upper.some((item) => item.kind === "material" && item.material.id === "mat-1")).toBe(
+      true
+    )
+  })
+
   it("returns no results for an empty query and never invents records", () => {
     expect(
       searchPaletteItems({ query: "  ", actions, templates, materials, recentTemplates })

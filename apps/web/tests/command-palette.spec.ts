@@ -89,6 +89,14 @@ test("filters searchable items, navigates to templates, and focuses the batch pa
   await page.goto("/templates?demo=true&templateId=shipping-compact&panel=batch")
   await expect(page.locator("#tm-template-batch")).toBeVisible()
   await expect(page.locator("#tm-template-batch")).toBeFocused()
+  const cableTag = page
+    .locator(".tm-template-card")
+    .filter({ hasText: "Cable Tag" })
+    .locator(".tm-template-card__surface")
+    .first()
+  await cableTag.click()
+  await expect(cableTag).toBeFocused()
+  await expect(page.locator("#tm-template-batch")).not.toBeFocused()
 })
 
 test("previews and confirms a JSON template package without saving on cancel", async ({ page }) => {
@@ -163,14 +171,38 @@ test("keeps the palette inside a narrow viewport without horizontal overflow", a
     const box = dialog?.getBoundingClientRect()
     return {
       viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
       documentWidth: document.documentElement.scrollWidth,
       dialogLeft: box?.left ?? -1,
       dialogRight: box?.right ?? -1,
+      dialogBottom: box?.bottom ?? -1,
     }
   })
   expect(overflow.documentWidth).toBeLessThanOrEqual(overflow.viewportWidth + 1)
   expect(overflow.dialogLeft).toBeGreaterThanOrEqual(0)
   expect(overflow.dialogRight).toBeLessThanOrEqual(overflow.viewportWidth + 1)
+  expect(overflow.dialogBottom).toBeLessThanOrEqual(overflow.viewportHeight + 1)
+  await page.keyboard.press("Escape")
+  await expect(page.getByRole("dialog")).toBeHidden()
+})
+
+test("keeps the palette status bar inside a desktop viewport height", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.goto("/templates?demo=true")
+  await expect(page.getByText("模板列表")).toBeVisible()
+  await openPalette(page)
+  await page.waitForTimeout(200)
+  const fit = await page.evaluate(() => {
+    const dialog = document.querySelector('[role="dialog"]')
+    const status = document.querySelector(".tm-palette__status")
+    return {
+      viewportHeight: window.innerHeight,
+      dialogBottom: dialog?.getBoundingClientRect().bottom ?? -1,
+      statusBottom: status?.getBoundingClientRect().bottom ?? -1,
+    }
+  })
+  expect(fit.dialogBottom).toBeLessThanOrEqual(fit.viewportHeight + 1)
+  expect(fit.statusBottom).toBeLessThanOrEqual(fit.viewportHeight + 1)
   await page.keyboard.press("Escape")
   await expect(page.getByRole("dialog")).toBeHidden()
 })
@@ -291,6 +323,14 @@ test("focuses the template batch panel on a narrow viewport deep link", async ({
   await page.goto("/templates?demo=true&templateId=shipping-compact&panel=batch")
   await expect(page.locator("#tm-template-batch")).toBeVisible()
   await expect(page.locator("#tm-template-batch")).toBeFocused()
+})
+
+test("opens the floating panel when collapsing the /assistant page", async ({ page }) => {
+  await page.goto("/assistant?demo=true")
+  await expect(page.getByLabel("助手消息")).toBeVisible()
+  await page.getByRole("button", { name: "悬浮面板" }).click()
+  await page.waitForURL((url) => !url.pathname.startsWith("/assistant"))
+  await expect(page.locator("#assistant-panel")).toBeVisible()
 })
 
 test("does not open the floating assistant after leaving /assistant", async ({ page }) => {

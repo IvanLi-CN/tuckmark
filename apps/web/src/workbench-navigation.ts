@@ -91,10 +91,6 @@ export function useWorkbenchNavigate() {
       )
       void preloadWorkbenchRoute(to).catch(() => undefined)
       const focusTargetId = resolveWorkbenchPanelFocusId(to)
-      if (focusTargetId) {
-        requestWorkbenchPanelFocus(focusTargetId)
-      }
-      requestWorkbenchRouteIntent(to)
       const primedLocation = primeWorkbenchBrowserLocation(to, options)
       try {
         await navigate({
@@ -112,6 +108,10 @@ export function useWorkbenchNavigate() {
         }
         throw error
       }
+      if (focusTargetId) {
+        requestWorkbenchPanelFocus(focusTargetId)
+      }
+      requestWorkbenchRouteIntent(to)
     },
     [href, navigate]
   )

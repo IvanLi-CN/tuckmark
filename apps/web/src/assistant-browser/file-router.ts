@@ -41,13 +41,9 @@ function looksLikeTemplatePackage(value: unknown): boolean {
     return false
   }
   const record = value as Record<string, unknown>
-  if (
-    typeof record.schema === "string" &&
-    record.schema.startsWith("tuckmark.user-template-package")
-  ) {
-    return true
-  }
-  return "canvas" in record && "elements" in record && "fields" in record
+  return (
+    typeof record.schema === "string" && record.schema.startsWith("tuckmark.user-template-package")
+  )
 }
 
 /**
@@ -84,17 +80,17 @@ export async function routeFile(file: File): Promise<FileRouteOutcome> {
       return {
         kind: "error",
         fileName,
-        message: `${fileName} 超过 ${formatAttachmentSize(ATTACHMENT_LIMITS.maxFileBytes)} 上限。`,
+        message: `${fileName} 超过 ${formatAttachmentSize(ATTACHMENT_LIMITS.maxFileBytes)} 上限；请拆分文件或压缩后重试。`,
       }
     }
     let parsed: unknown
     try {
       parsed = JSON.parse(await file.text())
-    } catch (error) {
+    } catch {
       return {
         kind: "error",
         fileName,
-        message: `JSON 解析失败：${error instanceof Error ? error.message : String(error)}`,
+        message: "JSON 解析失败，请检查 JSON 语法后重试。",
       }
     }
     if (looksLikeTemplatePackage(parsed)) {
@@ -104,11 +100,12 @@ export async function routeFile(file: File): Promise<FileRouteOutcome> {
           fileName,
           templatePackage: parseUserTemplatePackage(parsed),
         }
-      } catch (error) {
+      } catch {
         return {
           kind: "error",
           fileName,
-          message: `模板包校验失败：${error instanceof Error ? error.message : String(error)}`,
+          message:
+            "模板包校验失败：内容不符合 tuckmark.user-template-package.v1 规范，请检查后重试。",
         }
       }
     }

@@ -289,6 +289,26 @@ describe("assistant attachments", () => {
     )
   })
 
+  it("accepts extensionless files whose MIME type is allowed", async () => {
+    for (const mediaType of [
+      "text/yaml",
+      "application/yaml",
+      "text/x-markdown",
+      "application/jsonl",
+      "application/x-ndjson",
+    ]) {
+      const attachment = await readAttachment(new File(["key: value"], "", { type: mediaType }))
+      expect(attachment.kind).toBe("text")
+      expect(attachment.text).toBe("key: value")
+    }
+    const bytes = await readFile(new URL("./__fixtures__/sample.xlsx", import.meta.url))
+    const spreadsheet = await readAttachment(
+      new File([bytes], "", { type: "application/vnd.ms-excel.sheet.macroEnabled.12" })
+    )
+    expect(spreadsheet.kind).toBe("spreadsheet")
+    expect(spreadsheet.text).toContain("标签贴纸")
+  })
+
   it("rejects oversized files before reading them", async () => {
     const file = new File(["x"], "big.txt", { type: "text/plain" })
     Object.defineProperty(file, "size", { value: ATTACHMENT_LIMITS.maxFileBytes + 1 })

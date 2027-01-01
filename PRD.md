@@ -30,7 +30,7 @@ Tuckmark 不是打印机驱动，也不是蓝牙工具。`detonger` 负责底层
 | 领域 | 能力 | 入口 | 状态 |
 | --- | --- | --- | --- |
 | 工作台与运行时 | 五页工作台、共享 shell、设备抽屉、`server-http` / `browser-static` / `demo` | Web | 已有 |
-| 命令面板与能力注册表 | 键盘优先的搜索/导航、只读设备动作、单张打印确认、模板包导入/归档/系统卡片 handoff、AI 启动与本地附件；CLI / 助手 / 面板三端能力矩阵 | Web（`browser-static` / `server-http` / `demo`） | 规划（SPEC 已定义） |
+| 命令面板与能力注册表 | 键盘优先的搜索/导航、只读设备动作、单张打印确认、模板包导入/归档/系统卡片 handoff、AI 启动与本地附件；CLI / 助手 / 面板三端能力矩阵 | Web（`browser-static` / `server-http` / `demo`） | 已有（v1 垂直切片） |
 | 模板与画布 | 系统模板、用户模板、版本、工作副本、自由画布编辑、隐藏层 | Web、CLI、MCP | 已有 |
 | 数据与批量 | 结构化输入、批量表、字段契约、问题行、库存绑定 | Web、CLI | 已有 |
 | Artifact 与打印 | 预览、PNG/SVG、打印包、两条打印路径 | Web、CLI、MCP、HTTP | 已有 |

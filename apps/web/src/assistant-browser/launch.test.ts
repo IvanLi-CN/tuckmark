@@ -86,10 +86,11 @@ describe("browser assistant idempotent launch", () => {
     const secondClient = createClient(store)
     clients.push(firstClient, secondClient)
 
-    await Promise.allSettled([
+    const [first, second] = await Promise.all([
       firstClient.launchConversation(launchInput),
       secondClient.launchConversation(launchInput),
     ])
+    expect(second.conversation.id).toBe(first.conversation.id)
 
     const conversations = await store.listConversations()
     expect(conversations).toHaveLength(1)
@@ -101,7 +102,7 @@ describe("browser assistant idempotent launch", () => {
     const jobs = await store.listJobs(conversations[0]?.id ?? "")
     expect(jobs.filter((job) => job.requestId === launchInput.requestId)).toHaveLength(1)
 
-    await Promise.allSettled([firstClient.launchConversation(launchInput)])
+    await firstClient.launchConversation(launchInput)
     expect(await store.listConversations()).toHaveLength(1)
     expect(
       (await store.listJobs(conversations[0]?.id ?? "")).filter(
@@ -178,6 +179,42 @@ describe("browser assistant idempotent launch", () => {
     expect(await store.listConversations()).toHaveLength(1)
   })
 
+  it.each([
+    "aborted",
+    "interrupted",
+  ] as const)("creates a fresh job when retrying a %s launch request", async (status) => {
+    const store = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-launch-${status}-test-${crypto.randomUUID()}`,
+    })
+    const client = createClient(store)
+    clients.push(client)
+    const claim = await store.claimLaunchConversation?.({
+      requestId: launchInput.requestId,
+      conversationId: `conversation-${status}`,
+      context: launchInput.context,
+    })
+    if (!claim) {
+      throw new Error("Expected durable launch claims in the browser store")
+    }
+    await store.saveJob({
+      id: `job-${status}`,
+      conversationId: claim.conversation.id,
+      requestId: launchInput.requestId,
+      status,
+      startedAt: 1,
+      settledAt: 2,
+      errorCode: status === "aborted" ? "interrupted" : "provider-timeout",
+    })
+
+    await client.launchConversation(launchInput).catch(() => undefined)
+
+    const jobs = (await store.listJobs(claim.conversation.id)).filter(
+      (job) => job.requestId === launchInput.requestId
+    )
+    expect(jobs).toHaveLength(2)
+    expect(await store.listConversations()).toHaveLength(1)
+  })
+
   it("refuses to overwrite an existing conversation when claiming a launch request", async () => {
     const store = createBrowserAssistantStore({
       databaseName: `tuckmark-assistant-launch-conflict-test-${crypto.randomUUID()}`,
@@ -195,6 +232,30 @@ describe("browser assistant idempotent launch", () => {
       })
     ).rejects.toThrow(/已存在/)
     expect((await store.getConversation(existing.id))?.id).toBe(existing.id)
+  })
+
+  it("falls back to in-memory launch mapping for stores without launch claims", async () => {
+    const durable = createBrowserAssistantStore({
+      databaseName: `tuckmark-assistant-launch-fallback-test-${crypto.randomUUID()}`,
+    })
+    const store = new Proxy(durable, {
+      get(target, property) {
+        if (property === "claimLaunchConversation") {
+          return undefined
+        }
+        const value = Reflect.get(target, property, target)
+        return typeof value === "function" ? value.bind(target) : value
+      },
+    }) as BrowserAssistantStore
+    const client = createClient(store)
+    clients.push(client)
+    const first = await client.launchConversation(launchInput)
+    const second = await client.launchConversation(launchInput)
+    expect(second.conversation.id).toBe(first.conversation.id)
+    expect(await durable.listConversations()).toHaveLength(1)
+    await client.deleteConversation(first.conversation.id)
+    const third = await client.launchConversation(launchInput)
+    expect(third.conversation.id).not.toBe(first.conversation.id)
   })
 
   it("creates a new conversation for a new request id", async () => {

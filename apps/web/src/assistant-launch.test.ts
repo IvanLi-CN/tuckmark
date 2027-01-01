@@ -10,6 +10,18 @@ describe("demo assistant idempotent launch", () => {
       requestId: "demo-launch-1",
       context: { route: "/templates", templateId: "shipping-compact", includeDraft: false },
       content: "帮我整理这个标签",
+      attachments: [
+        {
+          id: "attachment-1",
+          name: "note.md",
+          mediaType: "text/markdown",
+          size: 4,
+          kind: "text" as const,
+          text: "# 备注",
+          dataUrl: null,
+          truncated: false,
+        },
+      ],
       mode: "chat" as const,
     }
     const first = await client.launchConversation(input)
@@ -18,7 +30,14 @@ describe("demo assistant idempotent launch", () => {
     const conversations = await client.listConversations()
     expect(conversations.filter((entry) => entry.id === first.conversation.id)).toHaveLength(1)
     const snapshot = await client.getSnapshot(first.conversation.id)
-    expect(snapshot.messages.filter((message) => message.role === "user")).toHaveLength(1)
+    const userMessages = snapshot.messages.filter((message) => message.role === "user")
+    expect(userMessages).toHaveLength(1)
+    const text = userMessages[0]?.parts
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("")
+    expect(text).toContain("帮我整理这个标签")
+    expect(text).toContain("附件：note.md")
+    expect(first.conversation.context).toEqual(input.context)
   })
 
   it("creates a new conversation for a different request id", async () => {
@@ -62,8 +81,10 @@ describe("demo assistant idempotent launch", () => {
   it("dedupes concurrent fixture launches and repeated idempotent submits", async () => {
     const client = new FixtureAssistantClient()
     let submitted = 0
-    client.onSubmit = () => {
+    const submissions: Array<{ conversationId: string; input: unknown }> = []
+    client.onSubmit = (conversationId, input) => {
       submitted += 1
+      submissions.push({ conversationId, input })
     }
     const input = {
       requestId: "fixture-launch-concurrent",
@@ -82,6 +103,55 @@ describe("demo assistant idempotent launch", () => {
     expect(client.conversations.filter((entry) => entry.id === first.conversation.id)).toHaveLength(
       1
     )
+    expect(submitted).toBe(1)
+    expect(submissions[0]?.conversationId).toBe(first.conversation.id)
+    expect(submissions[0]?.input).toMatchObject({
+      requestId: input.requestId,
+      content: "并发启动",
+    })
+    expect(first.conversation.context).toEqual(input.context)
+  })
+
+  it("cleans fixture launch state when deleting a conversation", async () => {
+    const client = new FixtureAssistantClient()
+    let submitted = 0
+    client.onSubmit = () => {
+      submitted += 1
+    }
+    const input = {
+      requestId: "fixture-delete-cleanup",
+      context: { route: "/templates", templateId: null, includeDraft: false },
+      content: "第一次",
+      mode: "chat" as const,
+    }
+    const first = await client.launchConversation(input)
+    await client.deleteConversation(first.conversation.id)
+    const second = await client.launchConversation(input)
+    expect(submitted).toBe(2)
+    expect(client.conversations.some((entry) => entry.id === second.conversation.id)).toBe(true)
+  })
+
+  it("dedupes concurrent fixture idempotent submits across the submit gate", async () => {
+    const client = new FixtureAssistantClient()
+    let submitted = 0
+    client.onSubmit = () => {
+      submitted += 1
+    }
+    client.deferNextSubmit()
+    const firstPromise = client.submitMessage(
+      "conversation-1",
+      { requestId: "fixture-idempotent", content: "并发提交" },
+      { idempotent: true }
+    )
+    const secondPromise = client.submitMessage(
+      "conversation-1",
+      { requestId: "fixture-idempotent", content: "并发提交" },
+      { idempotent: true }
+    )
+    client.releaseSubmit()
+    const [first, second] = await Promise.all([firstPromise, secondPromise])
+    expect(first.requestId).toBe("fixture-idempotent")
+    expect(second.requestId).toBe("fixture-idempotent")
     expect(submitted).toBe(1)
   })
 })

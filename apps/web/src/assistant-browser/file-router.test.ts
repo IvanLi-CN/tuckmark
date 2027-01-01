@@ -43,11 +43,18 @@ describe("shared file router", () => {
   })
 
   it("reports invalid JSON and invalid template packages as file-level errors", async () => {
-    const invalidSyntax = new File(["{ not json"], "broken.json", { type: "application/json" })
-    expect(await routeFile(invalidSyntax)).toMatchObject({
+    const invalidSyntax = new File(["<p>secret</p>"], "broken.json", {
+      type: "application/json",
+    })
+    const broken = await routeFile(invalidSyntax)
+    expect(broken).toMatchObject({
       kind: "error",
       fileName: "broken.json",
     })
+    if (broken.kind === "error") {
+      expect(broken.message).toContain("请检查 JSON 语法")
+      expect(broken.message).not.toContain("secret")
+    }
 
     const invalidPackage = await routeFile(
       jsonFile({ ...templatePackage, schema: "tuckmark.user-template-package.v1", id: "" })
@@ -55,6 +62,7 @@ describe("shared file router", () => {
     expect(invalidPackage).toMatchObject({ kind: "error", fileName: "package.json" })
     if (invalidPackage.kind === "error") {
       expect(invalidPackage.message).toContain("模板包校验失败")
+      expect(invalidPackage.message).toContain("请检查后重试")
     }
   })
 
@@ -62,6 +70,11 @@ describe("shared file router", () => {
     expect(await routeFile(jsonFile({ hello: "world" }, "data.json"))).toMatchObject({
       kind: "attachment",
     })
+    expect(
+      await routeFile(
+        jsonFile({ canvas: { width: 800, height: 600 }, elements: [], fields: [] }, "generic.json")
+      )
+    ).toMatchObject({ kind: "attachment" })
     const zip = await routeFile(new File(["PK"], "backup.zip", { type: "application/zip" }))
     expect(zip).toMatchObject({
       kind: "system-data-storage",

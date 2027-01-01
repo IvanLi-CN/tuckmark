@@ -67,6 +67,48 @@ describe("palette status summary", () => {
     })
   })
 
+  it("reports server-http Service API print availability", () => {
+    const serverBase = {
+      ...base,
+      surface: "server-http" as const,
+      serviceApiPathState: "available" as const,
+      serviceApiUsable: true,
+      hasServerPrinterFlow: true,
+      browserDirectAvailable: false,
+      browserPrinterName: null,
+    }
+    expect(
+      buildPaletteStatusSummary({ ...serverBase, selectedPrinterName: "TM-P2" }).printPath
+    ).toMatchObject({
+      label: "Service API",
+      tone: "ok",
+    })
+    expect(
+      resolvePrintActionAvailability({
+        ...serverBase,
+        selectedPrinterName: "TM-P2",
+        hasPreview: true,
+      })
+    ).toMatchObject({
+      visible: true,
+      enabled: true,
+      pathLabel: "Service API",
+      deviceName: "TM-P2",
+    })
+    const noPrinter = resolvePrintActionAvailability({
+      ...serverBase,
+      selectedPrinterName: null,
+      hasPreview: true,
+    })
+    expect(noPrinter).toMatchObject({
+      visible: true,
+      enabled: false,
+      canonicalEntry: "device-drawer",
+      pathLabel: "Service API",
+    })
+    expect(noPrinter.reason).toContain("service-api")
+  })
+
   it("shows disabled print reasons with canonical recovery entries", () => {
     const noPrinter = resolvePrintActionAvailability({
       ...base,

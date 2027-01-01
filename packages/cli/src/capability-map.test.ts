@@ -70,5 +70,20 @@ describe("CLI capability adapter", () => {
   it("keeps batch print and single print on distinct capability paths", () => {
     expect(resolveCliCapabilityIds(["print", "--artifacts", "[]"])).toEqual(["batch.preview_print"])
     expect(resolveCliCapabilityIds(["print", "--artifact", "a1"])).toEqual(["print.single_preview"])
+    expect(resolveCliCapabilityIds(["print", "--artifact", "a1", "--artifacts", "[]"])).toEqual([
+      "print.single_preview",
+    ])
+  })
+
+  it("attributes conditional flags to their exact capabilities", () => {
+    expect(
+      resolveCliCapabilityIds(["template", "export", "--id", "label", "--version", "v1"])
+    ).toEqual(["template.export", "template.version_history"])
+    expect(
+      resolveCliCapabilityIds(["inventory", "create", "--full-name", "Label", "--bindings", "[]"])
+    ).toEqual(["inventory.save_material", "inventory.binding_print"])
+    expect(resolveCliCapabilityIds(["inventory", "print", "--id", "mat-1"])).toEqual([
+      "inventory.binding_print",
+    ])
   })
 })

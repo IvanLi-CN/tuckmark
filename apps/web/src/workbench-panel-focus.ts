@@ -1,11 +1,6 @@
 import React from "react"
 
-type PanelFocusRequest = {
-  readonly targetId: string
-  readonly nonce: number
-}
-
-let pendingFocus: PanelFocusRequest | null = null
+const focusNonces = new Map<string, number>()
 let focusNonce = 0
 const listeners = new Set<() => void>()
 
@@ -28,14 +23,14 @@ function subscribe(listener: () => void): () => void {
  */
 export function requestWorkbenchPanelFocus(targetId: string): void {
   focusNonce += 1
-  pendingFocus = { targetId, nonce: focusNonce }
+  focusNonces.set(targetId, focusNonce)
   notify()
 }
 
 export function useWorkbenchPanelFocusNonce(targetId: string | null): number {
   return React.useSyncExternalStore(
     subscribe,
-    () => (targetId && pendingFocus?.targetId === targetId ? pendingFocus.nonce : 0),
+    () => (targetId ? (focusNonces.get(targetId) ?? 0) : 0),
     () => 0
   )
 }
@@ -84,7 +79,7 @@ export function resolveWorkbenchPanelFocusId(target: string): string | null {
 }
 
 export function resetWorkbenchPanelFocusForTests(): void {
-  pendingFocus = null
+  focusNonces.clear()
   focusNonce = 0
   notify()
 }

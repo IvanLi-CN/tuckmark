@@ -94,9 +94,17 @@ export function resolveCliCapabilityIds(argv: readonly string[]): CapabilityId[]
     case "batch-preview":
       add("batch.organize", "batch.preview_print")
       break
-    case "print":
-      add(argv.slice(1).includes("--artifacts") ? "batch.preview_print" : "print.single_preview")
+    case "print": {
+      const args = argv.slice(1)
+      const artifactIndex = args.indexOf("--artifact")
+      const hasArtifact = artifactIndex >= 0 && artifactIndex + 1 < args.length
+      add(
+        !hasArtifact && args.includes("--artifacts")
+          ? "batch.preview_print"
+          : "print.single_preview"
+      )
       break
+    }
     case "template-package":
       switch (subcommand) {
         case "validate":

@@ -2187,15 +2187,17 @@ function WorkbenchLayout({
         void navigate(`/assistant${search}`)
       },
       onOpenPanel: () => {
-        requestAssistantPanelOpen()
         const origin = assistantPanelOriginRef.current
         // The page and the panel are one conversation: collapsing back to the
         // panel has to keep the page's query, or a reload on
         // `/assistant?preset=…` would re-run the demo client on the default
-        // scene and lose the template the conversation started from.
+        // scene and lose the template the conversation was started from.
         const originSearch = new URL(origin, "https://tuckmark.local").search
         void navigate(
           normalizeWorkbenchRoutePath(origin) === "/assistant" ? `/${originSearch}` : origin
+        ).then(
+          () => requestAssistantPanelOpen(),
+          () => undefined
         )
       },
     }),

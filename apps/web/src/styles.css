@@ -5442,7 +5442,7 @@
   left: 50%;
   display: flex;
   flex-direction: column;
-  max-height: min(760px, calc(100dvh - 2rem));
+  max-height: min(760px, calc(90dvh - 1rem));
 }
 
 .tm-palette__body {
@@ -5466,6 +5466,10 @@
 
 .tm-system__grid > div {
   min-width: 0;
+}
+
+.tm-system__grid > .tm-panel-focus-target > * {
+  height: 100%;
 }
 
 @media (max-width: 900px) {
